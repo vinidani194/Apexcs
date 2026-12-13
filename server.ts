@@ -1,6 +1,7 @@
+import 'dotenv/config';
 import express, { Request, Response, NextFunction } from 'express';
+import fs from 'fs';
 import path from 'path';
-import { createServer as createViteServer } from 'vite';
 import type { DecodedIdToken } from 'firebase-admin/auth';
 import { adminAuth } from './src/lib/firebase-admin.ts';
 import { worldEngine } from './src/server/engine.ts';
@@ -80,9 +81,24 @@ function requireAdmin(req: AuthRequest, res: Response, next: NextFunction) {
 
 async function startServer() {
   const app = express();
+  app.set('trust proxy', 1);
+  app.disable('x-powered-by');
+  app.use((_req, res, next) => {
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+    next();
+  });
   app.use(express.json({ limit: '1mb' }));
 
   worldEngine.startLoop();
+
+  app.get('/api/health', (_req: Request, res: Response) => {
+    res.json({
+      status: 'ok',
+      uptimeSec: Math.floor(process.uptime()),
+      serverTime: Date.now(),
+    });
+  });
 
   // Public + optional-auth world snapshot
   app.get('/api/world', optionalAuth, (req: AuthRequest, res: Response) => {
@@ -550,9 +566,14 @@ async function startServer() {
     }
   });
 
+  app.all('/api/*', (_req: Request, res: Response) => {
+    res.status(404).json({ error: 'Rota da API não encontrada.' });
+  });
+
   // Vite middleware in development or static dist in production
   const isProd = process.env.NODE_ENV === 'production';
   if (!isProd) {
+    const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
       server: { middlewareMode: true },
       appType: 'spa',
@@ -560,16 +581,45 @@ async function startServer() {
     app.use(vite.middlewares);
   } else {
     const distPath = path.resolve(process.cwd(), 'dist');
-    app.use(express.static(distPath));
+    const indexHtmlPath = path.join(distPath, 'index.html');
+    if (!fs.existsSync(indexHtmlPath)) {
+      console.error('Production build not found in ./dist. Run "npm run build" before starting in production.');
+    }
+    app.use(
+      express.static(distPath, {
+        maxAge: '1h',
+        index: false,
+      })
+    );
     app.get('*', (_req, res) => {
-      res.sendFile(path.join(distPath, 'index.html'));
+      if (!fs.existsSync(indexHtmlPath)) {
+        res.status(503).send('Build de produção não encontrado. Execute "npm run build".');
+        return;
+      }
+      res.sendFile(indexHtmlPath);
     });
   }
 
   const port = Number(process.env.PORT) || 3000;
-  app.listen(port, '0.0.0.0', () => {
-    console.log(`ApexCS Manager 24/7 Server running on http://0.0.0.0:${port}`);
+  const host = process.env.HOST || '0.0.0.0';
+  const server = app.listen(port, host, () => {
+    console.log(`ApexCS Manager 24/7 Server running on http://${host}:${port} (${isProd ? 'production' : 'development'})`);
   });
+
+  let shuttingDown = false;
+  const handleShutdown = (signal: string) => {
+    if (shuttingDown) return;
+    shuttingDown = true;
+    console.log(`Received ${signal}. Saving world state and shutting down...`);
+    worldEngine.flushAndStop();
+    server.close(() => {
+      process.exit(0);
+    });
+    setTimeout(() => process.exit(0), 5000).unref();
+  };
+
+  process.on('SIGTERM', () => handleShutdown('SIGTERM'));
+  process.on('SIGINT', () => handleShutdown('SIGINT'));
 }
 
 startServer().catch((err) => {

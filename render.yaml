@@ -1,0 +1,17 @@
+services:
+  - type: web
+    name: apexcs-manager
+    runtime: docker
+    plan: starter
+    healthCheckPath: /api/health
+    disk:
+      name: apexcs-data
+      mountPath: /app/data
+      sizeGB: 1
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: DATA_DIR
+        value: /app/data
+      - key: ADMIN_EMAILS
+        value: vinidnai6@gmail.com

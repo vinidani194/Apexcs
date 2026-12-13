@@ -49,7 +49,9 @@ import {
   TEAM_TEMPLATES,
 } from './names.ts';
 
-const DATA_DIR = path.resolve(process.cwd(), 'data');
+const DATA_DIR = process.env.DATA_DIR
+  ? path.resolve(process.env.DATA_DIR)
+  : path.resolve(process.cwd(), 'data');
 const STATE_FILE = path.join(DATA_DIR, 'world-state.json');
 
 export const ROUND_DURATION_MS = 30000; // 30s real-time per CS round
@@ -307,6 +309,14 @@ export class CSWorldEngine {
         console.error('World tick error:', err);
       }
     }, 2000);
+  }
+
+  public flushAndStop() {
+    if (this.tickTimer) {
+      clearInterval(this.tickTimer);
+      this.tickTimer = null;
+    }
+    this.saveNow(this.world);
   }
 
   private loadOrInitialize(): PersistentWorld {
