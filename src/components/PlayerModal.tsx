@@ -1,0 +1,323 @@
+import React, { useState } from 'react';
+import { GearSlot, PERIPHERAL_CATALOG, Player, Team } from '../types/game.ts';
+import { AttributeRadarChart } from './PlayerCharts.tsx';
+import { X, Activity, HeartPulse, Award, DollarSign, Cpu } from 'lucide-react';
+
+interface PlayerModalProps {
+  player: Player;
+  team?: Team;
+  isMyPlayer?: boolean;
+  canBuy?: boolean;
+  onBuy?: (playerId: string) => void;
+  onToggleStarter?: (playerId: string) => void;
+  onSell?: (playerId: string) => void;
+  onBuyGear?: (playerId: string, specId: string) => Promise<void> | void;
+  onClose: () => void;
+}
+
+const SLOT_LABELS: { slot: GearSlot; label: string; gearKey: 'mouseId' | 'keyboardId' | 'headsetId' | 'monitorId' }[] = [
+  { slot: 'mouse', label: 'Mouse', gearKey: 'mouseId' },
+  { slot: 'keyboard', label: 'Teclado', gearKey: 'keyboardId' },
+  { slot: 'headset', label: 'Headset', gearKey: 'headsetId' },
+  { slot: 'monitor', label: 'Monitor', gearKey: 'monitorId' },
+];
+
+export const PlayerModal: React.FC<PlayerModalProps> = ({
+  player,
+  team,
+  isMyPlayer,
+  canBuy,
+  onBuy,
+  onToggleStarter,
+  onSell,
+  onBuyGear,
+  onClose,
+}) => {
+  const [gearBusyId, setGearBusyId] = useState<string | null>(null);
+  const [actionBusy, setActionBusy] = useState(false);
+  const [modalFeedback, setModalFeedback] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
+
+  const avgRating =
+    player.recentRatings.length > 0
+      ? (
+          player.recentRatings.reduce((a, b) => a + b, 0) /
+          player.recentRatings.length
+        ).toFixed(2)
+      : '1.00';
+  const kd =
+    player.careerStats.deaths > 0
+      ? (player.careerStats.kills / player.careerStats.deaths).toFixed(2)
+      : '1.00';
+  const adr =
+    player.careerStats.totalRounds > 0
+      ? Math.round(player.careerStats.totalDamage / player.careerStats.totalRounds)
+      : 72;
+
+  const runModalAction = async (fn: () => Promise<void> | void, okMessage?: string) => {
+    setModalFeedback(null);
+    setActionBusy(true);
+    try {
+      await fn();
+      if (okMessage) {
+        setModalFeedback({ type: 'ok', text: okMessage });
+      }
+    } catch (err: unknown) {
+      setModalFeedback({
+        type: 'err',
+        text: err instanceof Error ? err.message : 'Erro ao executar operação.',
+      });
+    } finally {
+      setActionBusy(false);
+    }
+  };
+
+  const handleEquip = async (specId: string) => {
+    if (!onBuyGear) return;
+    setModalFeedback(null);
+    setGearBusyId(specId);
+    try {
+      await onBuyGear(player.id, specId);
+      setModalFeedback({ type: 'ok', text: 'Periférico equipado com sucesso!' });
+    } catch (err: unknown) {
+      setModalFeedback({
+        type: 'err',
+        text: err instanceof Error ? err.message : 'Erro ao equipar periférico.',
+      });
+    } finally {
+      setGearBusyId(null);
+    }
+  };
+
+  return (
+    <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4">
+      <div className="max-w-3xl w-full max-h-[92vh] flex flex-col bg-[#121722] border border-slate-800 rounded-lg overflow-hidden">
+        <div className="flex items-center justify-between px-5 py-3.5 border-b border-slate-800 bg-[#0F141D]">
+          <div className="flex items-center gap-3">
+            <span className="font-display text-2xl font-bold text-white">
+              {player.nickname}
+            </span>
+            <span className="text-xs font-mono text-amber-400">
+              {player.overall} OVR · {player.role}
+            </span>
+          </div>
+          <button
+            onClick={onClose}
+            aria-label="Fechar perfil do jogador"
+            className="p-1.5 text-slate-400 hover:text-white rounded hover:bg-slate-800 cursor-pointer"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+
+        <div className="p-5 overflow-y-auto space-y-5">
+          {modalFeedback && (
+            <div
+              className={`text-xs px-3.5 py-2.5 rounded border ${
+                modalFeedback.type === 'ok'
+                  ? 'bg-emerald-950/60 border-emerald-700/60 text-emerald-300'
+                  : 'bg-rose-950/60 border-rose-700/60 text-rose-300'
+              }`}
+            >
+              {modalFeedback.text}
+            </div>
+          )}
+
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+            {/* Left: Radar & Ratings */}
+            <div className="space-y-4">
+              <div className="bg-[#0B0E14] border border-slate-800 rounded p-4">
+                <AttributeRadarChart attributes={player.attributes} size={210} />
+              </div>
+
+              <div className="bg-[#0B0E14] border border-slate-800 rounded p-3">
+                <div className="text-xs font-medium text-slate-400 mb-2">
+                  Forma Recente (Rating 2.0 por mapa)
+                </div>
+                <div className="flex items-end gap-2 h-16">
+                  {player.recentRatings.map((r, i) => {
+                    const pct = Math.min(100, Math.max(20, ((r - 0.5) / 1.1) * 100));
+                    return (
+                      <div key={i} className="flex-1 flex flex-col items-center gap-1">
+                        <div className="w-full bg-slate-800/60 rounded-sm h-11 flex items-end overflow-hidden">
+                          <div
+                            className={`w-full ${
+                              r >= 1.15
+                                ? 'bg-emerald-500'
+                                : r < 0.9
+                                ? 'bg-rose-500'
+                                : 'bg-amber-500'
+                            }`}
+                            style={{ height: `${pct}%` }}
+                          />
+                        </div>
+                        <span className="text-[10px] font-mono text-slate-400 tabular-nums">
+                          {r.toFixed(2)}
+                        </span>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            </div>
+
+            {/* Right: Bio, Career & Status */}
+            <div className="space-y-4">
+              <div className="text-xs text-slate-400 space-y-1">
+                <div className="text-sm font-semibold text-white">{player.realName}</div>
+                <div className="font-mono">
+                  {player.nationality} · {player.age} anos · Potencial {player.potential}★
+                </div>
+                <div className="font-mono text-slate-300">
+                  Clube: {team ? `${team.name} [${team.tag}]` : 'Agente Livre (Mercado)'}
+                </div>
+              </div>
+
+              <div className="grid grid-cols-3 gap-2 bg-[#0B0E14] border border-slate-800 rounded p-3 text-center font-mono tabular-nums">
+                <div>
+                  <div className="text-[10px] text-slate-500">RATING</div>
+                  <div className="text-sm font-bold text-amber-400">{avgRating}</div>
+                </div>
+                <div>
+                  <div className="text-[10px] text-slate-500">K/D</div>
+                  <div className="text-sm font-bold text-white">{kd}</div>
+                </div>
+                <div>
+                  <div className="text-[10px] text-slate-500">ADR</div>
+                  <div className="text-sm font-bold text-white">{adr}</div>
+                </div>
+              </div>
+
+              <div className="space-y-2 text-xs bg-[#0B0E14] border border-slate-800 rounded p-3 font-mono">
+                <div className="flex items-center justify-between">
+                  <span className="text-slate-400 flex items-center gap-1.5">
+                    <DollarSign className="w-3.5 h-3.5 text-emerald-400" />
+                    Passe / Salário
+                  </span>
+                  <span className="text-white tabular-nums">
+                    ${(player.teamId ? player.askingPrice : player.marketValue).toLocaleString('pt-BR')} · ${player.salary.toLocaleString('pt-BR')}/sem
+                  </span>
+                </div>
+                <div className="flex items-center justify-between">
+                  <span className="text-slate-400 flex items-center gap-1.5">
+                    <Award className="w-3.5 h-3.5 text-amber-400" />
+                    Moral / Fadiga
+                  </span>
+                  <span className="text-white tabular-nums">
+                    {player.morale}% · {player.fatigue}% fadiga
+                  </span>
+                </div>
+                <div className="flex items-center justify-between">
+                  <span className="text-slate-400 flex items-center gap-1.5">
+                    <HeartPulse className="w-3.5 h-3.5 text-rose-400" />
+                    Departamento Médico
+                  </span>
+                  <span className={player.injury ? 'text-rose-400' : 'text-emerald-400'}>
+                    {player.injury ? `${player.injury.type} (${player.injury.severity})` : 'Apto para jogar'}
+                  </span>
+                </div>
+                <div className="flex items-center justify-between">
+                  <span className="text-slate-400 flex items-center gap-1.5">
+                    <Activity className="w-3.5 h-3.5 text-sky-400" />
+                    Clutches / Mapas
+                  </span>
+                  <span className="text-white tabular-nums">
+                    {player.careerStats.clutchesWon} clutches · {player.careerStats.mapsPlayed} mapas
+                  </span>
+                </div>
+              </div>
+
+              {/* Action buttons */}
+              <div className="flex flex-wrap gap-2 pt-1">
+                {canBuy && onBuy && (
+                  <button
+                    disabled={actionBusy}
+                    onClick={() => runModalAction(() => onBuy(player.id))}
+                    className="flex-1 py-2 px-4 bg-amber-500 hover:bg-amber-400 disabled:opacity-50 text-slate-950 font-semibold text-xs rounded transition-colors whitespace-nowrap cursor-pointer"
+                  >
+                    Contratar (${(player.teamId ? player.askingPrice : player.marketValue).toLocaleString('pt-BR')})
+                  </button>
+                )}
+                {isMyPlayer && onToggleStarter && (
+                  <button
+                    disabled={actionBusy}
+                    onClick={() => runModalAction(() => onToggleStarter(player.id))}
+                    className="flex-1 py-2 px-3 bg-[#1B2332] hover:bg-[#253044] disabled:opacity-50 border border-slate-700 text-white font-semibold text-xs rounded transition-colors whitespace-nowrap cursor-pointer"
+                  >
+                    {player.isStarter ? 'Mover p/ Reserva' : 'Promover p/ Titular'}
+                  </button>
+                )}
+                {isMyPlayer && onSell && (
+                  <button
+                    disabled={actionBusy}
+                    onClick={() => runModalAction(() => onSell(player.id))}
+                    className="py-2 px-3 bg-rose-950/60 hover:bg-rose-900/70 disabled:opacity-50 border border-rose-800/70 text-rose-200 font-semibold text-xs rounded transition-colors whitespace-nowrap cursor-pointer"
+                  >
+                    Vender (${Math.round(player.marketValue * 0.85).toLocaleString('pt-BR')})
+                  </button>
+                )}
+              </div>
+            </div>
+          </div>
+
+          {/* Peripherals / Setup */}
+          <div className="bg-[#0B0E14] border border-slate-800 rounded-lg p-4 space-y-3">
+            <div className="flex items-center justify-between">
+              <div className="text-xs font-semibold text-white flex items-center gap-1.5">
+                <Cpu className="w-4 h-4 text-amber-400" />
+                Periféricos & Setup Competitivo (Bônus Direto em Partidas)
+              </div>
+              <span className="text-[11px] font-mono text-slate-400">
+                Tier 1 Base · Tier 2 Pro · Tier 3 LAN Elite
+              </span>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              {SLOT_LABELS.map(({ slot, label, gearKey }) => {
+                const currentId = player.gear?.[gearKey];
+                const options = PERIPHERAL_CATALOG.filter((p) => p.slot === slot);
+                const equipped = options.find((o) => o.id === currentId) ?? options[0];
+
+                return (
+                  <div
+                    key={slot}
+                    className="bg-[#121722] border border-slate-800 rounded p-3 space-y-2"
+                  >
+                    <div className="flex items-center justify-between text-xs">
+                      <span className="text-slate-400 font-mono">{label}</span>
+                      <span className="text-amber-400 font-mono font-semibold">
+                        Tier {equipped.tier}
+                      </span>
+                    </div>
+                    <div>
+                      <div className="text-xs font-semibold text-white">{equipped.name}</div>
+                      <div className="text-[11px] font-mono text-emerald-400">
+                        {equipped.bonusSummary}
+                      </div>
+                    </div>
+                    {isMyPlayer && onBuyGear && (
+                      <div className="flex flex-wrap gap-1.5 pt-1">
+                        {options
+                          .filter((o) => o.tier > equipped.tier)
+                          .map((up) => (
+                            <button
+                              key={up.id}
+                              disabled={gearBusyId !== null}
+                              onClick={() => handleEquip(up.id)}
+                              className="px-2 py-1 text-[11px] font-mono bg-[#1B2332] hover:bg-amber-500 hover:text-slate-950 border border-slate-700 text-slate-200 rounded transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                              title={up.bonusSummary}
+                            >
+                              T{up.tier} · ${up.price.toLocaleString('pt-BR')} ({up.bonusSummary})
+                            </button>
+                          ))}
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+};

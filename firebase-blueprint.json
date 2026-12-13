@@ -1,0 +1,145 @@
+{
+  "entities": {
+    "ManagerAccount": {
+      "title": "ManagerAccount",
+      "description": "Public-safe manager registration linking a Firebase Auth UID to an active team in the persistent league.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "managerName": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 40
+        },
+        "teamId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "teamName": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 40
+        },
+        "teamTag": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 5,
+          "pattern": "^[A-Z0-9]+$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "managerName", "teamId", "teamName", "teamTag", "createdAt", "updatedAt"]
+    },
+    "ManagerPrivateContact": {
+      "title": "ManagerPrivateContact",
+      "description": "Isolated PII storage for manager account email.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "email": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 160
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "email", "createdAt", "updatedAt"]
+    },
+    "ClubSnapshot": {
+      "title": "ClubSnapshot",
+      "description": "Owner-managed club identity and tactical metadata backup.",
+      "type": "object",
+      "properties": {
+        "ownerUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "teamId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "teamName": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 40
+        },
+        "teamTag": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 5,
+          "pattern": "^[A-Z0-9]+$"
+        },
+        "primaryColor": {
+          "type": "string",
+          "minLength": 4,
+          "maxLength": 16
+        },
+        "emblemStyle": {
+          "type": "integer"
+        },
+        "division": {
+          "type": "integer"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["ownerUid", "teamId", "teamName", "teamTag", "primaryColor", "emblemStyle", "division", "createdAt", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/managers/{userId}": {
+      "schema": {
+        "$ref": "#/entities/ManagerAccount"
+      },
+      "description": "Owner-only manager account profile."
+    },
+    "/managers/{userId}/private/{docId}": {
+      "schema": {
+        "$ref": "#/entities/ManagerPrivateContact"
+      },
+      "description": "Owner-only isolated PII contact info."
+    },
+    "/clubs/{clubId}": {
+      "schema": {
+        "$ref": "#/entities/ClubSnapshot"
+      },
+      "description": "Owner-scoped club registration metadata."
+    }
+  }
+}

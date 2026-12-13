@@ -1,0 +1,578 @@
+import express, { Request, Response, NextFunction } from 'express';
+import path from 'path';
+import { createServer as createViteServer } from 'vite';
+import type { DecodedIdToken } from 'firebase-admin/auth';
+import { adminAuth } from './src/lib/firebase-admin.ts';
+import { worldEngine } from './src/server/engine.ts';
+import { SPONSOR_CATALOG } from './src/server/names.ts';
+import {
+  CLUB_STORE_CATALOG,
+  ClubStoreItemId,
+  HQ_BUILDINGS_CATALOG,
+  HQBuildingKey,
+  OFFICIAL_MAPS,
+  PlayerRole,
+} from './src/types/game.ts';
+
+function getAdminEmails(): string[] {
+  const raw = process.env.ADMIN_EMAILS || 'vinidnai6@gmail.com';
+  return raw
+    .split(',')
+    .map((e) => e.trim().toLowerCase())
+    .filter(Boolean);
+}
+
+export function isAdminEmail(email?: string | null): boolean {
+  if (!email) return false;
+  return getAdminEmails().includes(email.trim().toLowerCase());
+}
+
+interface AuthRequest extends Request {
+  user?: DecodedIdToken;
+}
+
+async function optionalAuth(req: AuthRequest, _res: Response, next: NextFunction) {
+  const authHeader = req.headers.authorization;
+  if (authHeader && authHeader.startsWith('Bearer ')) {
+    const token = authHeader.slice('Bearer '.length).trim();
+    if (token) {
+      try {
+        req.user = await adminAuth.verifyIdToken(token);
+      } catch {
+        // Ignore invalid optional token for public world view
+      }
+    }
+  }
+  next();
+}
+
+async function requireAuth(req: AuthRequest, res: Response, next: NextFunction) {
+  const authHeader = req.headers.authorization;
+  if (!authHeader || !authHeader.startsWith('Bearer ')) {
+    res.status(401).json({ error: 'Sessão não autenticada. Faça login primeiro.' });
+    return;
+  }
+  const token = authHeader.slice('Bearer '.length).trim();
+  if (!token) {
+    res.status(401).json({ error: 'Token de autenticação vazio.' });
+    return;
+  }
+  try {
+    req.user = await adminAuth.verifyIdToken(token);
+    next();
+  } catch (err) {
+    console.error('Token verification failed:', err);
+    res.status(401).json({ error: 'Sessão expirada ou inválida. Entre novamente.' });
+  }
+}
+
+function requireAdmin(req: AuthRequest, res: Response, next: NextFunction) {
+  if (!req.user) {
+    res.status(401).json({ error: 'Sessão não autenticada.' });
+    return;
+  }
+  if (!isAdminEmail(req.user.email)) {
+    res.status(403).json({ error: 'Acesso restrito a administradores.' });
+    return;
+  }
+  next();
+}
+
+async function startServer() {
+  const app = express();
+  app.use(express.json({ limit: '1mb' }));
+
+  worldEngine.startLoop();
+
+  // Public + optional-auth world snapshot
+  app.get('/api/world', optionalAuth, (req: AuthRequest, res: Response) => {
+    try {
+      const adminFlag = isAdminEmail(req.user?.email);
+      const snapshot = worldEngine.getSnapshot(req.user?.uid ?? null, adminFlag);
+      res.json(snapshot);
+    } catch (err) {
+      console.error('Error building snapshot:', err);
+      res.status(500).json({ error: 'Falha ao carregar estado do servidor.' });
+    }
+  });
+
+  app.get('/api/matches/:id', (req: Request, res: Response) => {
+    const match = worldEngine.getMatchDetail(String(req.params.id));
+    if (!match) {
+      res.status(404).json({ error: 'Partida não encontrada.' });
+      return;
+    }
+    res.json({ match });
+  });
+
+  app.get('/api/teams/:id', (req: Request, res: Response) => {
+    const detail = worldEngine.getTeamDetail(String(req.params.id));
+    if (!detail) {
+      res.status(404).json({ error: 'Equipe não encontrada.' });
+      return;
+    }
+    res.json(detail);
+  });
+
+  app.get('/api/sponsors', (_req: Request, res: Response) => {
+    res.json({ sponsors: SPONSOR_CATALOG });
+  });
+
+  // Protected Manager Actions
+  app.post('/api/auth/register-team', requireAuth, (req: AuthRequest, res: Response) => {
+    try {
+      const { managerName, teamName, teamTag, primaryColor, emblemStyle } = req.body ?? {};
+      if (!managerName || typeof managerName !== 'string' || managerName.trim().length < 2) {
+        res.status(400).json({ error: 'Informe um nome de manager válido (mínimo 2 caracteres).' });
+        return;
+      }
+      if (!teamName || typeof teamName !== 'string' || teamName.trim().length < 2) {
+        res.status(400).json({ error: 'Informe um nome de time válido (mínimo 2 caracteres).' });
+        return;
+      }
+      const team = worldEngine.registerHumanTeam({
+        ownerUid: req.user!.uid,
+        managerName: managerName.trim(),
+        teamName: teamName.trim(),
+        teamTag: typeof teamTag === 'string' ? teamTag : teamName.slice(0, 4),
+        primaryColor: typeof primaryColor === 'string' ? primaryColor : '#F59E0B',
+        emblemStyle: Number(emblemStyle) || 0,
+      });
+      res.json({ team });
+    } catch (err: unknown) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Erro ao criar equipe.' });
+    }
+  });
+
+  app.post('/api/team/lineup/toggle', requireAuth, (req: AuthRequest, res: Response) => {
+    try {
+      const { playerId } = req.body ?? {};
+      if (!playerId || typeof playerId !== 'string') {
+        res.status(400).json({ error: 'ID do jogador inválido.' });
+        return;
+      }
+      const result = worldEngine.toggleStarter(req.user!.uid, playerId);
+      res.json(result);
+    } catch (err: unknown) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Erro ao alterar escalação.' });
+    }
+  });
+
+  app.post('/api/team/tactics', requireAuth, (req: AuthRequest, res: Response) => {
+    try {
+      const {
+        style,
+        aggression,
+        mapFocus,
+        trainingFocus,
+        preMatchStance,
+        ctFocus,
+        trFocus,
+        vetoBanPriority,
+        vetoPickPriority,
+      } = req.body ?? {};
+      const team = worldEngine.updateTactics(req.user!.uid, {
+        style,
+        aggression,
+        mapFocus,
+        trainingFocus,
+        preMatchStance,
+        ctFocus,
+        trFocus,
+        vetoBanPriority,
+        vetoPickPriority,
+      });
+      res.json({ team });
+    } catch (err: unknown) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Erro ao salvar táticas.' });
+    }
+  });
+
+  app.post('/api/team/hq/upgrade', requireAuth, (req: AuthRequest, res: Response) => {
+    try {
+      const { key } = req.body ?? {};
+      if (
+        typeof key !== 'string' ||
+        !HQ_BUILDINGS_CATALOG.some((b) => b.key === key)
+      ) {
+        res.status(400).json({ error: 'Edifício do QG inválido.' });
+        return;
+      }
+      const team = worldEngine.upgradeHQBuilding(req.user!.uid, key as HQBuildingKey);
+      res.json({ team });
+    } catch (err: unknown) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Erro ao melhorar edifício.' });
+    }
+  });
+
+  app.post('/api/team/staff/hire', requireAuth, (req: AuthRequest, res: Response) => {
+    try {
+      const { role } = req.body ?? {};
+      if (role !== 'coachLevel' && role !== 'analystLevel' && role !== 'psychologistLevel') {
+        res.status(400).json({ error: 'Cargo de comissão técnica inválido.' });
+        return;
+      }
+      const team = worldEngine.hireStaff(req.user!.uid, role);
+      res.json({ team });
+    } catch (err: unknown) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Erro ao contratar staff.' });
+    }
+  });
+
+  app.post('/api/team/player/gear', requireAuth, (req: AuthRequest, res: Response) => {
+    try {
+      const { playerId, specId } = req.body ?? {};
+      if (typeof playerId !== 'string' || typeof specId !== 'string' || !playerId || !specId) {
+        res.status(400).json({ error: 'Jogador ou periférico inválido.' });
+        return;
+      }
+      const result = worldEngine.buyPlayerGear(req.user!.uid, playerId, specId);
+      res.json(result);
+    } catch (err: unknown) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Erro ao equipar periférico.' });
+    }
+  });
+
+  app.post('/api/team/store/buy', requireAuth, (req: AuthRequest, res: Response) => {
+    try {
+      const { itemId } = req.body ?? {};
+      if (
+        typeof itemId !== 'string' ||
+        !CLUB_STORE_CATALOG.some((c) => c.id === itemId)
+      ) {
+        res.status(400).json({ error: 'Item da Loja do Clube inválido.' });
+        return;
+      }
+      const result = worldEngine.buyClubUpgrade(req.user!.uid, itemId as ClubStoreItemId);
+      res.json(result);
+    } catch (err: unknown) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Erro ao concluir compra na loja.' });
+    }
+  });
+
+  app.post('/api/team/train', requireAuth, (req: AuthRequest, res: Response) => {
+    try {
+      const mode = req.body?.mode === 'bootcamp' ? 'bootcamp' : 'standard';
+      const result = worldEngine.runTrainingSession(req.user!.uid, mode);
+      res.json(result);
+    } catch (err: unknown) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Erro ao executar treino.' });
+    }
+  });
+
+  app.post('/api/market/buy', requireAuth, (req: AuthRequest, res: Response) => {
+    try {
+      const { playerId } = req.body ?? {};
+      if (!playerId || typeof playerId !== 'string') {
+        res.status(400).json({ error: 'ID do jogador inválido.' });
+        return;
+      }
+      const result = worldEngine.buyPlayer(req.user!.uid, playerId);
+      res.json(result);
+    } catch (err: unknown) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Erro na negociação.' });
+    }
+  });
+
+  app.post('/api/market/sell', requireAuth, (req: AuthRequest, res: Response) => {
+    try {
+      const { playerId, mode } = req.body ?? {};
+      if (!playerId || typeof playerId !== 'string') {
+        res.status(400).json({ error: 'ID do jogador inválido.' });
+        return;
+      }
+      const result = worldEngine.sellOrReleasePlayer(
+        req.user!.uid,
+        playerId,
+        mode === 'release' ? 'release' : 'sell'
+      );
+      res.json(result);
+    } catch (err: unknown) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Erro ao negociar atleta.' });
+    }
+  });
+
+  app.post('/api/academy/scout', requireAuth, (req: AuthRequest, res: Response) => {
+    try {
+      const tier = req.body?.tier === 'elite' ? 'elite' : 'standard';
+      const team = worldEngine.scoutAcademy(req.user!.uid, tier);
+      res.json({ team });
+    } catch (err: unknown) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Erro na prospecção.' });
+    }
+  });
+
+  app.post('/api/academy/promote', requireAuth, (req: AuthRequest, res: Response) => {
+    try {
+      const { prospectId } = req.body ?? {};
+      if (!prospectId || typeof prospectId !== 'string') {
+        res.status(400).json({ error: 'ID da promessa inválido.' });
+        return;
+      }
+      const result = worldEngine.promoteAcademyProspect(req.user!.uid, prospectId);
+      res.json(result);
+    } catch (err: unknown) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Erro ao promover jogador.' });
+    }
+  });
+
+  app.post('/api/sponsors/sign', requireAuth, (req: AuthRequest, res: Response) => {
+    try {
+      const { sponsorId } = req.body ?? {};
+      if (!sponsorId || typeof sponsorId !== 'string') {
+        res.status(400).json({ error: 'Patrocinador inválido.' });
+        return;
+      }
+      const team = worldEngine.signSponsor(req.user!.uid, sponsorId);
+      res.json({ team });
+    } catch (err: unknown) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Erro ao assinar patrocínio.' });
+    }
+  });
+
+  app.post('/api/tournaments/join', requireAuth, (req: AuthRequest, res: Response) => {
+    try {
+      const { tournamentId } = req.body ?? {};
+      if (!tournamentId || typeof tournamentId !== 'string') {
+        res.status(400).json({ error: 'Torneio inválido.' });
+        return;
+      }
+      const tournament = worldEngine.joinUpcomingTournament(req.user!.uid, tournamentId);
+      res.json({ tournament });
+    } catch (err: unknown) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Erro ao inscrever equipe.' });
+    }
+  });
+
+  app.post('/api/market/auction/bid', requireAuth, (req: AuthRequest, res: Response) => {
+    try {
+      const { auctionId, amount } = req.body ?? {};
+      const parsedAmount = Number(amount);
+      if (!auctionId || typeof auctionId !== 'string' || !Number.isFinite(parsedAmount) || parsedAmount <= 0) {
+        res.status(400).json({ error: 'Leilão ou valor de lance inválido.' });
+        return;
+      }
+      const auction = worldEngine.placeAuctionBid(req.user!.uid, auctionId, parsedAmount);
+      res.json({ auction });
+    } catch (err: unknown) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Erro ao registrar lance.' });
+    }
+  });
+
+  app.post('/api/matches/scrim', requireAuth, (req: AuthRequest, res: Response) => {
+    try {
+      const { targetTeamId, mapName } = req.body ?? {};
+      if (
+        !targetTeamId ||
+        typeof targetTeamId !== 'string' ||
+        typeof mapName !== 'string' ||
+        !OFFICIAL_MAPS.includes(mapName as (typeof OFFICIAL_MAPS)[number])
+      ) {
+        res.status(400).json({ error: 'Equipe adversária ou mapa oficial inválido.' });
+        return;
+      }
+      const match = worldEngine.challengeScrim(
+        req.user!.uid,
+        targetTeamId,
+        mapName as (typeof OFFICIAL_MAPS)[number]
+      );
+      res.json({ match });
+    } catch (err: unknown) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Erro ao agendar Scrim.' });
+    }
+  });
+
+  // ===================== ADMIN ROUTES (Strictly Authenticated & Email-Verified) =====================
+
+  app.post('/api/admin/team/funds', requireAuth, requireAdmin, (req: AuthRequest, res: Response) => {
+    try {
+      const { teamId, amount, mode, announceInNews, note } = req.body ?? {};
+      const parsedAmount = Number(amount);
+      if (
+        !teamId ||
+        typeof teamId !== 'string' ||
+        !Number.isFinite(parsedAmount) ||
+        (mode !== 'add' && mode !== 'set')
+      ) {
+        res.status(400).json({ error: 'Parâmetros inválidos para envio de fundos.' });
+        return;
+      }
+      const team = worldEngine.adminSendFunds({
+        adminEmail: req.user!.email || 'admin',
+        teamId,
+        amount: parsedAmount,
+        mode,
+        announceInNews: Boolean(announceInNews),
+        note: typeof note === 'string' ? note : undefined,
+      });
+      res.json({ team });
+    } catch (err: unknown) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Erro ao enviar fundos.' });
+    }
+  });
+
+  app.post('/api/admin/team/update', requireAuth, requireAdmin, (req: AuthRequest, res: Response) => {
+    try {
+      const {
+        teamId,
+        vrsPoints,
+        division,
+        chemistry,
+        healRoster,
+        maxHq,
+        maxStaff,
+        maxGear,
+        setAllMapMastery,
+      } = req.body ?? {};
+      if (!teamId || typeof teamId !== 'string') {
+        res.status(400).json({ error: 'Equipe inválida.' });
+        return;
+      }
+      const result = worldEngine.adminUpdateTeam({
+        adminEmail: req.user!.email || 'admin',
+        teamId,
+        vrsPoints: vrsPoints !== undefined ? Number(vrsPoints) : undefined,
+        division: division !== undefined ? Number(division) : undefined,
+        chemistry: chemistry !== undefined ? Number(chemistry) : undefined,
+        healRoster: Boolean(healRoster),
+        maxHq: Boolean(maxHq),
+        maxStaff: Boolean(maxStaff),
+        maxGear: Boolean(maxGear),
+        setAllMapMastery: setAllMapMastery !== undefined ? Number(setAllMapMastery) : undefined,
+      });
+      res.json(result);
+    } catch (err: unknown) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Erro ao atualizar equipe.' });
+    }
+  });
+
+  app.post('/api/admin/player/update', requireAuth, requireAdmin, (req: AuthRequest, res: Response) => {
+    try {
+      const { playerId, boostAllBy, heal, assignToTeamId, attributes } = req.body ?? {};
+      if (!playerId || typeof playerId !== 'string') {
+        res.status(400).json({ error: 'Jogador inválido.' });
+        return;
+      }
+      const player = worldEngine.adminUpdatePlayer({
+        adminEmail: req.user!.email || 'admin',
+        playerId,
+        boostAllBy: boostAllBy !== undefined ? Number(boostAllBy) : undefined,
+        heal: Boolean(heal),
+        assignToTeamId:
+          assignToTeamId === undefined
+            ? undefined
+            : assignToTeamId === null
+            ? null
+            : String(assignToTeamId),
+        attributes: typeof attributes === 'object' && attributes !== null ? attributes : undefined,
+      });
+      res.json({ player });
+    } catch (err: unknown) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Erro ao atualizar jogador.' });
+    }
+  });
+
+  app.post('/api/admin/auction/create', requireAuth, requireAdmin, (req: AuthRequest, res: Response) => {
+    try {
+      const { baseOvr, role, startBid, durationMinutes, nickname } = req.body ?? {};
+      const auction = worldEngine.adminCreateAuction({
+        adminEmail: req.user!.email || 'admin',
+        baseOvr: Number(baseOvr) || 86,
+        role: (typeof role === 'string' ? role : 'AWPer') as PlayerRole,
+        startBid: Number(startBid) || 65000,
+        durationMinutes: Number(durationMinutes) || 15,
+        nickname: typeof nickname === 'string' ? nickname : undefined,
+      });
+      res.json({ auction });
+    } catch (err: unknown) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Erro ao criar leilão.' });
+    }
+  });
+
+  app.post('/api/admin/tournament/spawn', requireAuth, requireAdmin, (req: AuthRequest, res: Response) => {
+    try {
+      const { tier, startNow } = req.body ?? {};
+      if (
+        tier !== 'Open' &&
+        tier !== 'Brawl' &&
+        tier !== 'Showdown' &&
+        tier !== 'Masters' &&
+        tier !== 'RMR'
+      ) {
+        res.status(400).json({ error: 'Tier de campeonato inválido.' });
+        return;
+      }
+      worldEngine.adminSpawnTournament(req.user!.email || 'admin', tier, Boolean(startNow));
+      res.json({ ok: true });
+    } catch (err: unknown) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Erro ao criar campeonato.' });
+    }
+  });
+
+  app.post('/api/admin/match/control', requireAuth, requireAdmin, (req: AuthRequest, res: Response) => {
+    try {
+      const { matchId, action } = req.body ?? {};
+      if (
+        !matchId ||
+        typeof matchId !== 'string' ||
+        (action !== 'start_now' && action !== 'advance_round' && action !== 'finish_now')
+      ) {
+        res.status(400).json({ error: 'Parâmetros inválidos para controle de partida.' });
+        return;
+      }
+      const match = worldEngine.adminControlMatch(req.user!.email || 'admin', matchId, action);
+      res.json({ match });
+    } catch (err: unknown) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Erro ao controlar partida.' });
+    }
+  });
+
+  app.post('/api/admin/world/action', requireAuth, requireAdmin, (req: AuthRequest, res: Response) => {
+    try {
+      const { action, payload } = req.body ?? {};
+      if (
+        action !== 'trigger_season_rollover' &&
+        action !== 'spawn_free_agents' &&
+        action !== 'heal_all_world' &&
+        action !== 'publish_news'
+      ) {
+        res.status(400).json({ error: 'Ação administrativa inválida.' });
+        return;
+      }
+      const result = worldEngine.adminWorldAction(
+        req.user!.email || 'admin',
+        action,
+        typeof payload === 'object' && payload !== null ? payload : undefined
+      );
+      res.json(result);
+    } catch (err: unknown) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Erro na ação do mundo.' });
+    }
+  });
+
+  // Vite middleware in development or static dist in production
+  const isProd = process.env.NODE_ENV === 'production';
+  if (!isProd) {
+    const vite = await createViteServer({
+      server: { middlewareMode: true },
+      appType: 'spa',
+    });
+    app.use(vite.middlewares);
+  } else {
+    const distPath = path.resolve(process.cwd(), 'dist');
+    app.use(express.static(distPath));
+    app.get('*', (_req, res) => {
+      res.sendFile(path.join(distPath, 'index.html'));
+    });
+  }
+
+  const port = Number(process.env.PORT) || 3000;
+  app.listen(port, '0.0.0.0', () => {
+    console.log(`ApexCS Manager 24/7 Server running on http://0.0.0.0:${port}`);
+  });
+}
+
+startServer().catch((err) => {
+  console.error('Failed to start server:', err);
+  process.exit(1);
+});

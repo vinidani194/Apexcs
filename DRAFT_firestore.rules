@@ -1,0 +1,173 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global Safety Net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isValidManagerAccount(data, userId) {
+      return data.keys().hasAll(['uid', 'managerName', 'teamId', 'teamName', 'teamTag', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'managerName', 'teamId', 'teamName', 'teamTag', 'createdAt', 'updatedAt'])
+        && data.uid is string
+        && data.uid == userId
+        && isValidId(data.uid)
+        && data.managerName is string
+        && data.managerName.size() >= 2
+        && data.managerName.size() <= 40
+        && data.teamId is string
+        && isValidId(data.teamId)
+        && data.teamId.size() <= 64
+        && data.teamName is string
+        && data.teamName.size() >= 2
+        && data.teamName.size() <= 40
+        && data.teamTag is string
+        && data.teamTag.size() >= 2
+        && data.teamTag.size() <= 5
+        && data.teamTag.matches('^[A-Z0-9]+$')
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidPrivateContact(data, userId) {
+      return data.keys().hasAll(['uid', 'email', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'email', 'createdAt', 'updatedAt'])
+        && data.uid is string
+        && data.uid == userId
+        && isValidId(data.uid)
+        && data.email is string
+        && data.email.size() >= 3
+        && data.email.size() <= 160
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidClubSnapshot(data) {
+      return data.keys().hasAll(['ownerUid', 'teamId', 'teamName', 'teamTag', 'primaryColor', 'emblemStyle', 'division', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['ownerUid', 'teamId', 'teamName', 'teamTag', 'primaryColor', 'emblemStyle', 'division', 'createdAt', 'updatedAt'])
+        && data.ownerUid is string
+        && data.ownerUid == request.auth.uid
+        && isValidId(data.ownerUid)
+        && data.teamId is string
+        && isValidId(data.teamId)
+        && data.teamId.size() <= 64
+        && data.teamName is string
+        && data.teamName.size() >= 2
+        && data.teamName.size() <= 40
+        && data.teamTag is string
+        && data.teamTag.size() >= 2
+        && data.teamTag.size() <= 5
+        && data.teamTag.matches('^[A-Z0-9]+$')
+        && data.primaryColor is string
+        && data.primaryColor.size() >= 4
+        && data.primaryColor.size() <= 16
+        && data.emblemStyle is int
+        && data.emblemStyle >= 0
+        && data.emblemStyle <= 12
+        && data.division is int
+        && data.division >= 1
+        && data.division <= 5
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    // Connection validation probe (read-only)
+    match /test/connection {
+      allow get: if true;
+      allow list, write: if false;
+    }
+
+    // Manager Account (Owner-only)
+    match /managers/{userId} {
+      allow get: if isValidId(userId) && isOwner(userId);
+      allow list: if isSignedIn() && existing().uid == request.auth.uid;
+
+      allow create: if isValidId(userId)
+        && isOwner(userId)
+        && isValidManagerAccount(incoming(), userId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isValidId(userId)
+        && isOwner(userId)
+        && isValidManagerAccount(incoming(), userId)
+        && incoming().uid == existing().uid
+        && incoming().teamId == existing().teamId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['managerName', 'teamName', 'teamTag', 'updatedAt']);
+
+      allow delete: if false;
+
+      // Isolated PII subcollection
+      match /private/{docId} {
+        allow get: if isValidId(userId) && isValidId(docId) && isOwner(userId);
+        allow list: if isSignedIn() && existing().uid == request.auth.uid;
+
+        allow create: if isValidId(userId)
+          && docId == 'info'
+          && isOwner(userId)
+          && isValidPrivateContact(incoming(), userId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time;
+
+        allow update: if isValidId(userId)
+          && docId == 'info'
+          && isOwner(userId)
+          && isValidPrivateContact(incoming(), userId)
+          && incoming().uid == existing().uid
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['email', 'updatedAt']);
+
+        allow delete: if false;
+      }
+    }
+
+    // Club Snapshot (Owner-scoped)
+    match /clubs/{clubId} {
+      allow get: if isValidId(clubId) && isSignedIn() && existing().ownerUid == request.auth.uid;
+      allow list: if isSignedIn() && existing().ownerUid == request.auth.uid;
+
+      allow create: if isValidId(clubId)
+        && isSignedIn()
+        && isValidClubSnapshot(incoming())
+        && incoming().teamId == clubId
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isValidId(clubId)
+        && isSignedIn()
+        && existing().ownerUid == request.auth.uid
+        && isValidClubSnapshot(incoming())
+        && incoming().ownerUid == existing().ownerUid
+        && incoming().teamId == existing().teamId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['teamName', 'teamTag', 'primaryColor', 'emblemStyle', 'division', 'updatedAt']);
+
+      allow delete: if false;
+    }
+  }
+}

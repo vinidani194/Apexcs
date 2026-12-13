@@ -1,0 +1,1146 @@
+import React, { useEffect, useState } from 'react';
+import {
+  CLUB_FUNDS_PACKAGES,
+  CLUB_STORE_CATALOG,
+  CSMap,
+  CTFocus,
+  FUNDS_TRANSFER_URL,
+  HQ_BUILDINGS_CATALOG,
+  HQBuildingKey,
+  OFFICIAL_MAPS,
+  PERIPHERAL_CATALOG,
+  PreMatchStance,
+  TRFocus,
+  TacticalStyle,
+  Team,
+  TeamStaff,
+  TrainingFocus,
+  WorldSnapshot,
+} from '../../types/game.ts';
+import { authFetch } from '../../lib/firebase.ts';
+import { TeamLogo } from '../TeamLogo.tsx';
+import { PlayerModal } from '../PlayerModal.tsx';
+import {
+  Shield,
+  Dumbbell,
+  GraduationCap,
+  Briefcase,
+  HeartPulse,
+  Building2,
+  AlertTriangle,
+  Users,
+  ShoppingBag,
+  ExternalLink,
+  Copy,
+  Check,
+  Coins,
+} from 'lucide-react';
+
+interface MyTeamViewProps {
+  world: WorldSnapshot;
+  teamsMap: Record<string, Team>;
+  onRefresh: () => void;
+  onOpenAuth: () => void;
+}
+
+interface SponsorOption {
+  id: string;
+  name: string;
+  sector: string;
+  signingBonus: number;
+  weeklyPayout: number;
+  objectiveLabel: string;
+}
+
+const STAFF_ROLES: {
+  key: keyof TeamStaff;
+  title: string;
+  effect: string;
+}[] = [
+  {
+    key: 'coachLevel',
+    title: 'Treinador Principal (Coach)',
+    effect: '+1.2% poder tático geral por nível em todas as partidas oficiais',
+  },
+  {
+    key: 'analystLevel',
+    title: 'Analista Tático (Anti-Strat)',
+    effect: '+1.0% leitura de jogo e contra-ban automático inteligente no veto',
+  },
+  {
+    key: 'psychologistLevel',
+    title: 'Psicólogo Esportivo',
+    effect: 'Reduz impacto de pressão no Palco LAN e evita queda brusca de moral',
+  },
+];
+
+export const MyTeamView: React.FC<MyTeamViewProps> = ({
+  world,
+  teamsMap,
+  onRefresh,
+  onOpenAuth,
+}) => {
+  const myTeam = world.myTeamId ? teamsMap[world.myTeamId] : null;
+  const [subTab, setSubTab] = useState<'roster' | 'tactics' | 'hq' | 'academy' | 'finances' | 'store'>('roster');
+  const [selectedPlayerId, setSelectedPlayerId] = useState<string | null>(null);
+  const [sponsors, setSponsors] = useState<SponsorOption[]>([]);
+  const [busy, setBusy] = useState(false);
+  const [feedback, setFeedback] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
+  const [selectedFundsAmount, setSelectedFundsAmount] = useState<number>(5_000_000);
+  const [customFundsInput, setCustomFundsInput] = useState<string>('15000000');
+  const [copiedMsg, setCopiedMsg] = useState(false);
+
+  const [style, setStyle] = useState<TacticalStyle>(myTeam?.tactics.style ?? 'Equilibrado');
+  const [aggression, setAggression] = useState<number>(myTeam?.tactics.aggression ?? 55);
+  const [mapFocus, setMapFocus] = useState<CSMap>(myTeam?.tactics.mapFocus ?? 'Mirage');
+  const [trainingFocus, setTrainingFocus] = useState<TrainingFocus>(
+    myTeam?.tactics.trainingFocus ?? 'Mira & Reflexo'
+  );
+  const [preMatchStance, setPreMatchStance] = useState<PreMatchStance>(
+    myTeam?.tactics.preMatchStance ?? 'Padrão'
+  );
+  const [ctFocus, setCtFocus] = useState<CTFocus>(myTeam?.tactics.ctFocus ?? 'Equilibrado');
+  const [trFocus, setTrFocus] = useState<TRFocus>(myTeam?.tactics.trFocus ?? 'Default & Pickoff');
+  const [vetoPickPriority, setVetoPickPriority] = useState<CSMap>(
+    myTeam?.tactics.vetoPickPriority ?? 'Mirage'
+  );
+  const [vetoBanPriority, setVetoBanPriority] = useState<CSMap>(
+    myTeam?.tactics.vetoBanPriority ?? 'Nuke'
+  );
+
+  useEffect(() => {
+    if (myTeam) {
+      setStyle(myTeam.tactics.style);
+      setAggression(myTeam.tactics.aggression);
+      setMapFocus(myTeam.tactics.mapFocus);
+      setTrainingFocus(myTeam.tactics.trainingFocus);
+      setPreMatchStance(myTeam.tactics.preMatchStance ?? 'Padrão');
+      setCtFocus(myTeam.tactics.ctFocus ?? 'Equilibrado');
+      setTrFocus(myTeam.tactics.trFocus ?? 'Default & Pickoff');
+      setVetoPickPriority(myTeam.tactics.vetoPickPriority ?? myTeam.tactics.mapFocus ?? 'Mirage');
+      setVetoBanPriority(myTeam.tactics.vetoBanPriority ?? 'Nuke');
+    }
+  }, [myTeam?.id]);
+
+  useEffect(() => {
+    fetch('/api/sponsors')
+      .then((r) => r.json())
+      .then((d) => setSponsors(d.sponsors || []))
+      .catch(() => {});
+  }, []);
+
+  if (!myTeam) {
+    return (
+      <div className="bg-[#121722] border border-slate-800 rounded-lg p-10 text-center max-w-xl mx-auto space-y-4">
+        <Shield className="w-8 h-8 text-amber-400 mx-auto" />
+        <h1 className="text-3xl font-display font-bold text-white">
+          Nenhuma Organização Vinculada
+        </h1>
+        <p className="text-sm text-slate-400">
+          Entre com sua conta Google para fundar sua equipe na Divisão 5 ou acessar sua organização existente para gerenciar elenco, QG, periféricos, táticas e patrocínios.
+        </p>
+        <button
+          onClick={onOpenAuth}
+          className="px-5 py-2.5 bg-amber-500 hover:bg-amber-400 text-slate-950 font-semibold text-sm rounded transition-colors cursor-pointer"
+        >
+          Continuar com Google
+        </button>
+      </div>
+    );
+  }
+
+  const starters = world.myPlayers.filter((p) => p.isStarter);
+  const bench = world.myPlayers.filter((p) => !p.isStarter);
+  const weeklyWageBill = world.myPlayers.reduce((s, p) => s + p.salary, 0);
+  const missingIGL = !starters.some((p) => p.role === 'IGL');
+  const missingAWPer = !starters.some((p) => p.role === 'AWPer');
+
+  const hqState = myTeam.hq ?? { bootcamp: 0, warRoom: 0, bioLab: 0, academyHub: 0, mediaHouse: 0 };
+  const staffState = myTeam.staff ?? { coachLevel: 0, analystLevel: 0, psychologistLevel: 0 };
+  const bootcampCost = Math.round(14000 * Math.max(0.4, 1 - hqState.bootcamp * 0.15));
+  const scoutStdCost = Math.round(22000 * Math.max(0.5, 1 - hqState.academyHub * 0.1));
+  const scoutEliteCost = Math.round(55000 * Math.max(0.5, 1 - hqState.academyHub * 0.1));
+
+  const selectedPlayer = selectedPlayerId
+    ? world.myPlayers.find((p) => p.id === selectedPlayerId) ?? null
+    : null;
+
+  const runAction = async (
+    url: string,
+    body: Record<string, unknown>,
+    okMsg: string,
+    rethrow = false
+  ): Promise<boolean> => {
+    setBusy(true);
+    setFeedback(null);
+    try {
+      const res = await authFetch(url, {
+        method: 'POST',
+        body: JSON.stringify(body),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Falha na operação.');
+      setFeedback({ type: 'ok', text: okMsg });
+      onRefresh();
+      return true;
+    } catch (err: unknown) {
+      const message = err instanceof Error ? err.message : 'Erro ao executar ação.';
+      setFeedback({
+        type: 'err',
+        text: message,
+      });
+      if (rethrow) {
+        throw new Error(message);
+      }
+      return false;
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const parsedCustomFunds = Math.max(100_000, Math.round(Number(customFundsInput.replace(/[^0-9]/g, '')) || 0));
+  const effectiveFundsRequest = selectedFundsAmount === -1 ? parsedCustomFunds : selectedFundsAmount;
+  const fundsRequestMessage = `Olá! Solicito envio de fundos para minha equipe no ApexCS Manager: Clube ${myTeam.name} [${myTeam.tag}] · Manager: ${myTeam.managerName} · Valor desejado: $${effectiveFundsRequest.toLocaleString('pt-BR')}.`;
+
+  const handleCopyFundsMessage = async () => {
+    try {
+      await navigator.clipboard.writeText(fundsRequestMessage);
+      setCopiedMsg(true);
+      setTimeout(() => setCopiedMsg(false), 2500);
+    } catch {
+      setFeedback({ type: 'err', text: 'Não foi possível copiar automaticamente. Selecione e copie o texto manualmente.' });
+    }
+  };
+
+  return (
+    <div className="space-y-6">
+      {/* Warroom Header */}
+      <div className="relative rounded-lg border border-slate-800 overflow-hidden bg-[#121722] p-6">
+        <img
+          src="/src/assets/images/tactical_warroom_bg_1797115623012.jpg"
+          alt="Bootcamp Tático da Organização"
+          referrerPolicy="no-referrer"
+          className="absolute inset-0 w-full h-full object-cover opacity-30"
+        />
+        <div className="absolute inset-0 bg-gradient-to-r from-[#0B0E14] via-[#0B0E14]/85 to-transparent" />
+
+        <div className="relative z-10 flex flex-wrap items-center justify-between gap-6">
+          <div className="flex items-center gap-4">
+            <TeamLogo
+              tag={myTeam.tag}
+              primaryColor={myTeam.primaryColor}
+              secondaryColor={myTeam.secondaryColor}
+              emblemStyle={myTeam.emblemStyle}
+              size={56}
+            />
+            <div>
+              <h1 className="text-3xl font-display font-bold text-white">
+                {myTeam.name} [{myTeam.tag}]
+              </h1>
+              <div className="text-xs font-mono text-slate-300 mt-0.5">
+                Manager: {myTeam.managerName} · Divisão {myTeam.division} · #{myTeam.vrsRank} VRS · Entrosamento {myTeam.chemistry}%
+              </div>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-6 font-mono text-right">
+            <div>
+              <div className="text-[11px] text-slate-400">CAIXA DO CLUBE</div>
+              <div className="text-xl font-bold text-emerald-400 tabular-nums">
+                ${myTeam.cash.toLocaleString('pt-BR')}
+              </div>
+            </div>
+            <div>
+              <div className="text-[11px] text-slate-400">FOLHA SEMANAL</div>
+              <div className="text-xl font-bold text-white tabular-nums">
+                ${weeklyWageBill.toLocaleString('pt-BR')}
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      {/* Sub-navigation */}
+      <div className="flex flex-wrap items-center justify-between gap-4">
+        <div className="flex flex-wrap items-center gap-1 p-1 bg-[#121722] border border-slate-800 rounded-md">
+          {(
+            [
+              ['roster', 'Elenco (5+2)'],
+              ['tactics', 'Táticas & Staff'],
+              ['hq', 'QG & Edifícios'],
+              ['academy', 'Categoria de Base'],
+              ['finances', 'Finanças & Patrocínios'],
+              ['store', 'Loja do Clube'],
+            ] as const
+          ).map(([key, label]) => (
+            <button
+              key={key}
+              onClick={() => setSubTab(key)}
+              className={`px-3.5 py-1.5 text-xs font-semibold rounded transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                subTab === key
+                  ? 'bg-amber-500 text-slate-950'
+                  : 'text-slate-400 hover:text-white'
+              }`}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+
+        {feedback && (
+          <div
+            className={`text-xs px-3 py-1.5 rounded border ${
+              feedback.type === 'ok'
+                ? 'bg-emerald-950/60 border-emerald-700/60 text-emerald-300'
+                : 'bg-rose-950/60 border-rose-700/60 text-rose-300'
+            }`}
+          >
+            {feedback.text}
+          </div>
+        )}
+      </div>
+
+      {subTab === 'roster' && (
+        <div className="space-y-4">
+          {(missingIGL || missingAWPer) && (
+            <div className="bg-amber-950/50 border border-amber-600/50 rounded px-4 py-3 text-xs text-amber-200 flex items-center gap-2.5">
+              <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0" />
+              <span>
+                Alerta de Balanceamento Tático:{' '}
+                {missingIGL ? 'Sua line titular está sem IGL (-3.4 poder de coordenação). ' : ''}
+                {missingAWPer ? 'Sua line titular está sem AWPer (-2.2 poder em rounds armados).' : ''}
+              </span>
+            </div>
+          )}
+
+          <div className="bg-[#121722] border border-slate-800 rounded-lg overflow-hidden">
+            <div className="px-5 py-3.5 border-b border-slate-800 flex flex-wrap items-center justify-between gap-2">
+              <h2 className="text-xl font-display font-bold text-white">
+                Lineup Titular ({starters.length}/5)
+              </h2>
+              <span className="text-xs font-mono text-slate-400">
+                Clique em qualquer jogador para ver Radar, Periféricos e Negociação
+              </span>
+            </div>
+            <div className="overflow-x-auto">
+              <table className="w-full text-left border-collapse">
+                <thead>
+                  <tr className="border-b border-slate-800 bg-[#0F141D] text-[11px] font-mono text-slate-400">
+                    <th className="py-2.5 px-4">Jogador</th>
+                    <th className="py-2.5 px-3">Função</th>
+                    <th className="py-2.5 px-3 text-right">OVR</th>
+                    <th className="py-2.5 px-3 text-right">Mira</th>
+                    <th className="py-2.5 px-3 text-right">Refl</th>
+                    <th className="py-2.5 px-3 text-right">Setup</th>
+                    <th className="py-2.5 px-3 text-right">Moral / Fadiga</th>
+                    <th className="py-2.5 px-3 text-right">Salário/sem</th>
+                    <th className="py-2.5 px-4 text-right">Status Médico</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-800/70 text-xs font-mono">
+                  {[...starters, ...bench].map((p) => {
+                    const proGearCount = p.gear
+                      ? [p.gear.mouseId, p.gear.keyboardId, p.gear.headsetId, p.gear.monitorId].filter(
+                          (id) => (PERIPHERAL_CATALOG.find((s) => s.id === id)?.tier ?? 1) >= 2
+                        ).length
+                      : 0;
+                    return (
+                      <tr
+                        key={p.id}
+                        onClick={() => setSelectedPlayerId(p.id)}
+                        className="cursor-pointer hover:bg-slate-800/30 transition-colors"
+                      >
+                        <td className="py-3 px-4 font-sans">
+                          <div className="font-semibold text-white">
+                            {p.nickname}{' '}
+                            <span className="text-[11px] font-mono text-amber-400">
+                              {p.isStarter ? '· TITULAR' : '· RESERVA'}
+                            </span>
+                          </div>
+                          <div className="text-[11px] text-slate-500">
+                            {p.realName} · {p.age} anos · {p.potential}★ pot.
+                          </div>
+                        </td>
+                        <td className="py-3 px-3 text-slate-300">{p.role}</td>
+                        <td className="py-3 px-3 text-right font-bold text-amber-400 tabular-nums">{p.overall}</td>
+                        <td className="py-3 px-3 text-right text-slate-200 tabular-nums">{p.attributes.aim}</td>
+                        <td className="py-3 px-3 text-right text-slate-200 tabular-nums">{p.attributes.reflex}</td>
+                        <td className="py-3 px-3 text-right text-sky-400 tabular-nums">{proGearCount}/4 Pro</td>
+                        <td className="py-3 px-3 text-right text-slate-300 tabular-nums">
+                          {p.morale}% / {p.fatigue}%
+                        </td>
+                        <td className="py-3 px-3 text-right text-slate-300 tabular-nums">
+                          ${p.salary.toLocaleString('pt-BR')}
+                        </td>
+                        <td className="py-3 px-4 text-right">
+                          {p.injury ? (
+                            <span className="text-rose-400 flex items-center justify-end gap-1">
+                              <HeartPulse className="w-3.5 h-3.5" />
+                              {p.injury.type}
+                            </span>
+                          ) : (
+                            <span className="text-emerald-400">Apto</span>
+                          )}
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {subTab === 'tactics' && (
+        <div className="space-y-6">
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+            <div className="lg:col-span-6 bg-[#121722] border border-slate-800 rounded-lg p-6 space-y-4">
+              <h2 className="text-2xl font-display font-bold text-white">
+                Estratégia Pré-Jogo & Treino
+              </h2>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs text-slate-400 mb-1">Estilo de Jogo</label>
+                  <select
+                    value={style}
+                    onChange={(e) => setStyle(e.target.value as TacticalStyle)}
+                    className="w-full bg-[#0B0E14] border border-slate-800 rounded px-3 py-2 text-xs text-white"
+                  >
+                    <option value="Equilibrado">Equilibrado</option>
+                    <option value="Execute Rápido">Execute Rápido</option>
+                    <option value="Default Controlado">Default Controlado</option>
+                    <option value="Retake Coordenado">Retake Coordenado</option>
+                    <option value="Double AWP">Double AWP</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-xs text-slate-400 mb-1">Postura Pré-Partida</label>
+                  <select
+                    value={preMatchStance}
+                    onChange={(e) => setPreMatchStance(e.target.value as PreMatchStance)}
+                    className="w-full bg-[#0B0E14] border border-slate-800 rounded px-3 py-2 text-xs text-white"
+                  >
+                    <option value="Padrão">Padrão</option>
+                    <option value="Anti-Eco Agressivo">Anti-Eco Agressivo</option>
+                    <option value="Stack no Bombsite">Stack no Bombsite</option>
+                    <option value="Lurker Tático">Lurker Tático</option>
+                    <option value="Controle de Meio">Controle de Meio</option>
+                    <option value="Ritmo Lento & Late Execute">Ritmo Lento & Late Execute</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-xs text-slate-400 mb-1">Foco Lado CT</label>
+                  <select
+                    value={ctFocus}
+                    onChange={(e) => setCtFocus(e.target.value as CTFocus)}
+                    className="w-full bg-[#0B0E14] border border-slate-800 rounded px-3 py-2 text-xs text-white"
+                  >
+                    <option value="Equilibrado">Equilibrado</option>
+                    <option value="Retake Rápido">Retake Rápido</option>
+                    <option value="Crossfire Fechado">Crossfire Fechado</option>
+                    <option value="Agressão Avançada">Agressão Avançada</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-xs text-slate-400 mb-1">Foco Lado TR</label>
+                  <select
+                    value={trFocus}
+                    onChange={(e) => setTrFocus(e.target.value as TRFocus)}
+                    className="w-full bg-[#0B0E14] border border-slate-800 rounded px-3 py-2 text-xs text-white"
+                  >
+                    <option value="Default & Pickoff">Default & Pickoff</option>
+                    <option value="Split Bomb">Split Bomb</option>
+                    <option value="Rush Coordenado">Rush Coordenado</option>
+                    <option value="Fake & Rotação">Fake & Rotação</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-xs text-slate-400 mb-1">Prioridade Pick (Veto)</label>
+                  <select
+                    value={vetoPickPriority}
+                    onChange={(e) => setVetoPickPriority(e.target.value as CSMap)}
+                    className="w-full bg-[#0B0E14] border border-slate-800 rounded px-3 py-2 text-xs text-white"
+                  >
+                    {OFFICIAL_MAPS.map((m) => (
+                      <option key={m} value={m}>
+                        {m} ({myTeam.mapMastery[m]}%)
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-xs text-slate-400 mb-1">Ban Prioritário (Veto)</label>
+                  <select
+                    value={vetoBanPriority}
+                    onChange={(e) => setVetoBanPriority(e.target.value as CSMap)}
+                    className="w-full bg-[#0B0E14] border border-slate-800 rounded px-3 py-2 text-xs text-white"
+                  >
+                    {OFFICIAL_MAPS.map((m) => (
+                      <option key={m} value={m}>
+                        {m} ({myTeam.mapMastery[m]}%)
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+
+              <div>
+                <div className="flex items-center justify-between text-xs text-slate-400 mb-1">
+                  <span>Agressividade Tática</span>
+                  <span className="font-mono text-amber-400 tabular-nums">{aggression}%</span>
+                </div>
+                <input
+                  type="range"
+                  min={15}
+                  max={95}
+                  value={aggression}
+                  onChange={(e) => setAggression(Number(e.target.value))}
+                  className="w-full accent-amber-500"
+                />
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs text-slate-400 mb-1">Mapa de Treino</label>
+                  <select
+                    value={mapFocus}
+                    onChange={(e) => setMapFocus(e.target.value as CSMap)}
+                    className="w-full bg-[#0B0E14] border border-slate-800 rounded px-3 py-2 text-xs text-white"
+                  >
+                    {OFFICIAL_MAPS.map((m) => (
+                      <option key={m} value={m}>
+                        {m} (Domínio {myTeam.mapMastery[m]}%)
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-xs text-slate-400 mb-1">Foco de Treinamento</label>
+                  <select
+                    value={trainingFocus}
+                    onChange={(e) => setTrainingFocus(e.target.value as TrainingFocus)}
+                    className="w-full bg-[#0B0E14] border border-slate-800 rounded px-3 py-2 text-xs text-white"
+                  >
+                    <option value="Mira & Reflexo">Mira & Reflexo</option>
+                    <option value="Utilitários & Execuções">Utilitários & Execuções</option>
+                    <option value="Noção & Demo Review">Noção & Demo Review</option>
+                    <option value="Recuperação & Descanso">Recuperação & Descanso (Cura Lesões)</option>
+                  </select>
+                </div>
+              </div>
+
+              <div className="flex flex-wrap gap-3 pt-2">
+                <button
+                  disabled={busy}
+                  onClick={() =>
+                    runAction(
+                      '/api/team/tactics',
+                      {
+                        style,
+                        aggression,
+                        mapFocus,
+                        trainingFocus,
+                        preMatchStance,
+                        ctFocus,
+                        trFocus,
+                        vetoPickPriority,
+                        vetoBanPriority,
+                      },
+                      'Estratégia pré-jogo e vetos salvos!'
+                    )
+                  }
+                  className="px-4 py-2 bg-[#1B2332] hover:bg-[#243044] border border-slate-700 text-white text-xs font-semibold rounded transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  Salvar Estratégia
+                </button>
+                <button
+                  disabled={busy}
+                  onClick={() =>
+                    runAction(
+                      '/api/team/train',
+                      { mode: 'standard' },
+                      'Sessão de treino diário concluída!'
+                    )
+                  }
+                  className="px-4 py-2 bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs font-semibold rounded transition-colors flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  <Dumbbell className="w-3.5 h-3.5" />
+                  Treino ($3.500)
+                </button>
+                <button
+                  disabled={busy}
+                  onClick={() =>
+                    runAction(
+                      '/api/team/train',
+                      { mode: 'bootcamp' },
+                      'Bootcamp intensivo concluído!'
+                    )
+                  }
+                  className="px-4 py-2 bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold rounded transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  Bootcamp (${bootcampCost.toLocaleString('pt-BR')})
+                </button>
+              </div>
+            </div>
+
+            {/* Map Pool Mastery */}
+            <div className="lg:col-span-6 bg-[#121722] border border-slate-800 rounded-lg p-6 space-y-4">
+              <h2 className="text-2xl font-display font-bold text-white">
+                Domínio do Map Pool Oficial
+              </h2>
+              <div className="space-y-3">
+                {OFFICIAL_MAPS.map((m) => {
+                  const val = myTeam.mapMastery[m] ?? 65;
+                  return (
+                    <div key={m} className="space-y-1">
+                      <div className="flex items-center justify-between text-xs font-mono">
+                        <span className={m === mapFocus ? 'text-amber-400 font-semibold' : 'text-slate-200'}>
+                          {m} {m === mapFocus ? '(Treino)' : m === vetoPickPriority ? '(Pick #1)' : m === vetoBanPriority ? '(Ban #1)' : ''}
+                        </span>
+                        <span className="text-slate-400 tabular-nums">{val}/100</span>
+                      </div>
+                      <div className="h-2 bg-[#0B0E14] rounded overflow-hidden border border-slate-800">
+                        <div
+                          className="h-full bg-amber-500"
+                          style={{ width: `${val}%` }}
+                        />
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          </div>
+
+          {/* Coaching Staff Section */}
+          <div className="bg-[#121722] border border-slate-800 rounded-lg p-6 space-y-4">
+            <div className="flex items-center justify-between">
+              <h2 className="text-2xl font-display font-bold text-white flex items-center gap-2">
+                <Users className="w-5 h-5 text-amber-400" />
+                Comissão Técnica (Staff)
+              </h2>
+              <span className="text-xs font-mono text-slate-400">
+                Nível máximo 3 por função · Impacto direto no simulador
+              </span>
+            </div>
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+              {STAFF_ROLES.map((sr) => {
+                const lvl = staffState[sr.key] ?? 0;
+                const cost = (lvl + 1) * 28000;
+                const isMax = lvl >= 3;
+                return (
+                  <div
+                    key={sr.key}
+                    className="bg-[#0B0E14] border border-slate-800 rounded-lg p-4 flex flex-col justify-between space-y-3"
+                  >
+                    <div className="space-y-1">
+                      <div className="flex items-center justify-between">
+                        <span className="text-sm font-semibold text-white">{sr.title}</span>
+                        <span className="text-xs font-mono text-amber-400 font-semibold tabular-nums">
+                          Nível {lvl}/3
+                        </span>
+                      </div>
+                      <p className="text-xs text-slate-400 leading-relaxed">{sr.effect}</p>
+                    </div>
+                    <button
+                      disabled={busy || isMax}
+                      onClick={() =>
+                        runAction(
+                          '/api/team/staff/hire',
+                          { role: sr.key },
+                          `${sr.title} promovido ao Nível ${lvl + 1}!`
+                        )
+                      }
+                      className="w-full py-2 bg-[#1B2332] hover:bg-amber-500 hover:text-slate-950 disabled:opacity-45 border border-slate-700 text-white text-xs font-semibold rounded transition-colors cursor-pointer"
+                    >
+                      {isMax
+                        ? 'Nível Máximo Atingido'
+                        : `Contratar Nível ${lvl + 1} ($${cost.toLocaleString('pt-BR')})`}
+                    </button>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {subTab === 'hq' && (
+        <div className="bg-[#121722] border border-slate-800 rounded-lg p-6 space-y-5">
+          <div className="flex flex-wrap items-center justify-between gap-4">
+            <div>
+              <h2 className="text-2xl font-display font-bold text-white flex items-center gap-2">
+                <Building2 className="w-5 h-5 text-amber-400" />
+                Quartel-General (QG) & Infraestrutura do Clube
+              </h2>
+              <p className="text-xs text-slate-400 mt-1">
+                Construa e evolua edifícios até o Nível 5. Organizações rivais de IA também expandem suas sedes ao longo das temporadas.
+              </p>
+            </div>
+            <span className="text-xs font-mono text-emerald-400 tabular-nums">
+              Saldo Disponível: ${myTeam.cash.toLocaleString('pt-BR')}
+            </span>
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+            {HQ_BUILDINGS_CATALOG.map((spec) => {
+              const lvl = hqState[spec.key as HQBuildingKey] ?? 0;
+              const isMax = lvl >= spec.maxLevel;
+              const nextCost = Math.round(spec.baseCost * Math.pow(spec.costMultiplier, lvl));
+              return (
+                <div
+                  key={spec.key}
+                  className="bg-[#0B0E14] border border-slate-800 rounded-lg p-5 flex flex-col justify-between space-y-4"
+                >
+                  <div className="space-y-2">
+                    <div className="flex items-center justify-between">
+                      <span className="text-base font-display font-bold text-white">
+                        {spec.name}
+                      </span>
+                      <span className="text-xs font-mono text-amber-400 font-semibold tabular-nums">
+                        Nv. {lvl}/{spec.maxLevel}
+                      </span>
+                    </div>
+                    <div className="text-xs text-slate-400">{spec.subtitle}</div>
+                    <div className="h-1.5 bg-[#121722] rounded overflow-hidden border border-slate-800">
+                      <div
+                        className="h-full bg-amber-500"
+                        style={{ width: `${(lvl / spec.maxLevel) * 100}%` }}
+                      />
+                    </div>
+                    <div className="text-[11px] font-mono text-emerald-400 pt-1">
+                      {spec.effectPerLevel}
+                    </div>
+                  </div>
+
+                  <button
+                    disabled={busy || isMax}
+                    onClick={() =>
+                      runAction(
+                        '/api/team/hq/upgrade',
+                        { key: spec.key },
+                        `${spec.name} evoluído para o Nível ${lvl + 1}!`
+                      )
+                    }
+                    className="w-full py-2 px-3 bg-amber-500 hover:bg-amber-400 disabled:bg-[#1B2332] disabled:text-slate-500 text-slate-950 font-semibold text-xs rounded transition-colors cursor-pointer"
+                  >
+                    {isMax
+                      ? 'Infraestrutura Completa (Nv. 5)'
+                      : lvl === 0
+                      ? `Construir Nível 1 ($${nextCost.toLocaleString('pt-BR')})`
+                      : `Melhorar p/ Nível ${lvl + 1} ($${nextCost.toLocaleString('pt-BR')})`}
+                  </button>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
+
+      {subTab === 'academy' && (
+        <div className="bg-[#121722] border border-slate-800 rounded-lg p-6 space-y-5">
+          <div className="flex flex-wrap items-center justify-between gap-4">
+            <div>
+              <h2 className="text-2xl font-display font-bold text-white flex items-center gap-2">
+                <GraduationCap className="w-5 h-5 text-amber-400" />
+                Categoria de Base & Revelação de Newgens
+              </h2>
+              <p className="text-xs text-slate-400 mt-1">
+                Invista em olheiros para revelar jovens talentos (16–18 anos). Campus da Base no QG aumenta o OVR inicial e reduz custos.
+              </p>
+            </div>
+            <div className="flex gap-2">
+              <button
+                disabled={busy}
+                onClick={() =>
+                  runAction(
+                    '/api/academy/scout',
+                    { tier: 'standard' },
+                    'Olheiro regional revelou 3 jovens promessas!'
+                  )
+                }
+                className="px-4 py-2 bg-[#1B2332] hover:bg-[#243044] border border-slate-700 text-white text-xs font-semibold rounded whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                Olheiro Regional (${scoutStdCost.toLocaleString('pt-BR')})
+              </button>
+              <button
+                disabled={busy}
+                onClick={() =>
+                  runAction(
+                    '/api/academy/scout',
+                    { tier: 'elite' },
+                    'Peneira Global revelou 3 talentos de elite!'
+                  )
+                }
+                className="px-4 py-2 bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs font-semibold rounded whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                Peneira Global (${scoutEliteCost.toLocaleString('pt-BR')})
+              </button>
+            </div>
+          </div>
+
+          {myTeam.academyPipeline.length === 0 ? (
+            <div className="bg-[#0B0E14] border border-slate-800 rounded p-8 text-center text-xs text-slate-400">
+              Sua categoria de base ainda não possui prospectos avaliados nesta janela. Contrate um olheiro acima para revelar jovens promessas.
+            </div>
+          ) : (
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+              {myTeam.academyPipeline.map((pr) => (
+                <div
+                  key={pr.id}
+                  className="bg-[#0B0E14] border border-slate-800 rounded-lg p-4 space-y-3"
+                >
+                  <div className="flex items-center justify-between">
+                    <div>
+                      <div className="text-base font-semibold text-white">{pr.nickname}</div>
+                      <div className="text-[11px] font-mono text-slate-400">
+                        {pr.age} anos · {pr.role} · {pr.potential}★ Potencial
+                      </div>
+                    </div>
+                    <div className="text-xl font-display font-bold text-amber-400 font-mono tabular-nums">
+                      {pr.overall}
+                    </div>
+                  </div>
+                  <div className="text-[11px] font-mono text-slate-400">
+                    Mira {pr.attributes.aim} · Refl {pr.attributes.reflex} · Noção {pr.attributes.gameSense} · Salário ${pr.salary}/sem
+                  </div>
+                  <button
+                    disabled={busy}
+                    onClick={() =>
+                      runAction(
+                        '/api/academy/promote',
+                        { prospectId: pr.id },
+                        `${pr.nickname} foi promovido para o elenco principal!`
+                      )
+                    }
+                    className="w-full py-2 bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold rounded transition-colors cursor-pointer"
+                  >
+                    Promover ao Elenco Principal
+                  </button>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+
+      {subTab === 'finances' && (
+        <div className="space-y-6">
+          <div className="bg-[#121722] border border-slate-800 rounded-lg p-6 space-y-4">
+            <h2 className="text-2xl font-display font-bold text-white flex items-center gap-2">
+              <Briefcase className="w-5 h-5 text-amber-400" />
+              Contrato de Patrocínio da Temporada
+            </h2>
+
+            {myTeam.activeSponsor ? (
+              <div className="bg-[#0B0E14] border border-slate-800 rounded p-5 flex flex-wrap items-center justify-between gap-4">
+                <div className="space-y-1">
+                  <div className="text-xs font-mono text-emerald-400">
+                    PATROCINADOR ATIVO · {myTeam.activeSponsor.sector}
+                  </div>
+                  <div className="text-xl font-display font-bold text-white">
+                    {myTeam.activeSponsor.name}
+                  </div>
+                  <div className="text-xs text-slate-400">
+                    Meta: {myTeam.activeSponsor.objectiveLabel}
+                  </div>
+                </div>
+                <div className="text-right font-mono space-y-1">
+                  <div className="text-sm font-bold text-amber-400">
+                    Prêmio de Meta: ${Math.round(myTeam.activeSponsor.weeklyPayout * (1 + hqState.mediaHouse * 0.1)).toLocaleString('pt-BR')}
+                  </div>
+                  <div className="text-xs text-slate-300">
+                    {myTeam.activeSponsor.completed
+                      ? 'Meta cumprida e bônus creditado!'
+                      : `Progresso atual: ${myTeam.activeSponsor.currentValue} / ${myTeam.activeSponsor.targetValue}`}
+                  </div>
+                </div>
+              </div>
+            ) : (
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                {sponsors.map((sp) => (
+                  <div
+                    key={sp.id}
+                    className="bg-[#0B0E14] border border-slate-800 rounded-lg p-4 flex flex-col justify-between space-y-3"
+                  >
+                    <div>
+                      <div className="text-[11px] font-mono text-slate-400">{sp.sector}</div>
+                      <div className="text-lg font-display font-bold text-white mt-0.5">
+                        {sp.name}
+                      </div>
+                      <div className="text-xs text-slate-400 mt-1">
+                        Meta: {sp.objectiveLabel}
+                      </div>
+                    </div>
+                    <div className="flex items-center justify-between pt-2 border-t border-slate-800">
+                      <div className="text-xs font-mono">
+                        <span className="text-emerald-400">
+                          +${sp.signingBonus.toLocaleString('pt-BR')} assinatura
+                        </span>
+                        <span className="text-slate-500 block">
+                          +${sp.weeklyPayout.toLocaleString('pt-BR')} na meta
+                        </span>
+                      </div>
+                      <button
+                        disabled={busy}
+                        onClick={() =>
+                          runAction(
+                            '/api/sponsors/sign',
+                            { sponsorId: sp.id },
+                            `Contrato assinado com ${sp.name}!`
+                          )
+                        }
+                        className="px-3.5 py-2 bg-amber-500 hover:bg-amber-400 text-slate-950 font-semibold text-xs rounded cursor-pointer"
+                      >
+                        Assinar
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      {subTab === 'store' && (
+        <div className="space-y-6">
+          {/* Funds Purchase Section */}
+          <div className="bg-[#121722] border border-slate-800 rounded-lg p-6 space-y-5">
+            <div className="flex flex-wrap items-start justify-between gap-4">
+              <div>
+                <h2 className="text-2xl font-display font-bold text-white flex items-center gap-2">
+                  <Coins className="w-5 h-5 text-amber-400" />
+                  Compra de Fundos para a Equipe
+                </h2>
+                <p className="text-xs text-slate-400 mt-1">
+                  Escolha um pacote de injeção financeira (5M, 10M, 25M) ou informe o valor sob medida de acordo com a necessidade do seu clube.
+                </p>
+              </div>
+              <span className="text-xs font-mono text-emerald-400 tabular-nums">
+                Caixa Atual: ${myTeam.cash.toLocaleString('pt-BR')}
+              </span>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+              {CLUB_FUNDS_PACKAGES.map((pkg) => {
+                const active = selectedFundsAmount === pkg.amountUsd;
+                return (
+                  <button
+                    key={pkg.id}
+                    type="button"
+                    onClick={() => setSelectedFundsAmount(pkg.amountUsd)}
+                    className={`text-left rounded-lg border p-4 transition-colors cursor-pointer space-y-1.5 ${
+                      active
+                        ? 'bg-amber-500/10 border-amber-500 text-white'
+                        : 'bg-[#0B0E14] border-slate-800 hover:border-slate-700 text-slate-200'
+                    }`}
+                  >
+                    <div className="text-[11px] font-mono text-amber-400">{pkg.highlight}</div>
+                    <div className="text-lg font-display font-bold font-mono tabular-nums text-white">
+                      {pkg.label}
+                    </div>
+                    <div className="text-[11px] text-slate-400">
+                      Crédito direto no caixa do clube
+                    </div>
+                  </button>
+                );
+              })}
+
+              <div
+                onClick={() => setSelectedFundsAmount(-1)}
+                className={`rounded-lg border p-4 transition-colors cursor-pointer space-y-2 ${
+                  selectedFundsAmount === -1
+                    ? 'bg-amber-500/10 border-amber-500'
+                    : 'bg-[#0B0E14] border-slate-800 hover:border-slate-700'
+                }`}
+              >
+                <div className="text-[11px] font-mono text-amber-400">Valor Sob Medida</div>
+                <input
+                  type="number"
+                  min={100000}
+                  step={500000}
+                  value={customFundsInput}
+                  onFocus={() => setSelectedFundsAmount(-1)}
+                  onChange={(e) => {
+                    setSelectedFundsAmount(-1);
+                    setCustomFundsInput(e.target.value);
+                  }}
+                  placeholder="Ex: 15000000"
+                  className="w-full bg-[#121722] border border-slate-700 rounded px-2.5 py-1.5 text-sm font-mono text-white tabular-nums focus:outline-none focus:border-amber-500"
+                />
+                <div className="text-[11px] text-slate-400">
+                  Informe qualquer quantia desejada
+                </div>
+              </div>
+            </div>
+
+            <div className="bg-[#0B0E14] border border-amber-500/40 rounded-lg p-5 space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-4">
+                <div className="space-y-1">
+                  <div className="text-xs font-mono text-amber-400">
+                    INSTRUÇÃO OFICIAL DE ENVIO · PACOTE SELECIONADO: ${effectiveFundsRequest.toLocaleString('pt-BR')}
+                  </div>
+                  <p className="text-base font-semibold text-white">
+                    para enviar fundos para a equipe mande mensagem para o link
+                  </p>
+                  <a
+                    href={FUNDS_TRANSFER_URL}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1.5 text-sm font-mono text-amber-400 hover:text-amber-300 underline break-all"
+                  >
+                    {FUNDS_TRANSFER_URL}
+                    <ExternalLink className="w-3.5 h-3.5 shrink-0" />
+                  </a>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={handleCopyFundsMessage}
+                    className="px-3.5 py-2 bg-[#1B2332] hover:bg-[#253044] border border-slate-700 text-white text-xs font-semibold rounded transition-colors flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
+                  >
+                    {copiedMsg ? (
+                      <>
+                        <Check className="w-3.5 h-3.5 text-emerald-400" />
+                        Mensagem Copiada
+                      </>
+                    ) : (
+                      <>
+                        <Copy className="w-3.5 h-3.5" />
+                        Copiar Dados do Pedido
+                      </>
+                    )}
+                  </button>
+                  <a
+                    href={FUNDS_TRANSFER_URL}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="px-4 py-2 bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs font-semibold rounded transition-colors flex items-center gap-1.5 whitespace-nowrap shrink-0"
+                  >
+                    Abrir Link de Contato
+                    <ExternalLink className="w-3.5 h-3.5" />
+                  </a>
+                </div>
+              </div>
+
+              <div className="bg-[#121722] border border-slate-800 rounded p-3 text-xs font-mono text-slate-300 select-all">
+                {fundsRequestMessage}
+              </div>
+            </div>
+          </div>
+
+          {/* Instant Team Upgrades Store */}
+          <div className="bg-[#121722] border border-slate-800 rounded-lg p-6 space-y-5">
+            <div className="flex flex-wrap items-center justify-between gap-4">
+              <div>
+                <h2 className="text-2xl font-display font-bold text-white flex items-center gap-2">
+                  <ShoppingBag className="w-5 h-5 text-amber-400" />
+                  Loja de Melhorias Imediatas do Time
+                </h2>
+                <p className="text-xs text-slate-400 mt-1">
+                  Invista o caixa do clube em pacotes de preparação imediata, recuperação médica e evolução individual sem cooldown.
+                </p>
+              </div>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setSubTab('tactics')}
+                  className="px-3 py-1.5 bg-[#0B0E14] hover:bg-[#1B2332] border border-slate-800 text-xs text-slate-300 rounded whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  Ir p/ Staff
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setSubTab('hq')}
+                  className="px-3 py-1.5 bg-[#0B0E14] hover:bg-[#1B2332] border border-slate-800 text-xs text-slate-300 rounded whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  Ir p/ QG & Edifícios
+                </button>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+              {CLUB_STORE_CATALOG.map((item) => {
+                const canAfford = myTeam.cash >= item.price;
+                return (
+                  <div
+                    key={item.id}
+                    className="bg-[#0B0E14] border border-slate-800 rounded-lg p-5 flex flex-col justify-between space-y-4"
+                  >
+                    <div className="space-y-1.5">
+                      <div className="flex items-center justify-between text-xs font-mono">
+                        <span className="text-amber-400">{item.category}</span>
+                        <span className="text-emerald-400 font-bold tabular-nums">
+                          ${item.price.toLocaleString('pt-BR')}
+                        </span>
+                      </div>
+                      <h3 className="text-lg font-display font-bold text-white">{item.name}</h3>
+                      <p className="text-xs text-slate-400 leading-relaxed">{item.description}</p>
+                      <div className="text-xs font-mono text-emerald-400 pt-1">
+                        {item.effectSummary}
+                      </div>
+                    </div>
+
+                    <button
+                      disabled={busy || !canAfford}
+                      onClick={() =>
+                        runAction(
+                          '/api/team/store/buy',
+                          { itemId: item.id },
+                          `${item.name} adquirido e aplicado ao elenco!`
+                        )
+                      }
+                      className="w-full py-2 px-4 bg-amber-500 hover:bg-amber-400 disabled:bg-[#1B2332] disabled:text-slate-500 text-slate-950 font-semibold text-xs rounded transition-colors cursor-pointer"
+                    >
+                      {canAfford
+                        ? `Comprar Melhoria ($${item.price.toLocaleString('pt-BR')})`
+                        : `Saldo Insuficiente ($${item.price.toLocaleString('pt-BR')})`}
+                    </button>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {selectedPlayer && (
+        <PlayerModal
+          player={selectedPlayer}
+          team={myTeam}
+          isMyPlayer
+          onToggleStarter={async (pid) => {
+            const ok = await runAction(
+              '/api/team/lineup/toggle',
+              { playerId: pid },
+              'Escalação atualizada!',
+              true
+            );
+            if (ok) setSelectedPlayerId(null);
+          }}
+          onSell={async (pid) => {
+            const ok = await runAction(
+              '/api/market/sell',
+              { playerId: pid, mode: 'sell' },
+              'Atleta negociado no mercado!',
+              true
+            );
+            if (ok) setSelectedPlayerId(null);
+          }}
+          onBuyGear={async (pid, specId) => {
+            await runAction(
+              '/api/team/player/gear',
+              { playerId: pid, specId },
+              'Periférico equipado!',
+              true
+            );
+          }}
+          onClose={() => setSelectedPlayerId(null)}
+        />
+      )}
+    </div>
+  );
+};

@@ -1,0 +1,6 @@
+{
+  "name": "ApexCS Manager — Liga Global 24/7",
+  "description": "Simulador multiplayer persistente e autônomo de gerenciamento de esports de Counter-Strike (MR12, 5 divisões, mercado 24/7, IA Diretora de Major e placar ao vivo).",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

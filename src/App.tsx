@@ -1,0 +1,576 @@
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import { onAuthStateChanged, User } from 'firebase/auth';
+import {
+  auth,
+  authFetch,
+  loadManagerAccount,
+  logOut,
+  testFirestoreConnection,
+} from './lib/firebase.ts';
+import { Team, WorldSnapshot } from './types/game.ts';
+import { ErrorBoundary } from './components/ErrorBoundary.tsx';
+import { AuthScreen } from './components/AuthScreen.tsx';
+import { MatchDetailModal } from './components/MatchDetailModal.tsx';
+import { HomeView } from './components/views/HomeView.tsx';
+import { LiveView } from './components/views/LiveView.tsx';
+import { TournamentsView } from './components/views/TournamentsView.tsx';
+import { RankingView } from './components/views/RankingView.tsx';
+import { MyTeamView } from './components/views/MyTeamView.tsx';
+import { MarketView } from './components/views/MarketView.tsx';
+import { AdminView } from './components/views/AdminView.tsx';
+import {
+  Clock,
+  Menu,
+  X,
+  Home,
+  Radio,
+  Trophy,
+  BarChart3,
+  Shield,
+  ArrowLeftRight,
+  SlidersHorizontal,
+} from 'lucide-react';
+
+type TabKey = 'home' | 'live' | 'tournaments' | 'ranking' | 'team' | 'market' | 'admin';
+
+function MainApp() {
+  const [activeTab, setActiveTab] = useState<TabKey>('home');
+  const [world, setWorld] = useState<WorldSnapshot | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+
+  const [authReady, setAuthReady] = useState(false);
+  const [fbUser, setFbUser] = useState<User | null>(null);
+  const [showAuthModal, setShowAuthModal] = useState(false);
+  const [needsTeamCreation, setNeedsTeamCreation] = useState(false);
+  const [syncNonce, setSyncNonce] = useState(0);
+
+  const [selectedMatchId, setSelectedMatchId] = useState<string | null>(null);
+  const [navMenuOpen, setNavMenuOpen] = useState(false);
+  const [liveClockOffsetMs, setLiveClockOffsetMs] = useState(0);
+  const [nowTick, setNowTick] = useState(Date.now());
+
+  useEffect(() => {
+    testFirestoreConnection();
+    const unsub = onAuthStateChanged(auth, async (user) => {
+      setFbUser(user);
+      setAuthReady(true);
+      if (user) {
+        try {
+          let hasTeam = false;
+          try {
+            const mgr = await loadManagerAccount(user.uid);
+            if (mgr) {
+              // Ensure team exists in server world state (idempotent restore if server rebooted)
+              await authFetch('/api/auth/register-team', {
+                method: 'POST',
+                body: JSON.stringify({
+                  managerName: mgr.managerName,
+                  teamName: mgr.teamName,
+                  teamTag: mgr.teamTag,
+                  primaryColor: '#F59E0B',
+                  emblemStyle: 0,
+                }),
+              });
+              hasTeam = true;
+            }
+          } catch {
+            // Fallback to server snapshot check below
+          }
+
+          if (!hasTeam) {
+            const wRes = await authFetch('/api/world');
+            if (wRes.ok) {
+              const wData: WorldSnapshot = await wRes.json();
+              if (wData.myTeamId) {
+                hasTeam = true;
+              }
+            }
+          }
+
+          if (hasTeam) {
+            setNeedsTeamCreation(false);
+            setSyncNonce((n) => n + 1);
+          } else {
+            setNeedsTeamCreation(true);
+            setShowAuthModal(true);
+          }
+        } catch {
+          // Handled cleanly; user can finish setup via AuthScreen if needed
+        }
+      } else {
+        setNeedsTeamCreation(false);
+        setSyncNonce((n) => n + 1);
+      }
+    });
+    return unsub;
+  }, []);
+
+  const fetchWorld = useCallback(async () => {
+    try {
+      const res = await authFetch('/api/world');
+      if (!res.ok) {
+        throw new Error('Falha ao conectar ao servidor da liga.');
+      }
+      const data: WorldSnapshot = await res.json();
+      setWorld(data);
+      setLiveClockOffsetMs(data.serverTime - Date.now());
+      setErrorMsg(null);
+      if (fbUser && data.myTeamId) {
+        setNeedsTeamCreation(false);
+      }
+    } catch (err: unknown) {
+      setErrorMsg(err instanceof Error ? err.message : 'Erro de sincronização.');
+    } finally {
+      setLoading(false);
+    }
+  }, [fbUser]);
+
+  useEffect(() => {
+    if (!authReady) return;
+    fetchWorld();
+    const timer = setInterval(fetchWorld, 5000);
+    return () => clearInterval(timer);
+  }, [authReady, fetchWorld, syncNonce]);
+
+  useEffect(() => {
+    const t = setInterval(() => setNowTick(Date.now()), 1000);
+    return () => clearInterval(t);
+  }, []);
+
+  useEffect(() => {
+    if (!navMenuOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setNavMenuOpen(false);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [navMenuOpen]);
+
+  const teamsMap = useMemo(() => {
+    const map: Record<string, Team> = {};
+    world?.teams.forEach((t) => {
+      map[t.id] = t;
+    });
+    return map;
+  }, [world]);
+
+  const brtClockFormatted = useMemo(() => {
+    const shifted = new Date(nowTick + liveClockOffsetMs - 3 * 3600 * 1000);
+    const pad = (n: number) => String(n).padStart(2, '0');
+    return `${pad(shifted.getUTCDate())}/${pad(shifted.getUTCMonth() + 1)}/${shifted.getUTCFullYear()} ${pad(shifted.getUTCHours())}:${pad(shifted.getUTCMinutes())}:${pad(shifted.getUTCSeconds())} BRT`;
+  }, [nowTick, liveClockOffsetMs]);
+
+  const myTeam = world?.myTeamId ? teamsMap[world.myTeamId] : null;
+
+  const navItems: {
+    key: TabKey;
+    label: string;
+    subtitle: string;
+    group: 'liga' | 'clube' | 'admin';
+    icon: React.ComponentType<{ className?: string }>;
+    badgeText?: string;
+  }[] = [
+    {
+      key: 'home',
+      label: 'Início',
+      subtitle: 'Notícias, próximo jogo e status da temporada',
+      group: 'liga',
+      icon: Home,
+    },
+    {
+      key: 'live',
+      label: `Ao Vivo (${world?.liveMatches.length ?? 0})`,
+      subtitle: 'Partidas MR12 acontecendo agora no servidor',
+      group: 'liga',
+      icon: Radio,
+      badgeText: `${world?.liveMatches.length ?? 0} jogos`,
+    },
+    {
+      key: 'tournaments',
+      label: 'Torneios',
+      subtitle: 'Divisões, Suíça, Copas, Chaves e Major',
+      group: 'liga',
+      icon: Trophy,
+    },
+    {
+      key: 'ranking',
+      label: 'Ranking',
+      subtitle: 'Classificação VRS Mundial e divisões',
+      group: 'liga',
+      icon: BarChart3,
+    },
+    {
+      key: 'team',
+      label: 'Meu Time',
+      subtitle: 'Elenco, táticas, QG, base, finanças e loja',
+      group: 'clube',
+      icon: Shield,
+    },
+    {
+      key: 'market',
+      label: 'Mercado',
+      subtitle: 'Transferências, leilões e jogadores livres',
+      group: 'clube',
+      icon: ArrowLeftRight,
+    },
+    ...(world?.isAdmin
+      ? [
+          {
+            key: 'admin' as const,
+            label: 'ADM',
+            subtitle: 'Fundos, equipes, partidas e controles globais',
+            group: 'admin' as const,
+            icon: SlidersHorizontal,
+          },
+        ]
+      : []),
+  ];
+
+  const activeNavItem = navItems.find((item) => item.key === activeTab) ?? navItems[0];
+
+  const handleSelectTab = (tab: TabKey) => {
+    setActiveTab(tab);
+    setNavMenuOpen(false);
+  };
+
+  const handlePrimaryAction = async () => {
+    if (fbUser && !needsTeamCreation) {
+      await logOut();
+      fetchWorld();
+    } else {
+      setShowAuthModal(true);
+    }
+  };
+
+  return (
+    <div className="min-h-screen bg-[#0B0E14] text-slate-100 flex flex-col">
+      {/* Top Bar Contract: 3 zones separated by gap-4/gap-8 */}
+      <header className="sticky top-0 z-40 bg-[#0B0E14]/95 backdrop-blur border-b border-slate-800">
+        <div className="max-w-[1320px] mx-auto px-4 sm:px-6 h-16 flex items-center justify-between gap-4 xl:gap-8">
+          {/* Zone 1: Single-element brand wordmark */}
+          <button
+            onClick={() => handleSelectTab('home')}
+            className="font-display text-2xl font-bold tracking-wide text-white whitespace-nowrap shrink-0 cursor-pointer"
+          >
+            ApexCS
+          </button>
+
+          {/* Zone 2: 3-bar Menu button (always available on compact viewports + quick menu on desktop) + unclipped desktop nav */}
+          <div className="flex items-center justify-center gap-6 min-w-0">
+            <button
+              type="button"
+              onClick={() => setNavMenuOpen(true)}
+              aria-label="Abrir menu de abas"
+              aria-expanded={navMenuOpen}
+              className="xl:hidden inline-flex items-center gap-2.5 px-3.5 py-2 min-h-[40px] bg-[#121722] hover:bg-[#171F2E] border border-slate-800 hover:border-amber-500/60 rounded text-sm font-medium text-slate-100 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              <Menu className="w-4 h-4 text-amber-400 shrink-0" />
+              <span>{activeNavItem.label}</span>
+            </button>
+
+            <nav className="hidden xl:flex items-center gap-6">
+              <button
+                type="button"
+                onClick={() => setNavMenuOpen(true)}
+                aria-label="Abrir menu de abas"
+                aria-expanded={navMenuOpen}
+                className="inline-flex items-center gap-2 px-2.5 py-1.5 bg-[#121722] hover:bg-[#171F2E] border border-slate-800 hover:border-amber-500/60 rounded text-xs font-medium text-slate-300 hover:text-white transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                <Menu className="w-4 h-4 text-amber-400 shrink-0" />
+                <span>Menu</span>
+              </button>
+              {navItems.map((item) => {
+                const active = activeTab === item.key;
+                return (
+                  <button
+                    key={item.key}
+                    onClick={() => handleSelectTab(item.key)}
+                    className={`py-5 text-sm font-medium border-b-2 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                      active
+                        ? 'border-amber-500 text-white'
+                        : 'border-transparent text-slate-400 hover:text-slate-100'
+                    }`}
+                  >
+                    {item.label}
+                  </button>
+                );
+              })}
+            </nav>
+          </div>
+
+          {/* Zone 3: 1 primary CTA */}
+          <div className="shrink-0">
+            <button
+              onClick={handlePrimaryAction}
+              className="px-4 py-2 text-xs font-semibold bg-amber-500 hover:bg-amber-400 text-slate-950 rounded transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              {fbUser
+                ? needsTeamCreation
+                  ? 'Criar Meu Time'
+                  : 'Sair da Conta'
+                : 'Entrar com Google'}
+            </button>
+          </div>
+        </div>
+      </header>
+
+      {/* Navigation Drawer opened from the 3-bar Menu button */}
+      {navMenuOpen && (
+        <div className="fixed inset-0 z-50 flex">
+          <div
+            onClick={() => setNavMenuOpen(false)}
+            className="fixed inset-0 bg-black/70 backdrop-blur-xs"
+            aria-hidden="true"
+          />
+          <aside
+            role="dialog"
+            aria-label="Navegação Principal"
+            className="relative z-10 w-80 max-w-[88vw] h-full bg-[#0F141E] border-r border-slate-800 flex flex-col"
+          >
+            <div className="px-5 h-16 border-b border-slate-800 flex items-center justify-between gap-3 shrink-0">
+              <div>
+                <div className="font-display text-xl font-bold text-white">ApexCS</div>
+                <div className="text-[11px] text-slate-400">
+                  {myTeam
+                    ? `[${myTeam.tag}] ${myTeam.name} · Div ${myTeam.division}`
+                    : 'Navegação rápida da liga'}
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setNavMenuOpen(false)}
+                aria-label="Fechar menu"
+                className="w-10 h-10 flex items-center justify-center rounded border border-slate-800 bg-[#121722] text-slate-300 hover:text-white hover:border-slate-700 cursor-pointer shrink-0"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="flex-1 overflow-y-auto p-4 space-y-6">
+              {[
+                { id: 'liga' as const, title: 'Competição e Liga' },
+                { id: 'clube' as const, title: 'Clube e Mercado' },
+                ...(world?.isAdmin ? [{ id: 'admin' as const, title: 'Administração' }] : []),
+              ].map((section) => {
+                const sectionItems = navItems.filter((item) => item.group === section.id);
+                if (sectionItems.length === 0) return null;
+                return (
+                  <div key={section.id} className="space-y-1.5">
+                    <div className="px-2 text-xs font-medium text-slate-500">
+                      {section.title}
+                    </div>
+                    <div className="space-y-1">
+                      {sectionItems.map((item) => {
+                        const Icon = item.icon;
+                        const active = activeTab === item.key;
+                        return (
+                          <button
+                            key={item.key}
+                            type="button"
+                            onClick={() => handleSelectTab(item.key)}
+                            className={`w-full min-h-[52px] px-3 py-2.5 rounded border text-left flex items-center justify-between gap-3 transition-colors cursor-pointer ${
+                              active
+                                ? 'bg-amber-500/10 border-amber-500/40 text-white'
+                                : 'bg-transparent border-transparent text-slate-300 hover:bg-[#151C28] hover:text-white'
+                            }`}
+                          >
+                            <div className="flex items-start gap-3 min-w-0">
+                              <Icon
+                                className={`w-4 h-4 mt-0.5 shrink-0 ${
+                                  active ? 'text-amber-400' : 'text-slate-400'
+                                }`}
+                              />
+                              <div className="min-w-0">
+                                <div className="text-sm font-semibold leading-tight truncate">
+                                  {item.label}
+                                </div>
+                                <div className="text-xs text-slate-400 leading-snug mt-0.5">
+                                  {item.subtitle}
+                                </div>
+                              </div>
+                            </div>
+                            {item.badgeText && (
+                              <span className="font-mono tabular-nums text-xs text-slate-400 whitespace-nowrap shrink-0">
+                                {item.badgeText}
+                              </span>
+                            )}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+
+            <div className="p-4 border-t border-slate-800 shrink-0">
+              <button
+                type="button"
+                onClick={() => {
+                  setNavMenuOpen(false);
+                  handlePrimaryAction();
+                }}
+                className="w-full py-2.5 px-4 text-xs font-semibold bg-amber-500 hover:bg-amber-400 text-slate-950 rounded transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                {fbUser
+                  ? needsTeamCreation
+                    ? 'Criar Meu Time'
+                    : 'Sair da Conta'
+                  : 'Entrar com Google'}
+              </button>
+            </div>
+          </aside>
+        </div>
+      )}
+
+      {/* Workspace Sub-toolbar (Brasília UTC-3 Clock & Active Club Summary) */}
+      <div className="bg-[#10151F] border-b border-slate-800/80">
+        <div className="max-w-[1320px] mx-auto px-4 sm:px-6 py-2 flex flex-wrap items-center justify-between gap-3 text-xs font-mono text-slate-400">
+          <div className="flex items-center gap-3">
+            <span className="flex items-center gap-1.5 text-slate-200">
+              <Clock className="w-3.5 h-3.5 text-amber-400" />
+              {brtClockFormatted}
+            </span>
+            {world && (
+              <>
+                <span>·</span>
+                <span>Temporada {world.seasonNumber}</span>
+              </>
+            )}
+          </div>
+          <div>
+            {myTeam ? (
+              <span className="text-slate-200">
+                [{myTeam.tag}] {myTeam.name} · Divisão {myTeam.division} · #{myTeam.vrsRank} VRS ·{' '}
+                <span className="text-emerald-400">${myTeam.cash.toLocaleString('pt-BR')}</span>
+              </span>
+            ) : (
+              <span>Modo Espectador · Servidor Persistente 24/7</span>
+            )}
+          </div>
+        </div>
+      </div>
+
+      {/* Main Content */}
+      <main className="flex-1 max-w-[1320px] w-full mx-auto px-4 sm:px-6 py-8">
+        {errorMsg && (
+          <div className="mb-6 bg-rose-950/60 border border-rose-800 rounded px-4 py-3 text-xs text-rose-200">
+            {errorMsg}
+          </div>
+        )}
+
+        {loading || !world ? (
+          <div className="space-y-6">
+            <div className="h-64 bg-[#121722] border border-slate-800 rounded-lg animate-pulse" />
+            <div className="grid grid-cols-1 md:grid-cols-4 gap-4">
+              {[1, 2, 3, 4].map((i) => (
+                <div key={i} className="h-24 bg-[#121722] border border-slate-800 rounded-lg animate-pulse" />
+              ))}
+            </div>
+          </div>
+        ) : (
+          <>
+            {activeTab === 'home' && (
+              <HomeView
+                world={world}
+                teamsMap={teamsMap}
+                onOpenMatch={(id) => setSelectedMatchId(id)}
+                onNavigate={setActiveTab}
+                onOpenAuth={() => setShowAuthModal(true)}
+              />
+            )}
+            {activeTab === 'live' && (
+              <LiveView
+                world={world}
+                teamsMap={teamsMap}
+                onOpenMatch={(id) => setSelectedMatchId(id)}
+              />
+            )}
+            {activeTab === 'tournaments' && (
+              <TournamentsView
+                world={world}
+                teamsMap={teamsMap}
+                onOpenMatch={(id) => setSelectedMatchId(id)}
+                onRefresh={fetchWorld}
+              />
+            )}
+            {activeTab === 'ranking' && (
+              <RankingView
+                world={world}
+                onRefresh={fetchWorld}
+                onOpenMatch={(id) => setSelectedMatchId(id)}
+              />
+            )}
+            {activeTab === 'team' && (
+              <MyTeamView
+                world={world}
+                teamsMap={teamsMap}
+                onRefresh={fetchWorld}
+                onOpenAuth={() => setShowAuthModal(true)}
+              />
+            )}
+            {activeTab === 'market' && (
+              <MarketView
+                world={world}
+                teamsMap={teamsMap}
+                onRefresh={fetchWorld}
+              />
+            )}
+            {activeTab === 'admin' && world.isAdmin && (
+              <AdminView
+                world={world}
+                teamsMap={teamsMap}
+                onRefresh={fetchWorld}
+                onOpenMatch={(id) => setSelectedMatchId(id)}
+              />
+            )}
+          </>
+        )}
+      </main>
+
+      {/* Quiet Footer */}
+      <footer className="border-t border-slate-800/80 bg-[#0B0E14] py-5">
+        <div className="max-w-[1320px] mx-auto px-4 sm:px-6 flex flex-wrap items-center justify-between gap-4 text-xs text-slate-500">
+          <span>ApexCS Manager — Liga Global 24/7</span>
+          <span>Motor MR12 Autônomo · Horário Oficial de Brasília (UTC-3)</span>
+        </div>
+      </footer>
+
+      {showAuthModal && (
+        <AuthScreen
+          existingUid={needsTeamCreation && fbUser ? fbUser.uid : null}
+          existingEmail={fbUser?.email ?? null}
+          existingDisplayName={fbUser?.displayName ?? null}
+          onNeedsTeamCreation={() => {
+            setNeedsTeamCreation(true);
+            setShowAuthModal(true);
+          }}
+          onComplete={() => {
+            setShowAuthModal(false);
+            setNeedsTeamCreation(false);
+            fetchWorld();
+          }}
+          onClose={() => setShowAuthModal(false)}
+        />
+      )}
+
+      {selectedMatchId && (
+        <MatchDetailModal
+          matchId={selectedMatchId}
+          teamsMap={teamsMap}
+          roundDurationMs={world?.roundDurationMs ?? 30000}
+          onClose={() => setSelectedMatchId(null)}
+        />
+      )}
+    </div>
+  );
+}
+
+export default function App() {
+  return (
+    <ErrorBoundary>
+      <MainApp />
+    </ErrorBoundary>
+  );
+}

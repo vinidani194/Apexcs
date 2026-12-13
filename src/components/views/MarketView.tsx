@@ -1,0 +1,405 @@
+import React, { useEffect, useState } from 'react';
+import { PERIPHERAL_CATALOG, Player, PlayerAuction, PlayerRole, Team, WorldSnapshot } from '../../types/game.ts';
+import { authFetch } from '../../lib/firebase.ts';
+import { PlayerModal } from '../PlayerModal.tsx';
+import { Search, Gavel, Lock, Clock } from 'lucide-react';
+
+interface MarketViewProps {
+  world: WorldSnapshot;
+  teamsMap: Record<string, Team>;
+  onRefresh: () => void;
+}
+
+function formatAuctionRemaining(endsAt: number, nowMs: number): string {
+  const diff = Math.max(0, endsAt - nowMs);
+  if (diff === 0) return 'Encerrado';
+  const mins = Math.floor(diff / 60000);
+  const secs = Math.floor((diff % 60000) / 1000);
+  return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
+}
+
+export const MarketView: React.FC<MarketViewProps> = ({
+  world,
+  teamsMap,
+  onRefresh,
+}) => {
+  const [tab, setTab] = useState<'free' | 'listed' | 'auctions'>('free');
+  const [roleFilter, setRoleFilter] = useState<'ALL' | PlayerRole>('ALL');
+  const [search, setSearch] = useState('');
+  const [selected, setSelected] = useState<Player | null>(null);
+  const [bidDrafts, setBidDrafts] = useState<Record<string, number>>({});
+  const [busyId, setBusyId] = useState<string | null>(null);
+  const [nowMs, setNowMs] = useState(Date.now());
+  const [feedback, setFeedback] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
+
+  useEffect(() => {
+    const t = setInterval(() => setNowMs(Date.now()), 1000);
+    return () => clearInterval(t);
+  }, []);
+
+  const auctions: PlayerAuction[] = world.auctions ?? [];
+  const activeAuctionsCount = auctions.filter((a) => a.status === 'active').length;
+
+  const pool = tab === 'free' ? world.freeAgents : world.transferListed;
+  const filtered = pool.filter((p) => {
+    const matchRole = roleFilter === 'ALL' || p.role === roleFilter;
+    const q = search.trim().toLowerCase();
+    const matchSearch =
+      !q ||
+      p.nickname.toLowerCase().includes(q) ||
+      p.realName.toLowerCase().includes(q) ||
+      p.nationality.toLowerCase().includes(q);
+    return matchRole && matchSearch;
+  });
+
+  const handleBuy = async (playerId: string) => {
+    setFeedback(null);
+    try {
+      const res = await authFetch('/api/market/buy', {
+        method: 'POST',
+        body: JSON.stringify({ playerId }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Erro ao contratar atleta.');
+      setFeedback({ type: 'ok', text: `${data.player.nickname} contratado para o seu elenco!` });
+      setSelected(null);
+      onRefresh();
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : 'Erro na negociação.';
+      setFeedback({
+        type: 'err',
+        text: msg,
+      });
+      throw new Error(msg);
+    }
+  };
+
+  const handleBid = async (auc: PlayerAuction) => {
+    setFeedback(null);
+    setBusyId(auc.id);
+    const amount = Math.max(auc.minNextBid, bidDrafts[auc.id] ?? auc.minNextBid);
+    try {
+      const res = await authFetch('/api/market/auction/bid', {
+        method: 'POST',
+        body: JSON.stringify({ auctionId: auc.id, amount }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Falha ao enviar lance.');
+      setFeedback({
+        type: 'ok',
+        text: `Lance de $${amount.toLocaleString('pt-BR')} registrado por ${auc.player.nickname}!`,
+      });
+      onRefresh();
+    } catch (err: unknown) {
+      setFeedback({
+        type: 'err',
+        text: err instanceof Error ? err.message : 'Erro no leilão.',
+      });
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  return (
+    <div className="space-y-6">
+      <div className="flex flex-wrap items-end justify-between gap-4">
+        <div>
+          <h1 className="text-3xl font-display font-bold text-white">
+            Mercado de Transferências 24/7
+          </h1>
+          <p className="text-sm text-slate-400 mt-1">
+            Organizações de IA e managers reais negociam atletas continuamente e disputam estrelas nos leilões ao vivo.
+          </p>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-1 p-1 bg-[#121722] border border-slate-800 rounded-md">
+          <button
+            onClick={() => setTab('free')}
+            className={`px-3.5 py-1.5 text-xs font-semibold rounded transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+              tab === 'free'
+                ? 'bg-amber-500 text-slate-950'
+                : 'text-slate-400 hover:text-white'
+            }`}
+          >
+            Agentes Livres ({world.freeAgents.length})
+          </button>
+          <button
+            onClick={() => setTab('listed')}
+            className={`px-3.5 py-1.5 text-xs font-semibold rounded transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+              tab === 'listed'
+                ? 'bg-amber-500 text-slate-950'
+                : 'text-slate-400 hover:text-white'
+            }`}
+          >
+            Listados p/ Venda ({world.transferListed.length})
+          </button>
+          <button
+            onClick={() => setTab('auctions')}
+            className={`px-3.5 py-1.5 text-xs font-semibold rounded transition-colors whitespace-nowrap shrink-0 flex items-center gap-1.5 cursor-pointer ${
+              tab === 'auctions'
+                ? 'bg-amber-500 text-slate-950'
+                : 'text-slate-400 hover:text-white'
+            }`}
+          >
+            <Gavel className="w-3.5 h-3.5" />
+            Leilões Ao Vivo ({activeAuctionsCount})
+          </button>
+        </div>
+      </div>
+
+      {world.rosterLockActive && (
+        <div className="bg-amber-950/50 border border-amber-600/50 rounded px-4 py-3 text-xs text-amber-200 flex items-center gap-2.5">
+          <Lock className="w-4 h-4 text-amber-400 shrink-0" />
+          <span>{world.rosterLockReason}</span>
+        </div>
+      )}
+
+      {feedback && (
+        <div
+          className={`text-xs px-4 py-2.5 rounded border ${
+            feedback.type === 'ok'
+              ? 'bg-emerald-950/60 border-emerald-700/60 text-emerald-300'
+              : 'bg-rose-950/60 border-rose-700/60 text-rose-300'
+          }`}
+        >
+          {feedback.text}
+        </div>
+      )}
+
+      {tab === 'auctions' ? (
+        <div className="space-y-4">
+          <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
+            {auctions.map((auc) => {
+              const p = auc.player;
+              const isClosed = auc.status === 'closed' || nowMs >= auc.endsAt;
+              const isMyLead = Boolean(world.myTeamId && auc.highestBidderTeamId === world.myTeamId);
+              const gearScore = p.gear
+                ? [p.gear.mouseId, p.gear.keyboardId, p.gear.headsetId, p.gear.monitorId].filter(
+                    (id) => (PERIPHERAL_CATALOG.find((s) => s.id === id)?.tier ?? 1) >= 2
+                  ).length
+                : 0;
+              const draftVal = Math.max(auc.minNextBid, bidDrafts[auc.id] ?? auc.minNextBid);
+
+              return (
+                <div
+                  key={auc.id}
+                  className={`bg-[#121722] border rounded-lg p-5 flex flex-col justify-between space-y-4 ${
+                    isClosed
+                      ? 'border-slate-800/70 opacity-75'
+                      : isMyLead
+                      ? 'border-emerald-500/60'
+                      : 'border-slate-800'
+                  }`}
+                >
+                  <div className="space-y-3">
+                    <div className="flex items-center justify-between text-xs font-mono">
+                      <span
+                        className={`flex items-center gap-1 font-semibold ${
+                          isClosed ? 'text-slate-500' : 'text-rose-400'
+                        }`}
+                      >
+                        <Clock className="w-3.5 h-3.5" />
+                        {isClosed ? 'ENCERRADO' : formatAuctionRemaining(auc.endsAt, nowMs)}
+                      </span>
+                      <span className="text-slate-400 tabular-nums">{auc.bidCount} lances</span>
+                    </div>
+
+                    <div className="flex items-start justify-between gap-3">
+                      <div>
+                        <button
+                          onClick={() => setSelected(p)}
+                          className="text-xl font-display font-bold text-white hover:text-amber-400 transition-colors cursor-pointer text-left"
+                        >
+                          {p.nickname}
+                        </button>
+                        <div className="text-xs font-mono text-slate-400">
+                          {p.role} · {p.age} anos · {p.nationality} · {p.potential}★
+                        </div>
+                      </div>
+                      <div className="text-right font-mono">
+                        <div className="text-2xl font-bold text-amber-400 tabular-nums">
+                          {p.overall}
+                        </div>
+                        <div className="text-[10px] text-slate-500">OVR</div>
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-3 gap-2 bg-[#0B0E14] border border-slate-800 rounded p-2.5 text-center font-mono text-[11px] tabular-nums">
+                      <div>
+                        <span className="text-slate-500 block">MIRA</span>
+                        <span className="text-white font-semibold">{p.attributes.aim}</span>
+                      </div>
+                      <div>
+                        <span className="text-slate-500 block">REFL</span>
+                        <span className="text-white font-semibold">{p.attributes.reflex}</span>
+                      </div>
+                      <div>
+                        <span className="text-slate-500 block">CLUTCH</span>
+                        <span className="text-white font-semibold">{p.attributes.clutch}</span>
+                      </div>
+                    </div>
+
+                    <div className="text-xs font-mono flex items-center justify-between text-slate-400">
+                      <span>Salário: ${p.salary.toLocaleString('pt-BR')}/sem</span>
+                      <span>{gearScore} periféricos Pro</span>
+                    </div>
+                  </div>
+
+                  <div className="pt-3 border-t border-slate-800 space-y-3">
+                    <div className="flex items-center justify-between text-xs font-mono">
+                      <div>
+                        <div className="text-[10px] text-slate-500">LANCE ATUAL</div>
+                        <div className="text-lg font-bold text-emerald-400 tabular-nums">
+                          ${auc.currentBid.toLocaleString('pt-BR')}
+                        </div>
+                      </div>
+                      <div className="text-right">
+                        <div className="text-[10px] text-slate-500">MAIOR LANCE</div>
+                        <div
+                          className={`font-semibold ${
+                            isMyLead ? 'text-emerald-400' : 'text-slate-200'
+                          }`}
+                        >
+                          {auc.highestBidderTag
+                            ? isMyLead
+                              ? `[${auc.highestBidderTag}] (Seu Clube)`
+                              : `[${auc.highestBidderTag}]`
+                            : 'Sem lances'}
+                        </div>
+                      </div>
+                    </div>
+
+                    {!isClosed && world.myTeamId && (
+                      <div className="flex items-center gap-2">
+                        <input
+                          type="number"
+                          min={auc.minNextBid}
+                          step={1500}
+                          value={draftVal}
+                          onChange={(e) =>
+                            setBidDrafts((prev) => ({
+                              ...prev,
+                              [auc.id]: Number(e.target.value),
+                            }))
+                          }
+                          className="w-32 bg-[#0B0E14] border border-slate-700 rounded px-2.5 py-1.5 text-xs font-mono text-white tabular-nums"
+                        />
+                        <button
+                          disabled={busyId !== null || isMyLead || Boolean(world.rosterLockActive)}
+                          onClick={() => handleBid(auc)}
+                          className="flex-1 py-1.5 px-3 bg-amber-500 hover:bg-amber-400 disabled:opacity-45 text-slate-950 font-semibold text-xs rounded transition-colors whitespace-nowrap cursor-pointer"
+                        >
+                          {isMyLead
+                            ? 'Liderando'
+                            : `Dar Lance (Mín $${auc.minNextBid.toLocaleString('pt-BR')})`}
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      ) : (
+        <>
+          {/* Filter Bar */}
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="relative">
+              <Search className="w-3.5 h-3.5 text-slate-500 absolute left-3 top-2.5" />
+              <input
+                type="text"
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+                placeholder="Buscar nickname ou nacionalidade..."
+                className="bg-[#121722] border border-slate-800 rounded pl-9 pr-3 py-1.5 text-xs text-white focus:outline-none focus:border-amber-500 w-64"
+              />
+            </div>
+            <div className="flex flex-wrap items-center gap-1 p-1 bg-[#121722] border border-slate-800 rounded-md">
+              {(['ALL', 'IGL', 'AWPer', 'Entry', 'Rifler', 'Lurker'] as const).map((r) => (
+                <button
+                  key={r}
+                  onClick={() => setRoleFilter(r)}
+                  className={`px-2.5 py-1 text-[11px] font-semibold rounded transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                    roleFilter === r
+                      ? 'bg-amber-500 text-slate-950'
+                      : 'text-slate-400 hover:text-white'
+                  }`}
+                >
+                  {r === 'ALL' ? 'Todas Funções' : r}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div className="bg-[#121722] border border-slate-800 rounded-lg overflow-hidden">
+            <div className="overflow-x-auto">
+              <table className="w-full text-left border-collapse">
+                <thead>
+                  <tr className="border-b border-slate-800 bg-[#0F141D] text-[11px] font-mono text-slate-400">
+                    <th className="py-3 px-4">Jogador</th>
+                    <th className="py-3 px-3">Função</th>
+                    <th className="py-3 px-3">Origem</th>
+                    <th className="py-3 px-3 text-right">Idade</th>
+                    <th className="py-3 px-3 text-right">OVR</th>
+                    <th className="py-3 px-3 text-right">Potencial</th>
+                    <th className="py-3 px-3 text-right">Salário/sem</th>
+                    <th className="py-3 px-4 text-right">Passe</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-800/70 text-xs font-mono">
+                  {filtered.map((p) => {
+                    const originTeam = p.teamId ? teamsMap[p.teamId] : null;
+                    const price = p.teamId ? p.askingPrice : p.marketValue;
+                    return (
+                      <tr
+                        key={p.id}
+                        onClick={() => setSelected(p)}
+                        className="cursor-pointer hover:bg-slate-800/30 transition-colors"
+                      >
+                        <td className="py-2.5 px-4 font-sans">
+                          <div className="font-semibold text-white">{p.nickname}</div>
+                          <div className="text-[11px] text-slate-500">
+                            {p.realName} · {p.nationality}
+                          </div>
+                        </td>
+                        <td className="py-2.5 px-3 text-slate-300">{p.role}</td>
+                        <td className="py-2.5 px-3 font-sans text-slate-400">
+                          {originTeam ? `${originTeam.name} [${originTeam.tag}]` : 'Agente Livre'}
+                        </td>
+                        <td className="py-2.5 px-3 text-right text-slate-300 tabular-nums">{p.age}</td>
+                        <td className="py-2.5 px-3 text-right font-bold text-amber-400 tabular-nums">{p.overall}</td>
+                        <td className="py-2.5 px-3 text-right text-slate-300">{p.potential}★</td>
+                        <td className="py-2.5 px-3 text-right text-slate-400 tabular-nums">
+                          ${p.salary.toLocaleString('pt-BR')}
+                        </td>
+                        <td className="py-2.5 px-4 text-right font-semibold text-emerald-400 tabular-nums">
+                          ${price.toLocaleString('pt-BR')}
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </>
+      )}
+
+      {selected && (
+        <PlayerModal
+          player={selected}
+          team={selected.teamId ? teamsMap[selected.teamId] : undefined}
+          canBuy={Boolean(
+            tab !== 'auctions' &&
+              world.myTeamId &&
+              selected.teamId !== world.myTeamId &&
+              !world.rosterLockActive
+          )}
+          onBuy={handleBuy}
+          onClose={() => setSelected(null)}
+        />
+      )}
+    </div>
+  );
+};

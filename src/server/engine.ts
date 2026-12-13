@@ -1,0 +1,4345 @@
+import fs from 'fs';
+import path from 'path';
+import {
+  AdminActionLog,
+  BracketSlot,
+  BuyType,
+  CLUB_STORE_CATALOG,
+  CSMap,
+  CTFocus,
+  ClubStoreItemId,
+  HQ_BUILDINGS_CATALOG,
+  HQBuildingKey,
+  HallOfFameEntry,
+  KillfeedEvent,
+  MajorDirectorState,
+  Match,
+  MatchMapState,
+  NewsItem,
+  OFFICIAL_MAPS,
+  PERIPHERAL_CATALOG,
+  Player,
+  PlayerAttributes,
+  PlayerAuction,
+  PlayerGear,
+  PlayerMatchStat,
+  PlayerRole,
+  PreMatchStance,
+  RoundEvent,
+  SwissStanding,
+  TRFocus,
+  TacticalStyle,
+  Team,
+  TeamHQ,
+  TeamSponsor,
+  TeamStaff,
+  Tournament,
+  TournamentTier,
+  TrainingFocus,
+  VetoStep,
+} from '../types/game.ts';
+import {
+  FIRST_NAMES,
+  INJURY_TYPES,
+  LAST_NAMES,
+  NATIONALITIES,
+  NICK_PREFIXES,
+  ROLES,
+  SPONSOR_CATALOG,
+  TEAM_TEMPLATES,
+} from './names.ts';
+
+const DATA_DIR = path.resolve(process.cwd(), 'data');
+const STATE_FILE = path.join(DATA_DIR, 'world-state.json');
+
+export const ROUND_DURATION_MS = 30000; // 30s real-time per CS round
+export const SEASON_DURATION_MS = 7 * 24 * 60 * 60 * 1000; // 7 days exact weekly season
+const BRT_OFFSET_MS = -3 * 60 * 60 * 1000;
+
+const WEAPONS_CT = ['M4A1-S', 'M4A4', 'AWP', 'USP-S', 'FAMAS', 'MP9', 'Desert Eagle', 'HE Grenade'];
+const WEAPONS_TR = ['AK-47', 'AWP', 'Glock-18', 'Galil AR', 'MAC-10', 'Desert Eagle', 'Molotov'];
+
+interface PersistentWorld {
+  version: number;
+  lastTickAt: number;
+  lastMarketTickAt: number;
+  lastScheduleCheckAt: number;
+  lastDailyCupDateKey: Record<string, string>; // e.g. '09:00' -> '2026-12-12'
+  seasonNumber: number;
+  seasonStartedAt: number;
+  seasonEndsAt: number;
+  majorDirector: MajorDirectorState;
+  teams: Record<string, Team>;
+  players: Record<string, Player>;
+  tournaments: Record<string, Tournament>;
+  matches: Record<string, Match>;
+  auctions?: PlayerAuction[];
+  news: NewsItem[];
+  hallOfFame: HallOfFameEntry[];
+  adminLogs?: AdminActionLog[];
+}
+
+const PRE_MATCH_STANCES: PreMatchStance[] = [
+  'Padrão',
+  'Anti-Eco Agressivo',
+  'Stack no Bombsite',
+  'Lurker Tático',
+  'Controle de Meio',
+  'Ritmo Lento & Late Execute',
+];
+
+const CT_FOCUSES: CTFocus[] = [
+  'Equilibrado',
+  'Retake Rápido',
+  'Crossfire Fechado',
+  'Agressão Avançada',
+];
+
+const TR_FOCUSES: TRFocus[] = [
+  'Default & Pickoff',
+  'Split Bomb',
+  'Rush Coordenado',
+  'Fake & Rotação',
+];
+
+const TACTICAL_STYLES: TacticalStyle[] = [
+  'Equilibrado',
+  'Execute Rápido',
+  'Default Controlado',
+  'Retake Coordenado',
+  'Double AWP',
+];
+
+const TRAINING_FOCUSES: TrainingFocus[] = [
+  'Mira & Reflexo',
+  'Utilitários & Execuções',
+  'Noção & Demo Review',
+  'Recuperação & Descanso',
+];
+
+function createDefaultGear(baseOvr: number): PlayerGear {
+  const highTier = baseOvr >= 82;
+  const midTier = baseOvr >= 74;
+  return {
+    mouseId: highTier && Math.random() < 0.45 ? 'mouse_t2' : midTier && Math.random() < 0.25 ? 'mouse_t2' : 'mouse_t1',
+    keyboardId: highTier && Math.random() < 0.4 ? 'kb_t2' : 'kb_t1',
+    headsetId: highTier && Math.random() < 0.35 ? 'hs_t2' : 'hs_t1',
+    monitorId: highTier && Math.random() < 0.4 ? 'mon_t2' : 'mon_t1',
+  };
+}
+
+function createDefaultHQ(div: number, isHuman: boolean): TeamHQ {
+  if (isHuman) {
+    return { bootcamp: 0, warRoom: 0, bioLab: 0, academyHub: 0, mediaHouse: 0 };
+  }
+  if (div === 1) return { bootcamp: 2, warRoom: 2, bioLab: 1, academyHub: 1, mediaHouse: 2 };
+  if (div === 2) return { bootcamp: 1, warRoom: 1, bioLab: 1, academyHub: 0, mediaHouse: 1 };
+  if (div === 3) return { bootcamp: 1, warRoom: 0, bioLab: 0, academyHub: 0, mediaHouse: 1 };
+  return { bootcamp: 0, warRoom: 0, bioLab: 0, academyHub: 0, mediaHouse: 0 };
+}
+
+function createDefaultStaff(div: number, isHuman: boolean): TeamStaff {
+  if (isHuman) return { coachLevel: 0, analystLevel: 0, psychologistLevel: 0 };
+  if (div === 1) return { coachLevel: 2, analystLevel: 1, psychologistLevel: 1 };
+  if (div === 2) return { coachLevel: 1, analystLevel: 1, psychologistLevel: 0 };
+  return { coachLevel: 0, analystLevel: 0, psychologistLevel: 0 };
+}
+
+function getGearBonuses(gear?: PlayerGear): PlayerAttributes {
+  const sum: PlayerAttributes = { aim: 0, reflex: 0, gameSense: 0, utility: 0, clutch: 0 };
+  if (!gear) return sum;
+  const ids = [gear.mouseId, gear.keyboardId, gear.headsetId, gear.monitorId];
+  for (const id of ids) {
+    const spec = PERIPHERAL_CATALOG.find((p) => p.id === id);
+    if (!spec) continue;
+    sum.aim += spec.bonuses.aim ?? 0;
+    sum.reflex += spec.bonuses.reflex ?? 0;
+    sum.gameSense += spec.bonuses.gameSense ?? 0;
+    sum.utility += spec.bonuses.utility ?? 0;
+    sum.clutch += spec.bonuses.clutch ?? 0;
+  }
+  return sum;
+}
+
+function uid(prefix: string): string {
+  return `${prefix}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
+}
+
+function randInt(min: number, max: number): number {
+  return Math.floor(Math.random() * (max - min + 1)) + min;
+}
+
+function clamp(val: number, min: number, max: number): number {
+  return Math.max(min, Math.min(max, val));
+}
+
+function pick<T>(arr: T[]): T {
+  return arr[Math.floor(Math.random() * arr.length)];
+}
+
+export function getBrtParts(nowMs: number) {
+  const shifted = new Date(nowMs + BRT_OFFSET_MS);
+  const year = shifted.getUTCFullYear();
+  const month = shifted.getUTCMonth() + 1;
+  const day = shifted.getUTCDate();
+  const hour = shifted.getUTCHours();
+  const minute = shifted.getUTCMinutes();
+  const second = shifted.getUTCSeconds();
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return {
+    year,
+    month,
+    day,
+    hour,
+    minute,
+    second,
+    dateKey: `${year}-${pad(month)}-${pad(day)}`,
+    label: `${pad(day)}/${pad(month)} ${pad(hour)}:${pad(minute)}:${pad(second)} BRT`,
+  };
+}
+
+function computeOverall(attrs: PlayerAttributes): number {
+  return Math.round(
+    attrs.aim * 0.28 +
+      attrs.reflex * 0.24 +
+      attrs.gameSense * 0.2 +
+      attrs.utility * 0.14 +
+      attrs.clutch * 0.14
+  );
+}
+
+function createPlayer(params: {
+  baseOvr: number;
+  role: PlayerRole;
+  teamId: string | null;
+  isStarter: boolean;
+  isAcademy?: boolean;
+  age?: number;
+  nickSuffix?: string;
+}): Player {
+  const spread = 7;
+  const roleBoost = (r: PlayerRole, stat: keyof PlayerAttributes): number => {
+    if (r === 'AWPer' && (stat === 'reflex' || stat === 'aim')) return 5;
+    if (r === 'IGL' && (stat === 'gameSense' || stat === 'utility')) return 6;
+    if (r === 'Entry' && (stat === 'aim' || stat === 'reflex')) return 4;
+    if (r === 'Lurker' && (stat === 'clutch' || stat === 'gameSense')) return 5;
+    return 2;
+  };
+  const attrs: PlayerAttributes = {
+    aim: clamp(params.baseOvr + randInt(-spread, spread) + roleBoost(params.role, 'aim'), 45, 99),
+    reflex: clamp(params.baseOvr + randInt(-spread, spread) + roleBoost(params.role, 'reflex'), 45, 99),
+    gameSense: clamp(params.baseOvr + randInt(-spread, spread) + roleBoost(params.role, 'gameSense'), 45, 99),
+    utility: clamp(params.baseOvr + randInt(-spread, spread) + roleBoost(params.role, 'utility'), 45, 99),
+    clutch: clamp(params.baseOvr + randInt(-spread, spread) + roleBoost(params.role, 'clutch'), 45, 99),
+  };
+  const overall = computeOverall(attrs);
+  const age = params.age ?? randInt(17, 29);
+  const potential = age <= 19 ? randInt(3, 5) : overall >= 84 ? 5 : overall >= 76 ? 4 : 3;
+  const marketValue = Math.round(Math.pow(Math.max(1, overall - 48), 2.35) * 42 + potential * 2500);
+  const salary = Math.round(marketValue * 0.045);
+
+  const baseNick = pick(NICK_PREFIXES);
+  const suffix = params.nickSuffix ?? (Math.random() < 0.45 ? String(randInt(1, 99)) : '');
+  return {
+    id: uid('pl'),
+    nickname: `${baseNick}${suffix}`,
+    realName: `${pick(FIRST_NAMES)} ${pick(LAST_NAMES)}`,
+    nationality: pick(NATIONALITIES),
+    age,
+    role: params.role,
+    attributes: attrs,
+    overall,
+    potential,
+    salary,
+    marketValue,
+    morale: randInt(72, 95),
+    fatigue: randInt(5, 22),
+    injury: null,
+    teamId: params.teamId,
+    isStarter: params.isStarter,
+    listedForTransfer: false,
+    askingPrice: Math.round(marketValue * 1.15),
+    isAcademy: Boolean(params.isAcademy),
+    gear: createDefaultGear(params.baseOvr),
+    careerStats: {
+      mapsPlayed: randInt(6, 48),
+      kills: randInt(90, 820),
+      deaths: randInt(80, 760),
+      assists: randInt(25, 210),
+      totalDamage: randInt(7500, 68000),
+      totalRounds: randInt(120, 980),
+      ratingSum: Number((randInt(88, 128) / 100 * 10).toFixed(2)),
+      clutchesWon: randInt(2, 24),
+    },
+    recentRatings: Array.from({ length: 6 }, () => Number((0.85 + Math.random() * 0.48).toFixed(2))),
+  };
+}
+
+function createMapMastery(base: number): Record<CSMap, number> {
+  const rec = {} as Record<CSMap, number>;
+  for (const m of OFFICIAL_MAPS) {
+    rec[m] = clamp(base + randInt(-10, 12), 50, 98);
+  }
+  return rec;
+}
+
+export class CSWorldEngine {
+  private world: PersistentWorld;
+  private tickTimer: NodeJS.Timeout | null = null;
+  private dirty = false;
+  private lastSaveAt = 0;
+  private stateFile: string;
+  private skipDiskWrite: boolean;
+
+  constructor(options?: { stateFile?: string; skipDiskWrite?: boolean }) {
+    this.stateFile = options?.stateFile ?? STATE_FILE;
+    this.skipDiskWrite = Boolean(options?.skipDiskWrite);
+    this.world = this.loadOrInitialize();
+    this.catchUpElapsed(Date.now());
+  }
+
+  public startLoop() {
+    if (this.tickTimer) return;
+    this.tickTimer = setInterval(() => {
+      try {
+        this.tick(Date.now());
+      } catch (err) {
+        console.error('World tick error:', err);
+      }
+    }, 2000);
+  }
+
+  private loadOrInitialize(): PersistentWorld {
+    try {
+      if (!this.skipDiskWrite && fs.existsSync(this.stateFile)) {
+        const raw = fs.readFileSync(this.stateFile, 'utf-8');
+        const parsed = JSON.parse(raw) as PersistentWorld;
+        if (parsed && parsed.teams && Object.keys(parsed.teams).length >= 80) {
+          if ((parsed.version ?? 1) < 2) {
+            parsed.version = 2;
+            this.world = parsed;
+            this.upgradeWorldToV2(Date.now());
+          }
+          if ((parsed.version ?? 2) < 3) {
+            parsed.version = 3;
+            this.world = parsed;
+            this.upgradeWorldToV3(Date.now());
+            this.saveNow(this.world);
+            return this.world;
+          }
+          return parsed;
+        }
+      }
+    } catch (err) {
+      console.error('Failed to load saved world state, creating fresh world:', err);
+    }
+    const fresh = this.bootstrapWorld(Date.now());
+    this.saveNow(fresh);
+    return fresh;
+  }
+
+  private upgradeWorldToV2(now: number) {
+    const hasDoubleElimBrawl = Object.values(this.world.tournaments).some(
+      (t) => t.tier === 'Brawl' && t.format === 'DoubleElim' && t.status !== 'finished'
+    );
+    if (!hasDoubleElimBrawl) {
+      this.spawnOpenOrBrawlCup('Brawl', now - 2 * 60 * 1000, true);
+    }
+    const has16SwissShowdown = Object.values(this.world.tournaments).some(
+      (t) => t.tier === 'Showdown' && (t.winsToQualify ?? 2) >= 3 && t.status !== 'finished'
+    );
+    if (!has16SwissShowdown) {
+      this.spawnShowdownOrMasters('Showdown', now - 90 * 1000, true);
+    }
+    const has16Masters = Object.values(this.world.tournaments).some(
+      (t) => t.tier === 'Masters' && (t.winsToQualify ?? 2) >= 3 && t.status !== 'finished'
+    );
+    if (!has16Masters) {
+      this.spawnShowdownOrMasters('Masters', now + 18 * 60 * 1000, false);
+    }
+  }
+
+  private upgradeWorldToV3(now: number) {
+    for (const t of Object.values(this.world.teams)) {
+      this.ensureTeamCompetitiveFields(t);
+    }
+    for (const p of Object.values(this.world.players)) {
+      if (!p.gear) {
+        p.gear = createDefaultGear(p.overall);
+      }
+    }
+    if (!this.world.auctions) {
+      this.world.auctions = [];
+    }
+    this.ensureLiveAuctions(now);
+  }
+
+  private ensureTeamCompetitiveFields(t: Team) {
+    if (!t.hq) t.hq = createDefaultHQ(t.division, t.isHuman);
+    if (!t.staff) t.staff = createDefaultStaff(t.division, t.isHuman);
+    if (!t.rivalries) t.rivalries = {};
+    if (!t.tactics.preMatchStance) t.tactics.preMatchStance = pick(PRE_MATCH_STANCES);
+    if (!t.tactics.ctFocus) t.tactics.ctFocus = pick(CT_FOCUSES);
+    if (!t.tactics.trFocus) t.tactics.trFocus = pick(TR_FOCUSES);
+    if (!t.tactics.vetoPickPriority) t.tactics.vetoPickPriority = t.tactics.mapFocus;
+    if (!t.tactics.vetoBanPriority) {
+      const sortedWeak = [...OFFICIAL_MAPS].sort(
+        (m1, m2) => (t.mapMastery[m1] ?? 65) - (t.mapMastery[m2] ?? 65)
+      );
+      t.tactics.vetoBanPriority = sortedWeak[0];
+    }
+  }
+
+  private saveNow(state: PersistentWorld = this.world) {
+    if (this.skipDiskWrite) {
+      this.dirty = false;
+      return;
+    }
+    try {
+      const dir = path.dirname(this.stateFile);
+      if (!fs.existsSync(dir)) {
+        fs.mkdirSync(dir, { recursive: true });
+      }
+      const tmp = `${this.stateFile}.tmp`;
+      fs.writeFileSync(tmp, JSON.stringify(state));
+      fs.renameSync(tmp, this.stateFile);
+      this.lastSaveAt = Date.now();
+      this.dirty = false;
+    } catch (err) {
+      console.error('Error saving world state:', err);
+    }
+  }
+
+  private bootstrapWorld(now: number): PersistentWorld {
+    const teams: Record<string, Team> = {};
+    const players: Record<string, Player> = {};
+    const tournaments: Record<string, Tournament> = {};
+    const matches: Record<string, Match> = {};
+    const news: NewsItem[] = [];
+
+    const divBases = [
+      { div: 1, vrs: 1850, ovr: 86, cash: 550000 },
+      { div: 2, vrs: 1470, ovr: 79, cash: 320000 },
+      { div: 3, vrs: 1230, ovr: 74, cash: 220000 },
+      { div: 4, vrs: 1030, ovr: 69, cash: 165000 },
+      { div: 5, vrs: 830, ovr: 64, cash: 125000 },
+    ];
+
+    TEAM_TEMPLATES.slice(0, 80).forEach((tpl, idx) => {
+      const divIndex = Math.floor(idx / 16);
+      const posInDiv = idx % 16;
+      const cfg = divBases[divIndex];
+      const teamId = `team_${tpl.tag.toLowerCase()}`;
+      const vrs = cfg.vrs + (15 - posInDiv) * 14 + randInt(-8, 12);
+
+      const team: Team = {
+        id: teamId,
+        name: tpl.name,
+        tag: tpl.tag.slice(0, 5),
+        region: tpl.region,
+        primaryColor: tpl.primary,
+        secondaryColor: tpl.secondary,
+        emblemStyle: idx % 12,
+        isHuman: false,
+        ownerUid: null,
+        managerName: `Coach ${pick(LAST_NAMES)}`,
+        division: cfg.div,
+        divisionPoints: 0,
+        divisionPlayed: 0,
+        divisionWins: 0,
+        divisionLosses: 0,
+        divisionRoundsWon: 0,
+        divisionRoundsLost: 0,
+        vrsPoints: vrs,
+        vrsRank: idx + 1,
+        vrsDelta: randInt(-12, 18),
+        vrsHistory: Array.from({ length: 7 }, (_, i) => vrs - (6 - i) * randInt(-8, 10)),
+        cash: cfg.cash + randInt(0, 80000),
+        chemistry: randInt(72, 92),
+        mapMastery: createMapMastery(cfg.ovr - 4),
+        tactics: {
+          style: pick(['Equilibrado', 'Execute Rápido', 'Default Controlado', 'Retake Coordenado', 'Double AWP']),
+          aggression: randInt(38, 76),
+          mapFocus: pick(OFFICIAL_MAPS),
+          trainingFocus: pick(['Mira & Reflexo', 'Utilitários & Execuções', 'Noção & Demo Review']),
+          lastTrainedAt: now,
+          preMatchStance: pick(PRE_MATCH_STANCES),
+          ctFocus: pick(CT_FOCUSES),
+          trFocus: pick(TR_FOCUSES),
+          vetoPickPriority: pick(OFFICIAL_MAPS),
+          vetoBanPriority: pick(OFFICIAL_MAPS),
+        },
+        academyPipeline: [],
+        activeSponsor: null,
+        weeklyMatchesPlayed: 0,
+        weeklyWins: 0,
+        titlesWon: cfg.div === 1 ? randInt(1, 5) : randInt(0, 2),
+        createdAt: now - 86400000 * 14,
+        hq: createDefaultHQ(cfg.div, false),
+        staff: createDefaultStaff(cfg.div, false),
+        rivalries: {},
+      };
+      this.ensureTeamCompetitiveFields(team);
+      teams[teamId] = team;
+
+      // 5 starters (one of each role) + 2 bench
+      ROLES.forEach((role) => {
+        const pl = createPlayer({
+          baseOvr: cfg.ovr + randInt(-2, 3),
+          role,
+          teamId,
+          isStarter: true,
+        });
+        players[pl.id] = pl;
+      });
+      for (let b = 0; b < 2; b++) {
+        const pl = createPlayer({
+          baseOvr: cfg.ovr - 4,
+          role: pick(ROLES),
+          teamId,
+          isStarter: false,
+        });
+        players[pl.id] = pl;
+      }
+    });
+
+    // Seed 36 Free Agents & Market Players
+    for (let i = 0; i < 36; i++) {
+      const ovr = randInt(58, 86);
+      const pl = createPlayer({
+        baseOvr: ovr,
+        role: pick(ROLES),
+        teamId: null,
+        isStarter: false,
+      });
+      players[pl.id] = pl;
+    }
+
+    const seasonStartedAt = now - 20 * 60 * 60 * 1000; // 20h into season 1 so season feels alive immediately
+    const seasonEndsAt = seasonStartedAt + SEASON_DURATION_MS;
+
+    const world: PersistentWorld = {
+      version: 3,
+      lastTickAt: now,
+      lastMarketTickAt: now,
+      lastScheduleCheckAt: now,
+      lastDailyCupDateKey: {},
+      seasonNumber: 1,
+      seasonStartedAt,
+      seasonEndsAt,
+      majorDirector: {
+        status: 'evaluating',
+        scheduledAt: null,
+        tournamentId: null,
+        rmrTournamentId: null,
+        stabilityScore: 71,
+        seasonProgressPct: 12,
+        rationale:
+          'IA Diretora monitorando estabilidade do Top 16 VRS e janela competitiva antes de abrir o Major RMR Play-In da Temporada 1.',
+        invitedTeamIds: [],
+      },
+      teams,
+      players,
+      tournaments,
+      matches,
+      auctions: [],
+      news,
+      hallOfFame: [
+        {
+          seasonNumber: 0,
+          endedAt: seasonStartedAt,
+          div1ChampionId: 'team_fura',
+          div1ChampionName: 'Fúria Austral',
+          div1ChampionTag: 'FURA',
+          majorChampionId: 'team_nrdk',
+          majorChampionName: 'Nordik Five',
+          majorChampionTag: 'NRDK',
+          mvpNickname: 'kscerato99',
+          mvpTeamTag: 'FURA',
+          mvpRating: 1.31,
+          promotions: [
+            { teamName: 'Ouro Preto CS', fromDiv: 2, toDiv: 1 },
+            { teamName: 'Titan Protocol', fromDiv: 2, toDiv: 1 },
+          ],
+          relegations: [
+            { teamName: 'Paulista Squad', fromDiv: 1, toDiv: 2 },
+            { teamName: 'Boreal Rush', fromDiv: 1, toDiv: 2 },
+          ],
+        },
+      ],
+    };
+
+    this.world = world;
+    this.recomputeVrsRanks();
+
+    // Create the 5 Division Round-Robin Leagues (16 teams each)
+    for (let div = 1; div <= 5; div++) {
+      this.createDivisionLeague(div, now);
+    }
+
+    // Seed initial rolling Open + Brawl (Double Elim) + Showdown (16 Swiss + Double Elim) + Masters
+    this.spawnOpenOrBrawlCup('Open', now - 8 * 60 * 1000, true);
+    this.spawnOpenOrBrawlCup('Brawl', now - 3 * 60 * 1000, true);
+    this.spawnShowdownOrMasters('Showdown', now - 4 * 60 * 1000, true);
+    this.spawnShowdownOrMasters('Masters', now + 22 * 60 * 1000, false);
+    this.ensureLiveAuctions(now);
+
+    // Seed 4 live matches in progress so user immediately sees ticking MR12 matches
+    this.seedInitialLiveMatches(now);
+
+    // Initial News Headlines
+    this.pushNews(
+      'TEMPORADA',
+      'Temporada 1 da Liga Global 24/7 em andamento nas 5 Divisões',
+      '80 organizações disputam pontos corridos em busca do acesso e de vagas nos torneios de elite do Ranking Mundial VRS.',
+      []
+    );
+    this.pushNews(
+      'MAJOR',
+      'IA Diretora inicia monitoramento de estabilidade para o Major',
+      'O algoritmo diretor analisa a convergência do Top 16 e a agenda de Masters para definir autonomamente a abertura das classificatórias do Major.',
+      Object.values(this.world.teams)
+        .filter((t) => t.vrsRank <= 4)
+        .map((t) => t.id)
+    );
+
+    return this.world;
+  }
+
+  private pushNews(
+    category: NewsItem['category'],
+    headline: string,
+    body: string,
+    relatedTeamIds: string[],
+    timestamp = Date.now()
+  ) {
+    this.world.news.unshift({
+      id: uid('news'),
+      category,
+      headline,
+      body,
+      timestamp,
+      relatedTeamIds,
+    });
+    if (this.world.news.length > 50) {
+      this.world.news = this.world.news.slice(0, 50);
+    }
+  }
+
+  private recomputeVrsRanks() {
+    const sorted = Object.values(this.world.teams).sort((a, b) => b.vrsPoints - a.vrsPoints);
+    sorted.forEach((team, idx) => {
+      team.vrsRank = idx + 1;
+    });
+  }
+
+  private createDivisionLeague(div: number, now: number) {
+    const divTeams = Object.values(this.world.teams)
+      .filter((t) => t.division === div)
+      .sort((a, b) => b.vrsPoints - a.vrsPoints);
+    if (divTeams.length < 2) return;
+
+    const tourId = uid(`div${div}`);
+    const ids = divTeams.map((t) => t.id);
+    const rounds = this.generateRoundRobin(ids);
+    const prizeMap = [0, 350000, 180000, 95000, 50000, 25000];
+
+    const tournament: Tournament = {
+      id: tourId,
+      name: `Liga Divisão ${div} — Temporada ${this.world.seasonNumber}`,
+      tier: 'Divisão',
+      format: 'RoundRobin',
+      matchFormat: 'MD1',
+      status: 'live',
+      divisionFilter: div,
+      maxTeams: 16,
+      prizePool: prizeMap[div] ?? 25000,
+      scheduledAt: this.world.seasonStartedAt,
+      startedAt: this.world.seasonStartedAt,
+      finishedAt: null,
+      participantIds: ids,
+      swissTable: [],
+      swissRound: 0,
+      brackets: [],
+      winnerId: null,
+      description: `Campeonato de pontos corridos com 16 equipes. Vitória = 3 pts. Top 2 sobem, 2 piores caem ao fim da temporada de 7 dias.`,
+    };
+
+    const totalLeagueSpan = Math.max(60 * 60 * 1000, this.world.seasonEndsAt - now - 4 * 60 * 60 * 1000);
+    const stepMs = totalLeagueSpan / Math.max(1, rounds.length);
+
+    rounds.forEach((pairings, rIdx) => {
+      const roundMatchIds: string[] = [];
+      // Round 0 is slightly in past/completed, Round 1 starts soon, etc.
+      const scheduledAt =
+        rIdx === 0
+          ? now - 25 * 60 * 1000
+          : rIdx === 1
+          ? now + 4 * 60 * 1000
+          : now + Math.round(rIdx * stepMs);
+
+      pairings.forEach(([aId, bId]) => {
+        const match = this.buildMatchObject({
+          tournamentId: tourId,
+          tournamentName: tournament.name,
+          tournamentTier: 'Divisão',
+          stageLabel: `Rodada ${rIdx + 1}/15`,
+          format: 'MD1',
+          teamAId: aId,
+          teamBId: bId,
+          scheduledAt,
+        });
+        // Simulate Round 0 immediately so standings table starts populated!
+        if (rIdx === 0) {
+          this.fastResolveMatchOnInit(match);
+        }
+        this.world.matches[match.id] = match;
+        roundMatchIds.push(match.id);
+      });
+
+      tournament.brackets.push({
+        name: `Rodada ${rIdx + 1}`,
+        matchIds: roundMatchIds,
+      });
+    });
+
+    this.world.tournaments[tourId] = tournament;
+  }
+
+  private generateRoundRobin(teamIds: string[]): [string, string][][] {
+    const list = [...teamIds];
+    if (list.length % 2 !== 0) list.push('BYE');
+    const n = list.length;
+    const rounds: [string, string][][] = [];
+    for (let r = 0; r < n - 1; r++) {
+      const pairs: [string, string][] = [];
+      for (let i = 0; i < n / 2; i++) {
+        const t1 = list[i];
+        const t2 = list[n - 1 - i];
+        if (t1 !== 'BYE' && t2 !== 'BYE') {
+          pairs.push(r % 2 === 0 ? [t1, t2] : [t2, t1]);
+        }
+      }
+      rounds.push(pairs);
+      // Rotate keeping index 0 fixed
+      const last = list.pop()!;
+      list.splice(1, 0, last);
+    }
+    return rounds;
+  }
+
+  private getTeamStarters(teamId: string): Player[] {
+    const all = Object.values(this.world.players).filter((p) => p.teamId === teamId);
+    const starters = all.filter((p) => p.isStarter);
+    if (starters.length >= 5) return starters.slice(0, 5);
+    const bench = all.filter((p) => !p.isStarter);
+    return [...starters, ...bench].slice(0, 5);
+  }
+
+  private runAutoVeto(teamA: Team, teamB: Team, format: 'MD1' | 'MD3'): {
+    vetoLog: VetoStep[];
+    maps: MatchMapState[];
+  } {
+    const pool = [...OFFICIAL_MAPS];
+    const sortedA = [...pool].sort((m1, m2) => (teamA.mapMastery[m2] ?? 65) - (teamA.mapMastery[m1] ?? 65));
+    const sortedB = [...pool].sort((m1, m2) => (teamB.mapMastery[m2] ?? 65) - (teamB.mapMastery[m1] ?? 65));
+
+    const remaining = new Set<CSMap>(pool);
+    const vetoLog: VetoStep[] = [];
+    const pickedMaps: { mapName: CSMap; pickedBy: string | 'Decider' }[] = [];
+
+    const chooseBanFor = (actor: Team, opp: Team, prefOrder: CSMap[]): CSMap => {
+      const analystLvl = (actor.staff?.analystLevel ?? 0) + Math.floor((actor.hq?.warRoom ?? 0) / 2);
+      if (actor.tactics.vetoBanPriority && remaining.has(actor.tactics.vetoBanPriority)) {
+        return actor.tactics.vetoBanPriority;
+      }
+      // Smart analyst counter-ban: ban opponent's #1 map if analyst present
+      if (analystLvl >= 1) {
+        const oppBest = [...OFFICIAL_MAPS].sort(
+          (m1, m2) => (opp.mapMastery[m2] ?? 65) - (opp.mapMastery[m1] ?? 65)
+        );
+        for (const m of oppBest) {
+          if (remaining.has(m) && (opp.mapMastery[m] ?? 65) - (actor.mapMastery[m] ?? 65) >= 6) {
+            return m;
+          }
+        }
+      }
+      for (let i = prefOrder.length - 1; i >= 0; i--) {
+        if (remaining.has(prefOrder[i])) return prefOrder[i];
+      }
+      return Array.from(remaining)[0];
+    };
+
+    const choosePickFor = (actor: Team, prefOrder: CSMap[]): CSMap => {
+      if (actor.tactics.vetoPickPriority && remaining.has(actor.tactics.vetoPickPriority)) {
+        return actor.tactics.vetoPickPriority;
+      }
+      if (actor.tactics.mapFocus && remaining.has(actor.tactics.mapFocus)) {
+        return actor.tactics.mapFocus;
+      }
+      for (let i = 0; i < prefOrder.length; i++) {
+        if (remaining.has(prefOrder[i])) return prefOrder[i];
+      }
+      return Array.from(remaining)[0];
+    };
+
+    if (format === 'MD1') {
+      for (let s = 1; s <= 6; s++) {
+        const actor = s % 2 === 1 ? teamA : teamB;
+        const opp = s % 2 === 1 ? teamB : teamA;
+        const map = chooseBanFor(actor, opp, s % 2 === 1 ? sortedA : sortedB);
+        remaining.delete(map);
+        vetoLog.push({ step: s, teamId: actor.id, teamTag: actor.tag, action: 'ban', map });
+      }
+      const decider = Array.from(remaining)[0];
+      vetoLog.push({ step: 7, teamId: 'SERVER', teamTag: 'DEC', action: 'decider', map: decider });
+      pickedMaps.push({ mapName: decider, pickedBy: 'Decider' });
+    } else {
+      // MD3: Ban A, Ban B, Pick A, Pick B, Ban A, Ban B, Decider
+      const b1 = chooseBanFor(teamA, teamB, sortedA);
+      remaining.delete(b1);
+      vetoLog.push({ step: 1, teamId: teamA.id, teamTag: teamA.tag, action: 'ban', map: b1 });
+
+      const b2 = chooseBanFor(teamB, teamA, sortedB);
+      remaining.delete(b2);
+      vetoLog.push({ step: 2, teamId: teamB.id, teamTag: teamB.tag, action: 'ban', map: b2 });
+
+      const p1 = choosePickFor(teamA, sortedA);
+      remaining.delete(p1);
+      vetoLog.push({ step: 3, teamId: teamA.id, teamTag: teamA.tag, action: 'pick', map: p1 });
+      pickedMaps.push({ mapName: p1, pickedBy: teamA.id });
+
+      const p2 = choosePickFor(teamB, sortedB);
+      remaining.delete(p2);
+      vetoLog.push({ step: 4, teamId: teamB.id, teamTag: teamB.tag, action: 'pick', map: p2 });
+      pickedMaps.push({ mapName: p2, pickedBy: teamB.id });
+
+      const b3 = chooseBanFor(teamA, teamB, sortedA);
+      remaining.delete(b3);
+      vetoLog.push({ step: 5, teamId: teamA.id, teamTag: teamA.tag, action: 'ban', map: b3 });
+
+      const b4 = chooseBanFor(teamB, teamA, sortedB);
+      remaining.delete(b4);
+      vetoLog.push({ step: 6, teamId: teamB.id, teamTag: teamB.tag, action: 'ban', map: b4 });
+
+      const decider = Array.from(remaining)[0];
+      vetoLog.push({ step: 7, teamId: 'SERVER', teamTag: 'DEC', action: 'decider', map: decider });
+      pickedMaps.push({ mapName: decider, pickedBy: 'Decider' });
+    }
+
+    const maps: MatchMapState[] = pickedMaps.map((pm, idx) => ({
+      mapName: pm.mapName,
+      pickedByTeamId: pm.pickedBy,
+      scoreA: 0,
+      scoreB: 0,
+      currentRound: 0,
+      sideA: idx % 2 === 0 ? 'CT' : 'TR',
+      economyA: 800,
+      economyB: 800,
+      lossStreakA: 0,
+      lossStreakB: 0,
+      overtimeCount: 0,
+      status: 'pending',
+      winnerId: null,
+    }));
+
+    return { vetoLog, maps };
+  }
+
+  private buildMatchObject(params: {
+    tournamentId: string;
+    tournamentName: string;
+    tournamentTier: TournamentTier;
+    stageLabel: string;
+    format: 'MD1' | 'MD3';
+    teamAId: string;
+    teamBId: string;
+    scheduledAt: number;
+    forcedMap?: CSMap;
+  }): Match {
+    const teamA = this.world.teams[params.teamAId];
+    const teamB = this.world.teams[params.teamBId];
+    const auto = this.runAutoVeto(teamA, teamB, params.format);
+    const vetoLog = params.forcedMap
+      ? [{ step: 1, teamId: 'SERVER', teamTag: 'SCRIM', action: 'decider' as const, map: params.forcedMap }]
+      : auto.vetoLog;
+    const maps: MatchMapState[] = params.forcedMap
+      ? [
+          {
+            mapName: params.forcedMap,
+            pickedByTeamId: 'Decider',
+            scoreA: 0,
+            scoreB: 0,
+            currentRound: 0,
+            sideA: 'CT',
+            economyA: 800,
+            economyB: 800,
+            lossStreakA: 0,
+            lossStreakB: 0,
+            overtimeCount: 0,
+            status: 'pending',
+            winnerId: null,
+          },
+        ]
+      : auto.maps;
+
+    const playerStats: Record<string, PlayerMatchStat> = {};
+    [...this.getTeamStarters(params.teamAId), ...this.getTeamStarters(params.teamBId)].forEach((pl) => {
+      playerStats[pl.id] = {
+        playerId: pl.id,
+        nickname: pl.nickname,
+        teamId: pl.teamId!,
+        role: pl.role,
+        kills: 0,
+        deaths: 0,
+        assists: 0,
+        damage: 0,
+        adr: 0,
+        hsCount: 0,
+        firstKills: 0,
+        clutchesWon: 0,
+        rating: 1.0,
+      };
+    });
+
+    const rivalryScore = Math.max(
+      teamA.rivalries?.[teamB.id] ?? 0,
+      teamB.rivalries?.[teamA.id] ?? 0
+    );
+    const isLanStage =
+      (params.tournamentTier === 'Major' ||
+        params.tournamentTier === 'Masters' ||
+        params.tournamentTier === 'Showdown' ||
+        params.tournamentTier === 'RMR') &&
+      (params.stageLabel.includes('Winner') ||
+        params.stageLabel.includes('Lower') ||
+        params.stageLabel.includes('Final') ||
+        params.stageLabel.includes('Quartas') ||
+        params.stageLabel.includes('Semifinal'));
+
+    return {
+      id: uid('m'),
+      tournamentId: params.tournamentId,
+      tournamentName: params.tournamentName,
+      tournamentTier: params.tournamentTier,
+      stageLabel: params.stageLabel,
+      format: params.format,
+      teamAId: params.teamAId,
+      teamBId: params.teamBId,
+      status: 'scheduled',
+      scheduledAt: params.scheduledAt,
+      startedAt: null,
+      finishedAt: null,
+      lastRoundAt: null,
+      vetoLog,
+      maps,
+      currentMapIndex: 0,
+      mapsWonA: 0,
+      mapsWonB: 0,
+      winnerId: null,
+      vrsDeltaA: 0,
+      vrsDeltaB: 0,
+      isRivalry: rivalryScore >= 40,
+      isLanStage,
+      stanceA: teamA.tactics.preMatchStance ?? 'Padrão',
+      stanceB: teamB.tactics.preMatchStance ?? 'Padrão',
+      roundLogs: [],
+      playerStats,
+    };
+  }
+
+  private fastResolveMatchOnInit(match: Match) {
+    match.status = 'live';
+    match.startedAt = match.scheduledAt;
+    match.lastRoundAt = match.scheduledAt;
+    match.maps[0].status = 'live';
+    let safety = 0;
+    while (match.status === 'live' && safety < 180) {
+      this.simulateSingleRound(match, match.scheduledAt + safety * ROUND_DURATION_MS);
+      safety++;
+    }
+  }
+
+  private classifyBuy(economy: number, roundInHalf: number, isOt: boolean): BuyType {
+    if (!isOt && roundInHalf === 1) return 'Pistol';
+    if (economy >= 4100) return 'Armado Completo';
+    if (economy >= 2850) return 'Meia-Compra';
+    if (economy >= 1850) return 'Forçado';
+    return 'Eco';
+  }
+
+  private buyMultiplier(buy: BuyType): number {
+    switch (buy) {
+      case 'Armado Completo':
+        return 1.15;
+      case 'Meia-Compra':
+        return 0.96;
+      case 'Forçado':
+        return 0.87;
+      case 'Eco':
+        return 0.66;
+      case 'Pistol':
+        return 1.0;
+    }
+  }
+
+  private simulateSingleRound(match: Match, roundTimestamp: number) {
+    if (match.status !== 'live') return;
+    const mapState = match.maps[match.currentMapIndex];
+    if (!mapState) return;
+    if (mapState.status === 'pending') mapState.status = 'live';
+
+    const teamA = this.world.teams[match.teamAId];
+    const teamB = this.world.teams[match.teamBId];
+    if (!teamA || !teamB) return;
+
+    const nextRoundNum = mapState.currentRound + 1;
+    const isOt = mapState.scoreA >= 12 && mapState.scoreB >= 12;
+
+    // Handle halftimes & OT transitions
+    if (nextRoundNum === 13) {
+      mapState.sideA = mapState.sideA === 'CT' ? 'TR' : 'CT';
+      mapState.economyA = 800;
+      mapState.economyB = 800;
+      mapState.lossStreakA = 0;
+      mapState.lossStreakB = 0;
+    } else if (isOt && (nextRoundNum - 25) % 3 === 0) {
+      if ((nextRoundNum - 25) % 6 === 0) {
+        mapState.overtimeCount += 1;
+      }
+      mapState.sideA = mapState.sideA === 'CT' ? 'TR' : 'CT';
+      mapState.economyA = 10000;
+      mapState.economyB = 10000;
+      mapState.lossStreakA = 0;
+      mapState.lossStreakB = 0;
+    } else if (nextRoundNum === 25 && mapState.scoreA === 12 && mapState.scoreB === 12) {
+      mapState.overtimeCount = 1;
+      mapState.economyA = 10000;
+      mapState.economyB = 10000;
+      mapState.lossStreakA = 0;
+      mapState.lossStreakB = 0;
+    }
+
+    const roundInHalf =
+      nextRoundNum <= 12
+        ? nextRoundNum
+        : nextRoundNum <= 24
+        ? nextRoundNum - 12
+        : ((nextRoundNum - 25) % 3) + 1;
+
+    const buyA = this.classifyBuy(mapState.economyA, roundInHalf, isOt);
+    const buyB = this.classifyBuy(mapState.economyB, roundInHalf, isOt);
+
+    const startersA = this.getTeamStarters(teamA.id);
+    const startersB = this.getTeamStarters(teamB.id);
+
+    const calcPower = (
+      team: Team,
+      opp: Team,
+      starters: Player[],
+      buy: BuyType,
+      oppBuy: BuyType,
+      side: 'CT' | 'TR'
+    ): number => {
+      const avgOvr =
+        starters.reduce((acc, p) => {
+          const injPenalty = p.injury && p.injury.recoveryAt > roundTimestamp ? 10 : 0;
+          const fatiguePenalty = p.fatigue > 70 ? 5 : 0;
+          const moraleBonus = (p.morale - 70) * 0.08;
+          // Player Peripherals Bonus
+          const gb = getGearBonuses(p.gear);
+          const gearOvr =
+            gb.aim * 0.28 +
+            gb.reflex * 0.24 +
+            gb.gameSense * 0.2 +
+            gb.utility * 0.14 +
+            gb.clutch * 0.14;
+          // LAN Stage Pressure (veterans shine, young low-clutch rookies feel nerves unless Psychologist helps)
+          const effClutch = p.attributes.clutch + gb.clutch;
+          const psychLvl = team.staff?.psychologistLevel ?? 0;
+          const stageDelta = match.isLanStage
+            ? effClutch >= 80 || p.age >= 24
+              ? 1.8
+              : effClutch < 70 && p.age <= 20
+              ? Math.min(0, -1.6 + psychLvl * 0.5)
+              : 0
+            : 0;
+          return acc + (p.overall + gearOvr - injPenalty - fatiguePenalty + moraleBonus + stageDelta);
+        }, 0) / Math.max(1, starters.length);
+
+      // Role balance penalties
+      const hasIgl = starters.some((p) => p.role === 'IGL');
+      const hasAwper = starters.some((p) => p.role === 'AWPer');
+      const rolePenalty =
+        (!hasIgl ? -3.4 : 0) + (!hasAwper && buy === 'Armado Completo' ? -2.2 : 0);
+
+      // HQ & Staff Bonuses
+      const warRoomLvl = team.hq?.warRoom ?? 0;
+      const coachLvl = team.staff?.coachLevel ?? 0;
+      const analystLvl = team.staff?.analystLevel ?? 0;
+      const hqStaffBonus = warRoomLvl * 0.9 + coachLvl * 0.85 + analystLvl * 0.65;
+
+      // Pre-Match Strategy & CT/TR Tactical Counters
+      const stance = team.tactics.preMatchStance ?? 'Padrão';
+      const ctF = team.tactics.ctFocus ?? 'Equilibrado';
+      const trF = team.tactics.trFocus ?? 'Default & Pickoff';
+      const oppCtF = opp.tactics.ctFocus ?? 'Equilibrado';
+      const oppTrF = opp.tactics.trFocus ?? 'Default & Pickoff';
+
+      let stratBonus = 0;
+      if (stance === 'Anti-Eco Agressivo') {
+        stratBonus += oppBuy === 'Eco' || oppBuy === 'Forçado' ? 3.2 : -0.9;
+      } else if (stance === 'Stack no Bombsite') {
+        stratBonus += side === 'CT' && oppTrF === 'Rush Coordenado' ? 2.9 : oppTrF === 'Fake & Rotação' ? -2.0 : 0.4;
+      } else if (stance === 'Lurker Tático') {
+        stratBonus += side === 'TR' && (oppCtF === 'Retake Rápido' || oppCtF === 'Agressão Avançada') ? 2.4 : 0.4;
+      } else if (stance === 'Controle de Meio') {
+        stratBonus +=
+          mapState.mapName === 'Mirage' ||
+          mapState.mapName === 'Ancient' ||
+          mapState.mapName === 'Anubis' ||
+          mapState.mapName === 'Dust2'
+            ? 2.1
+            : 0.3;
+      } else if (stance === 'Ritmo Lento & Late Execute') {
+        stratBonus += side === 'TR' && oppCtF === 'Agressão Avançada' ? 2.2 : oppCtF === 'Crossfire Fechado' ? -1.1 : 0.5;
+      }
+
+      if (side === 'CT' && ctF === 'Retake Rápido' && oppTrF === 'Split Bomb') stratBonus += 1.4;
+      if (side === 'CT' && ctF === 'Crossfire Fechado' && oppTrF === 'Rush Coordenado') stratBonus += 1.5;
+      if (side === 'TR' && trF === 'Fake & Rotação' && oppCtF === 'Crossfire Fechado') stratBonus += 1.4;
+
+      const mapBonus = ((team.mapMastery[mapState.mapName] ?? 70) - 70) * 0.18;
+      const chemBonus = (team.chemistry - 75) * 0.12;
+      const focusBonus = team.tactics.mapFocus === mapState.mapName ? 2.3 : 0;
+      const sideEdge =
+        side === 'CT' && (mapState.mapName === 'Nuke' || mapState.mapName === 'Inferno') ? 1.5 : 0;
+
+      return (
+        (avgOvr + mapBonus + chemBonus + focusBonus + sideEdge + rolePenalty + hqStaffBonus + stratBonus) *
+        this.buyMultiplier(buy)
+      );
+    };
+
+    const sideB: 'CT' | 'TR' = mapState.sideA === 'CT' ? 'TR' : 'CT';
+    const powerA = calcPower(teamA, teamB, startersA, buyA, buyB, mapState.sideA);
+    const powerB = calcPower(teamB, teamA, startersB, buyB, buyA, sideB);
+
+    const probA = clamp(0.5 + (powerA - powerB) * 0.015, 0.16, 0.84);
+    const aWins = Math.random() < probA;
+    const winnerTeam = aWins ? teamA : teamB;
+    const winnerSide = aWins ? mapState.sideA : sideB;
+
+    if (aWins) mapState.scoreA += 1;
+    else mapState.scoreB += 1;
+    mapState.currentRound = nextRoundNum;
+
+    // Spend & award economy
+    const spendForBuy = (eco: number, buy: BuyType): number => {
+      if (buy === 'Pistol') return Math.max(0, eco - 700);
+      if (buy === 'Eco') return Math.max(0, eco - 300);
+      if (buy === 'Forçado') return Math.max(0, eco - 2100);
+      if (buy === 'Meia-Compra') return Math.max(0, eco - 3100);
+      return Math.max(0, eco - 4250);
+    };
+
+    const remA = spendForBuy(mapState.economyA, buyA);
+    const remB = spendForBuy(mapState.economyB, buyB);
+    const bombPlanted = winnerSide === 'TR' ? Math.random() < 0.72 : Math.random() < 0.38;
+
+    const winReasons: RoundEvent['winReason'][] =
+      winnerSide === 'TR'
+        ? bombPlanted
+          ? ['Bomba Detonada', 'Eliminação']
+          : ['Eliminação']
+        : bombPlanted
+        ? ['Desarmamento', 'Eliminação']
+        : ['Eliminação', 'Tempo Esgotado'];
+    const winReason = pick(winReasons);
+
+    const lossBonusFor = (streak: number) => Math.min(3400, 1400 + streak * 500);
+
+    if (aWins) {
+      mapState.lossStreakA = 0;
+      mapState.lossStreakB = Math.min(4, mapState.lossStreakB + 1);
+      mapState.economyA = Math.min(16000, remA + 3250 + (winReason === 'Bomba Detonada' ? 250 : 0));
+      mapState.economyB = Math.min(
+        16000,
+        remB + lossBonusFor(mapState.lossStreakB) + (sideB === 'TR' && bombPlanted ? 800 : 0)
+      );
+    } else {
+      mapState.lossStreakB = 0;
+      mapState.lossStreakA = Math.min(4, mapState.lossStreakA + 1);
+      mapState.economyB = Math.min(16000, remB + 3250 + (winReason === 'Bomba Detonada' ? 250 : 0));
+      mapState.economyA = Math.min(
+        16000,
+        remA + lossBonusFor(mapState.lossStreakA) + (mapState.sideA === 'TR' && bombPlanted ? 800 : 0)
+      );
+    }
+
+    // Generate Killfeed & update PlayerMatchStats
+    const winPlayers = aWins ? startersA : startersB;
+    const losePlayers = aWins ? startersB : startersA;
+    const loseSide: 'CT' | 'TR' = winnerSide === 'CT' ? 'TR' : 'CT';
+    const loserDeathsCount = winReason === 'Tempo Esgotado' ? randInt(2, 4) : 5;
+    const winnerDeathsCount = Math.random() < 0.2 ? 4 : randInt(1, 3);
+
+    const killfeed: KillfeedEvent[] = [];
+    const aliveWin = [...winPlayers];
+    const aliveLose = [...losePlayers];
+
+    const pickWeapon = (side: 'CT' | 'TR', buy: BuyType) => {
+      if (buy === 'Pistol') return side === 'CT' ? 'USP-S' : 'Glock-18';
+      if (buy === 'Eco') return Math.random() < 0.5 ? 'Desert Eagle' : side === 'CT' ? 'P250' : 'Tec-9';
+      return pick(side === 'CT' ? WEAPONS_CT : WEAPONS_TR);
+    };
+
+    const totalKillsToLog = Math.min(8, loserDeathsCount + winnerDeathsCount);
+    let mvpCandidate = winPlayers[0];
+    let firstKillDone = false;
+
+    for (let k = 0; k < totalKillsToLog; k++) {
+      const winnerScoresKill = aliveLose.length > 0 && (aliveWin.length <= 1 || Math.random() < 0.65);
+      if (winnerScoresKill && aliveLose.length > 0) {
+        const killer = pick(aliveWin);
+        const victimIdx = randInt(0, aliveLose.length - 1);
+        const victim = aliveLose.splice(victimIdx, 1)[0];
+        const hs = Math.random() < 0.48;
+        const weapon = pickWeapon(winnerSide, aWins ? buyA : buyB);
+        killfeed.push({
+          killerName: killer.nickname,
+          killerSide: winnerSide,
+          victimName: victim.nickname,
+          victimSide: loseSide,
+          weapon,
+          headshot: hs,
+        });
+        const ks = match.playerStats[killer.id];
+        const vs = match.playerStats[victim.id];
+        if (ks) {
+          ks.kills += 1;
+          ks.damage += randInt(82, 118);
+          if (hs) ks.hsCount += 1;
+          if (!firstKillDone) {
+            ks.firstKills += 1;
+            firstKillDone = true;
+          }
+          mvpCandidate = killer;
+        }
+        if (vs) {
+          vs.deaths += 1;
+        }
+      } else if (aliveWin.length > 1) {
+        const killer = aliveLose.length > 0 ? pick(aliveLose) : pick(losePlayers);
+        const victimIdx = randInt(0, aliveWin.length - 1);
+        const victim = aliveWin.splice(victimIdx, 1)[0];
+        const hs = Math.random() < 0.44;
+        const weapon = pickWeapon(loseSide, aWins ? buyB : buyA);
+        killfeed.push({
+          killerName: killer.nickname,
+          killerSide: loseSide,
+          victimName: victim.nickname,
+          victimSide: winnerSide,
+          weapon,
+          headshot: hs,
+        });
+        const ks = match.playerStats[killer.id];
+        const vs = match.playerStats[victim.id];
+        if (ks) {
+          ks.kills += 1;
+          ks.damage += randInt(78, 112);
+          if (hs) ks.hsCount += 1;
+          if (!firstKillDone) {
+            ks.firstKills += 1;
+            firstKillDone = true;
+          }
+        }
+        if (vs) vs.deaths += 1;
+      }
+    }
+
+    // Random assists & clutch credit
+    winPlayers.forEach((p) => {
+      const st = match.playerStats[p.id];
+      if (!st) return;
+      if (Math.random() < 0.25) st.assists += 1;
+      if (Math.random() < 0.35) st.damage += randInt(18, 48);
+    });
+    if (winnerDeathsCount === 4 && mvpCandidate && match.playerStats[mvpCandidate.id]) {
+      match.playerStats[mvpCandidate.id].clutchesWon += 1;
+    }
+
+    // Recompute ADR & Rating 2.0 for all participants
+    const totalRoundsPlayed = match.maps.reduce((acc, m) => acc + m.currentRound, 0);
+    Object.values(match.playerStats).forEach((st) => {
+      st.adr = totalRoundsPlayed > 0 ? Math.round(st.damage / totalRoundsPlayed) : 0;
+      const kpr = totalRoundsPlayed > 0 ? st.kills / totalRoundsPlayed : 0.7;
+      const dpr = totalRoundsPlayed > 0 ? st.deaths / totalRoundsPlayed : 0.7;
+      const impact = 2.13 * kpr + 0.42 * (st.firstKills / Math.max(1, totalRoundsPlayed)) - 0.41;
+      st.rating = Number(
+        clamp(0.73 * (1 - dpr) + 0.3591 * kpr + 0.005 * st.adr + 0.15 * impact + 0.28, 0.42, 2.35).toFixed(2)
+      );
+    });
+
+    const summary =
+      winnerDeathsCount === 4
+        ? `${mvpCandidate.nickname} garante clutch 1v${randInt(1, 2)} para ${winnerTeam.tag} (${winReason})!`
+        : `${winnerTeam.tag} vence o R${nextRoundNum} (${winnerSide}) via ${winReason} — destaque para ${mvpCandidate.nickname}.`;
+
+    match.roundLogs.unshift({
+      roundNumber: nextRoundNum,
+      mapIndex: match.currentMapIndex,
+      mapName: mapState.mapName,
+      winnerSide,
+      winnerTeamId: winnerTeam.id,
+      winReason,
+      scoreA: mapState.scoreA,
+      scoreB: mapState.scoreB,
+      economyA: mapState.economyA,
+      economyB: mapState.economyB,
+      buyTypeA: buyA,
+      buyTypeB: buyB,
+      mvpName: mvpCandidate.nickname,
+      summary,
+      killfeed,
+      timestamp: roundTimestamp,
+    });
+    if (match.roundLogs.length > 60) {
+      match.roundLogs = match.roundLogs.slice(0, 60);
+    }
+
+    match.lastRoundAt = roundTimestamp;
+
+    // Check Map Win Condition (MR12 + MR3 Overtime)
+    const target = !isOt ? 13 : 12 + mapState.overtimeCount * 3 + 1;
+    const mapWonByA = mapState.scoreA >= target && mapState.scoreA - mapState.scoreB >= 2;
+    const mapWonByB = mapState.scoreB >= target && mapState.scoreB - mapState.scoreA >= 2;
+    // Also clean 13-X win in regulation (target 13 with opponent <= 11)
+    const regWinA = !isOt && mapState.scoreA === 13 && mapState.scoreB <= 11;
+    const regWinB = !isOt && mapState.scoreB === 13 && mapState.scoreA <= 11;
+
+    if (mapWonByA || regWinA || mapWonByB || regWinB) {
+      const aMapWin = mapWonByA || regWinA;
+      mapState.status = 'finished';
+      mapState.winnerId = aMapWin ? teamA.id : teamB.id;
+      if (aMapWin) match.mapsWonA += 1;
+      else match.mapsWonB += 1;
+
+      const neededMaps = match.format === 'MD3' ? 2 : 1;
+      if (match.mapsWonA >= neededMaps || match.mapsWonB >= neededMaps) {
+        this.finalizeMatch(match, roundTimestamp);
+      } else {
+        match.currentMapIndex += 1;
+        if (match.maps[match.currentMapIndex]) {
+          match.maps[match.currentMapIndex].status = 'live';
+        }
+      }
+    }
+  }
+
+  private finalizeMatch(match: Match, now: number) {
+    match.status = 'finished';
+    match.finishedAt = now;
+    const aWon = match.mapsWonA > match.mapsWonB;
+    match.winnerId = aWon ? match.teamAId : match.teamBId;
+
+    const teamA = this.world.teams[match.teamAId];
+    const teamB = this.world.teams[match.teamBId];
+    if (!teamA || !teamB) return;
+
+    const winner = aWon ? teamA : teamB;
+    const loser = aWon ? teamB : teamA;
+
+    // Scrim Friendly Match: 0 VRS / 0 Division points, grants Map Mastery + Team Chemistry!
+    if (match.tournamentTier === 'Scrim') {
+      const playedMap = match.maps[0]?.mapName ?? 'Mirage';
+      teamA.mapMastery[playedMap] = clamp((teamA.mapMastery[playedMap] ?? 65) + 2, 50, 99);
+      teamB.mapMastery[playedMap] = clamp((teamB.mapMastery[playedMap] ?? 65) + 2, 50, 99);
+      teamA.chemistry = clamp(teamA.chemistry + 2, 0, 100);
+      teamB.chemistry = clamp(teamB.chemistry + 2, 0, 100);
+      match.vrsDeltaA = 0;
+      match.vrsDeltaB = 0;
+      this.dirty = true;
+      return;
+    }
+
+    // Division League Points (+3 per win)
+    if (match.tournamentTier === 'Divisão') {
+      const totalRoundsA = match.maps.reduce((s, m) => s + m.scoreA, 0);
+      const totalRoundsB = match.maps.reduce((s, m) => s + m.scoreB, 0);
+      teamA.divisionPlayed += 1;
+      teamB.divisionPlayed += 1;
+      teamA.divisionRoundsWon += totalRoundsA;
+      teamA.divisionRoundsLost += totalRoundsB;
+      teamB.divisionRoundsWon += totalRoundsB;
+      teamB.divisionRoundsLost += totalRoundsA;
+
+      if (aWon) {
+        teamA.divisionWins += 1;
+        teamA.divisionPoints += 3;
+        teamB.divisionLosses += 1;
+      } else {
+        teamB.divisionWins += 1;
+        teamB.divisionPoints += 3;
+        teamA.divisionLosses += 1;
+      }
+    }
+
+    // Dynamic VRS / HLTV Ranking Calculation (with Rivalry +35% bonus)
+    const tierWeight: Record<TournamentTier, number> = {
+      Open: 0.75,
+      Brawl: 0.9,
+      Divisão: 1.0,
+      Showdown: 1.35,
+      Masters: 1.75,
+      RMR: 1.5,
+      Major: 2.6,
+      Scrim: 0,
+    };
+    const expectedWinWinner = 1 / (1 + Math.pow(10, (loser.vrsPoints - winner.vrsPoints) / 400));
+    const baseK = 28 * (tierWeight[match.tournamentTier] ?? 1.0);
+    const rivalryMult = match.isRivalry ? 1.35 : 1.0;
+    const deltaWin = Math.max(4, Math.round(baseK * (1 - expectedWinWinner) * rivalryMult));
+    const deltaLoss = -Math.max(3, Math.round(deltaWin * 0.85));
+
+    winner.vrsPoints += deltaWin;
+    winner.vrsDelta = deltaWin;
+    winner.vrsHistory = [...winner.vrsHistory.slice(-11), winner.vrsPoints];
+    loser.vrsPoints = Math.max(450, loser.vrsPoints + deltaLoss);
+    loser.vrsDelta = deltaLoss;
+    loser.vrsHistory = [...loser.vrsHistory.slice(-11), loser.vrsPoints];
+
+    if (aWon) {
+      match.vrsDeltaA = deltaWin;
+      match.vrsDeltaB = deltaLoss;
+    } else {
+      match.vrsDeltaA = deltaLoss;
+      match.vrsDeltaB = deltaWin;
+    }
+
+    // Update Rivalry Intensity after close/OT/playoff clashes
+    const totalRoundDiff = Math.abs(
+      match.maps.reduce((s, m) => s + (m.scoreA - m.scoreB), 0)
+    );
+    const wasTight = totalRoundDiff <= 4 || match.maps.some((m) => m.overtimeCount > 0);
+    if (wasTight || match.tournamentTier === 'Major' || match.tournamentTier === 'Divisão') {
+      const bump = wasTight ? 16 : 8;
+      teamA.rivalries = teamA.rivalries ?? {};
+      teamB.rivalries = teamB.rivalries ?? {};
+      const nextRivalry = clamp((teamA.rivalries[teamB.id] ?? 0) + bump, 0, 100);
+      teamA.rivalries[teamB.id] = nextRivalry;
+      teamB.rivalries[teamA.id] = nextRivalry;
+      if (nextRivalry >= 40 && nextRivalry - bump < 40) {
+        this.pushNews(
+          'RANKING',
+          `Nova Rivalidade Declarada: ${teamA.name} vs ${teamB.name}!`,
+          `Após duelo acirrado, os dois clubes agora disputam clássicos com bônus de VRS (+35%) e moral elevada no servidor.`,
+          [teamA.id, teamB.id],
+          now
+        );
+      }
+    }
+
+    // Prize cash + HQ Media House passive match income + War Room Map Mastery
+    const matchCash =
+      match.tournamentTier === 'Major'
+        ? 45000
+        : match.tournamentTier === 'Masters'
+        ? 18000
+        : match.tournamentTier === 'RMR'
+        ? 12000
+        : match.tournamentTier === 'Showdown'
+        ? 10000
+        : 4500;
+    const mediaBonusW = (winner.hq?.mediaHouse ?? 0) * 3500;
+    const mediaBonusL = (loser.hq?.mediaHouse ?? 0) * 3500;
+    winner.cash += matchCash + mediaBonusW;
+    loser.cash += Math.round(matchCash * 0.25) + mediaBonusL;
+
+    if ((winner.hq?.warRoom ?? 0) >= 1 && match.maps[0]) {
+      const mName = match.maps[0].mapName;
+      winner.mapMastery[mName] = clamp((winner.mapMastery[mName] ?? 65) + 1, 50, 99);
+    }
+
+    winner.weeklyMatchesPlayed += 1;
+    winner.weeklyWins += 1;
+    loser.weeklyMatchesPlayed += 1;
+
+    this.recomputeVrsRanks();
+    this.updateSponsorProgress(winner);
+    this.updateSponsorProgress(loser);
+
+    // Update career stats, morale, fatigue (reduced by Bio-Lab & Psychologist), possible minor injury
+    const totalRounds = match.maps.reduce((acc, m) => acc + m.currentRound, 0);
+    Object.values(match.playerStats).forEach((st) => {
+      const pl = this.world.players[st.playerId];
+      if (!pl) return;
+      const plTeam = pl.teamId ? this.world.teams[pl.teamId] : undefined;
+      const bioLvl = plTeam?.hq?.bioLab ?? 0;
+      const psychLvl = plTeam?.staff?.psychologistLevel ?? 0;
+
+      pl.careerStats.mapsPlayed += match.maps.filter((m) => m.status === 'finished').length;
+      pl.careerStats.kills += st.kills;
+      pl.careerStats.deaths += st.deaths;
+      pl.careerStats.assists += st.assists;
+      pl.careerStats.totalDamage += st.damage;
+      pl.careerStats.totalRounds += totalRounds;
+      pl.careerStats.clutchesWon += st.clutchesWon;
+      pl.careerStats.ratingSum = Number((pl.careerStats.ratingSum + st.rating).toFixed(2));
+      pl.recentRatings = [...pl.recentRatings.slice(-7), st.rating];
+
+      const won = pl.teamId === winner.id;
+      const rivalryMorale = match.isRivalry && won ? 4 : 0;
+      const moraleGain = won ? randInt(2, 5) + rivalryMorale : -Math.max(1, randInt(1, 4) - psychLvl);
+      pl.morale = clamp(pl.morale + moraleGain, 25, 100);
+
+      const rawFatigue = randInt(5, 11);
+      const reducedFatigue = Math.max(2, Math.round(rawFatigue * (1 - bioLvl * 0.13)));
+      pl.fatigue = clamp(pl.fatigue + reducedFatigue, 0, 100);
+
+      const injChance = Math.max(0.02, 0.14 - bioLvl * 0.022);
+      if (pl.fatigue >= 86 && !pl.injury && Math.random() < injChance) {
+        pl.injury = {
+          type: pick(INJURY_TYPES),
+          severity: 'Leve',
+          recoveryAt: now + Math.max(1, 6 - bioLvl) * 60 * 60 * 1000,
+        };
+      }
+    });
+
+    // Upset ("Zebra!") News Trigger
+    if (loser.vrsPoints - winner.vrsPoints > 170) {
+      this.pushNews(
+        'ZEBRA',
+        `Zebra no ${match.tournamentName}! ${winner.name} derruba ${loser.name}`,
+        `Em confronto oficial (${match.mapsWonA}x${match.mapsWonB}), ${winner.tag} surpreendeu o favorito ${loser.tag} e somou +${deltaWin} pts no VRS.`,
+        [winner.id, loser.id],
+        now
+      );
+    }
+
+    // Advance tournament state (Swiss / Knockout)
+    this.onMatchFinishedInTournament(match, now);
+    this.dirty = true;
+  }
+
+  private updateSponsorProgress(team: Team) {
+    const sp = team.activeSponsor;
+    if (!sp || sp.completed) return;
+    if (sp.objectiveType === 'matches_played') sp.currentValue = team.weeklyMatchesPlayed;
+    if (sp.objectiveType === 'wins') sp.currentValue = team.weeklyWins;
+    if (sp.objectiveType === 'top_vrs') sp.currentValue = team.vrsRank;
+
+    const met =
+      sp.objectiveType === 'top_vrs'
+        ? team.vrsRank <= sp.targetValue
+        : sp.currentValue >= sp.targetValue;
+    if (met) {
+      sp.completed = true;
+      const mediaMult = 1 + (team.hq?.mediaHouse ?? 0) * 0.1;
+      team.cash += Math.round(sp.weeklyPayout * mediaMult);
+    }
+  }
+
+  private initDoubleElimSlots(seedOrigin = 'Seed'): BracketSlot[] {
+    return [
+      // Winner Bracket
+      {
+        slotId: 'WQF1',
+        label: 'Quartas Winner 1',
+        bracketType: 'winner',
+        roundIndex: 0,
+        teamAId: null,
+        teamBId: null,
+        placeholderA: `1º ${seedOrigin}`,
+        placeholderB: `8º ${seedOrigin}`,
+        matchId: null,
+        winnerId: null,
+        loserId: null,
+      },
+      {
+        slotId: 'WQF2',
+        label: 'Quartas Winner 2',
+        bracketType: 'winner',
+        roundIndex: 0,
+        teamAId: null,
+        teamBId: null,
+        placeholderA: `4º ${seedOrigin}`,
+        placeholderB: `5º ${seedOrigin}`,
+        matchId: null,
+        winnerId: null,
+        loserId: null,
+      },
+      {
+        slotId: 'WQF3',
+        label: 'Quartas Winner 3',
+        bracketType: 'winner',
+        roundIndex: 0,
+        teamAId: null,
+        teamBId: null,
+        placeholderA: `2º ${seedOrigin}`,
+        placeholderB: `7º ${seedOrigin}`,
+        matchId: null,
+        winnerId: null,
+        loserId: null,
+      },
+      {
+        slotId: 'WQF4',
+        label: 'Quartas Winner 4',
+        bracketType: 'winner',
+        roundIndex: 0,
+        teamAId: null,
+        teamBId: null,
+        placeholderA: `3º ${seedOrigin}`,
+        placeholderB: `6º ${seedOrigin}`,
+        matchId: null,
+        winnerId: null,
+        loserId: null,
+      },
+      {
+        slotId: 'WSF1',
+        label: 'Semifinal Winner 1',
+        bracketType: 'winner',
+        roundIndex: 1,
+        teamAId: null,
+        teamBId: null,
+        placeholderA: 'Venc. W-QF1',
+        placeholderB: 'Venc. W-QF2',
+        matchId: null,
+        winnerId: null,
+        loserId: null,
+      },
+      {
+        slotId: 'WSF2',
+        label: 'Semifinal Winner 2',
+        bracketType: 'winner',
+        roundIndex: 1,
+        teamAId: null,
+        teamBId: null,
+        placeholderA: 'Venc. W-QF3',
+        placeholderB: 'Venc. W-QF4',
+        matchId: null,
+        winnerId: null,
+        loserId: null,
+      },
+      {
+        slotId: 'WF',
+        label: 'Final da Chave Winner',
+        bracketType: 'winner',
+        roundIndex: 2,
+        teamAId: null,
+        teamBId: null,
+        placeholderA: 'Venc. W-SF1',
+        placeholderB: 'Venc. W-SF2',
+        matchId: null,
+        winnerId: null,
+        loserId: null,
+      },
+      // Lower Bracket
+      {
+        slotId: 'LR1_1',
+        label: 'Lower Rodada 1A',
+        bracketType: 'lower',
+        roundIndex: 0,
+        teamAId: null,
+        teamBId: null,
+        placeholderA: 'Perd. W-QF1',
+        placeholderB: 'Perd. W-QF2',
+        matchId: null,
+        winnerId: null,
+        loserId: null,
+      },
+      {
+        slotId: 'LR1_2',
+        label: 'Lower Rodada 1B',
+        bracketType: 'lower',
+        roundIndex: 0,
+        teamAId: null,
+        teamBId: null,
+        placeholderA: 'Perd. W-QF3',
+        placeholderB: 'Perd. W-QF4',
+        matchId: null,
+        winnerId: null,
+        loserId: null,
+      },
+      {
+        slotId: 'LQF1',
+        label: 'Quartas Lower 1',
+        bracketType: 'lower',
+        roundIndex: 1,
+        teamAId: null,
+        teamBId: null,
+        placeholderA: 'Venc. L-R1A',
+        placeholderB: 'Perd. W-SF2',
+        matchId: null,
+        winnerId: null,
+        loserId: null,
+      },
+      {
+        slotId: 'LQF2',
+        label: 'Quartas Lower 2',
+        bracketType: 'lower',
+        roundIndex: 1,
+        teamAId: null,
+        teamBId: null,
+        placeholderA: 'Venc. L-R1B',
+        placeholderB: 'Perd. W-SF1',
+        matchId: null,
+        winnerId: null,
+        loserId: null,
+      },
+      {
+        slotId: 'LSF',
+        label: 'Semifinal Lower',
+        bracketType: 'lower',
+        roundIndex: 2,
+        teamAId: null,
+        teamBId: null,
+        placeholderA: 'Venc. L-QF1',
+        placeholderB: 'Venc. L-QF2',
+        matchId: null,
+        winnerId: null,
+        loserId: null,
+      },
+      {
+        slotId: 'LF',
+        label: 'Final da Chave Lower',
+        bracketType: 'lower',
+        roundIndex: 3,
+        teamAId: null,
+        teamBId: null,
+        placeholderA: 'Perd. W-Final',
+        placeholderB: 'Venc. L-Semi',
+        matchId: null,
+        winnerId: null,
+        loserId: null,
+      },
+      // Grand Final
+      {
+        slotId: 'GF',
+        label: 'Grande Final',
+        bracketType: 'final',
+        roundIndex: 3,
+        teamAId: null,
+        teamBId: null,
+        placeholderA: 'Campeão Winner',
+        placeholderB: 'Campeão Lower',
+        matchId: null,
+        winnerId: null,
+        loserId: null,
+      },
+    ];
+  }
+
+  private initSingleElimSlots(): BracketSlot[] {
+    return [
+      {
+        slotId: 'QF1',
+        label: 'Quartas 1',
+        bracketType: 'winner',
+        roundIndex: 0,
+        teamAId: null,
+        teamBId: null,
+        placeholderA: 'Seed #1',
+        placeholderB: 'Seed #8',
+        matchId: null,
+        winnerId: null,
+        loserId: null,
+      },
+      {
+        slotId: 'QF2',
+        label: 'Quartas 2',
+        bracketType: 'winner',
+        roundIndex: 0,
+        teamAId: null,
+        teamBId: null,
+        placeholderA: 'Seed #4',
+        placeholderB: 'Seed #5',
+        matchId: null,
+        winnerId: null,
+        loserId: null,
+      },
+      {
+        slotId: 'QF3',
+        label: 'Quartas 3',
+        bracketType: 'winner',
+        roundIndex: 0,
+        teamAId: null,
+        teamBId: null,
+        placeholderA: 'Seed #2',
+        placeholderB: 'Seed #7',
+        matchId: null,
+        winnerId: null,
+        loserId: null,
+      },
+      {
+        slotId: 'QF4',
+        label: 'Quartas 4',
+        bracketType: 'winner',
+        roundIndex: 0,
+        teamAId: null,
+        teamBId: null,
+        placeholderA: 'Seed #3',
+        placeholderB: 'Seed #6',
+        matchId: null,
+        winnerId: null,
+        loserId: null,
+      },
+      {
+        slotId: 'SF1',
+        label: 'Semifinal 1',
+        bracketType: 'winner',
+        roundIndex: 1,
+        teamAId: null,
+        teamBId: null,
+        placeholderA: 'Venc. QF1',
+        placeholderB: 'Venc. QF2',
+        matchId: null,
+        winnerId: null,
+        loserId: null,
+      },
+      {
+        slotId: 'SF2',
+        label: 'Semifinal 2',
+        bracketType: 'winner',
+        roundIndex: 1,
+        teamAId: null,
+        teamBId: null,
+        placeholderA: 'Venc. QF3',
+        placeholderB: 'Venc. QF4',
+        matchId: null,
+        winnerId: null,
+        loserId: null,
+      },
+      {
+        slotId: 'GF',
+        label: 'Grande Final',
+        bracketType: 'final',
+        roundIndex: 2,
+        teamAId: null,
+        teamBId: null,
+        placeholderA: 'Venc. SF1',
+        placeholderB: 'Venc. SF2',
+        matchId: null,
+        winnerId: null,
+        loserId: null,
+      },
+    ];
+  }
+
+  private getSlotBracketGroupName(slot: BracketSlot): string {
+    if (slot.bracketType === 'final') return 'Grande Final';
+    if (slot.slotId.startsWith('WQF')) return 'Quartas Winner';
+    if (slot.slotId.startsWith('WSF')) return 'Semifinais Winner';
+    if (slot.slotId === 'WF') return 'Final Winner';
+    if (slot.slotId.startsWith('LR1')) return 'Lower Rodada 1';
+    if (slot.slotId.startsWith('LQF')) return 'Quartas Lower';
+    if (slot.slotId === 'LSF') return 'Semifinal Lower';
+    if (slot.slotId === 'LF') return 'Final Lower';
+    if (slot.slotId.startsWith('QF')) return 'Quartas de Final';
+    if (slot.slotId.startsWith('SF')) return 'Semifinais';
+    return slot.label;
+  }
+
+  private populateAndScheduleReadySlots(tour: Tournament, scheduledAt: number) {
+    if (!tour.bracketSlots || tour.bracketSlots.length === 0) return;
+
+    for (const slot of tour.bracketSlots) {
+      if (slot.teamAId && slot.teamBId && !slot.matchId) {
+        const isBigSeries =
+          tour.tier === 'Major' ||
+          tour.tier === 'Masters' ||
+          tour.tier === 'Showdown' ||
+          slot.slotId === 'GF' ||
+          slot.slotId === 'WF' ||
+          slot.slotId === 'LF';
+        const matchFormat: 'MD1' | 'MD3' = isBigSeries ? 'MD3' : tour.matchFormat;
+
+        const m = this.buildMatchObject({
+          tournamentId: tour.id,
+          tournamentName: tour.name,
+          tournamentTier: tour.tier,
+          stageLabel: slot.label,
+          format: matchFormat,
+          teamAId: slot.teamAId,
+          teamBId: slot.teamBId,
+          scheduledAt,
+        });
+        this.world.matches[m.id] = m;
+        slot.matchId = m.id;
+
+        const groupName = this.getSlotBracketGroupName(slot);
+        let br = tour.brackets.find((b) => b.name === groupName);
+        if (!br) {
+          br = { name: groupName, matchIds: [] };
+          tour.brackets.push(br);
+        }
+        br.matchIds.push(m.id);
+      }
+    }
+  }
+
+  private seedEightTeamsIntoSlots(tour: Tournament, orderedTeamIds: string[], scheduledAt: number) {
+    const seeds = orderedTeamIds.slice(0, 8);
+    if (seeds.length < 8 || !tour.bracketSlots) {
+      this.spawnNextKnockoutRound(tour, orderedTeamIds, scheduledAt);
+      return;
+    }
+
+    const pairs: [string, number, number][] = tour.hasDoubleElim
+      ? [
+          ['WQF1', 0, 7],
+          ['WQF2', 3, 4],
+          ['WQF3', 1, 6],
+          ['WQF4', 2, 5],
+        ]
+      : [
+          ['QF1', 0, 7],
+          ['QF2', 3, 4],
+          ['QF3', 1, 6],
+          ['QF4', 2, 5],
+        ];
+
+    for (const [slotId, idxA, idxB] of pairs) {
+      const slot = tour.bracketSlots.find((s) => s.slotId === slotId);
+      if (slot) {
+        slot.teamAId = seeds[idxA];
+        slot.teamBId = seeds[idxB];
+      }
+    }
+    this.populateAndScheduleReadySlots(tour, scheduledAt);
+  }
+
+  private propagateBracketSlotResult(tour: Tournament, slot: BracketSlot, winnerId: string, loserId: string, now: number) {
+    if (!tour.bracketSlots) return;
+    slot.winnerId = winnerId;
+    slot.loserId = loserId;
+
+    const assign = (targetSlotId: string, side: 'A' | 'B', teamId: string) => {
+      const target = tour.bracketSlots?.find((s) => s.slotId === targetSlotId);
+      if (!target) return;
+      if (side === 'A' && !target.teamAId) target.teamAId = teamId;
+      else if (side === 'B' && !target.teamBId) target.teamBId = teamId;
+    };
+
+    switch (slot.slotId) {
+      // Double Elimination mappings
+      case 'WQF1':
+        assign('WSF1', 'A', winnerId);
+        assign('LR1_1', 'A', loserId);
+        break;
+      case 'WQF2':
+        assign('WSF1', 'B', winnerId);
+        assign('LR1_1', 'B', loserId);
+        break;
+      case 'WQF3':
+        assign('WSF2', 'A', winnerId);
+        assign('LR1_2', 'A', loserId);
+        break;
+      case 'WQF4':
+        assign('WSF2', 'B', winnerId);
+        assign('LR1_2', 'B', loserId);
+        break;
+      case 'WSF1':
+        assign('WF', 'A', winnerId);
+        assign('LQF2', 'B', loserId);
+        break;
+      case 'WSF2':
+        assign('WF', 'B', winnerId);
+        assign('LQF1', 'B', loserId);
+        break;
+      case 'LR1_1':
+        assign('LQF1', 'A', winnerId);
+        break;
+      case 'LR1_2':
+        assign('LQF2', 'A', winnerId);
+        break;
+      case 'LQF1':
+        assign('LSF', 'A', winnerId);
+        break;
+      case 'LQF2':
+        assign('LSF', 'B', winnerId);
+        break;
+      case 'LSF':
+        assign('LF', 'B', winnerId);
+        break;
+      case 'WF':
+        assign('GF', 'A', winnerId);
+        assign('LF', 'A', loserId);
+        break;
+      case 'LF':
+        assign('GF', 'B', winnerId);
+        break;
+      // Single Elimination mappings
+      case 'QF1':
+        assign('SF1', 'A', winnerId);
+        break;
+      case 'QF2':
+        assign('SF1', 'B', winnerId);
+        break;
+      case 'QF3':
+        assign('SF2', 'A', winnerId);
+        break;
+      case 'QF4':
+        assign('SF2', 'B', winnerId);
+        break;
+      case 'SF1':
+        assign('GF', 'A', winnerId);
+        break;
+      case 'SF2':
+        assign('GF', 'B', winnerId);
+        break;
+      case 'GF':
+        this.crownTournamentChampion(tour, winnerId, now);
+        return;
+    }
+
+    this.populateAndScheduleReadySlots(tour, now + 45 * 1000);
+  }
+
+  private onMatchFinishedInTournament(match: Match, now: number) {
+    const tour = this.world.tournaments[match.tournamentId];
+    if (!tour || tour.status === 'finished') return;
+
+    if (tour.format === 'RoundRobin') {
+      const allDone = tour.brackets.every((b) =>
+        b.matchIds.every((id) => this.world.matches[id]?.status === 'finished')
+      );
+      if (allDone) {
+        tour.status = 'finished';
+        tour.finishedAt = now;
+      }
+      return;
+    }
+
+    // Check if match belongs to a structured BracketSlot (DoubleElim, Open Knockout, or Swiss Playoffs)
+    if (tour.bracketSlots && tour.bracketSlots.length > 0) {
+      const slot = tour.bracketSlots.find((s) => s.matchId === match.id);
+      if (slot && match.winnerId) {
+        const loserId = match.winnerId === match.teamAId ? match.teamBId : match.teamAId;
+        this.propagateBracketSlotResult(tour, slot, match.winnerId, loserId, now);
+        return;
+      }
+    }
+
+    if (tour.tier === 'RMR') {
+      const currentBracket = tour.brackets[tour.brackets.length - 1];
+      if (!currentBracket) return;
+      const allDone = currentBracket.matchIds.every(
+        (id) => this.world.matches[id]?.status === 'finished'
+      );
+      if (!allDone) return;
+      const qualifiers = currentBracket.matchIds
+        .map((id) => this.world.matches[id]?.winnerId)
+        .filter((w): w is string => Boolean(w));
+      tour.status = 'finished';
+      tour.finishedAt = now;
+      tour.winnerId = qualifiers[0] ?? null;
+      this.launchMajorAfterRmr(qualifiers, now);
+      return;
+    }
+
+    if (tour.format === 'Knockout' || tour.format === 'DoubleElim') {
+      const currentBracket = tour.brackets[tour.brackets.length - 1];
+      if (!currentBracket) return;
+      const allDone = currentBracket.matchIds.every(
+        (id) => this.world.matches[id]?.status === 'finished'
+      );
+      if (!allDone) return;
+
+      const winners = currentBracket.matchIds
+        .map((id) => this.world.matches[id]?.winnerId)
+        .filter((w): w is string => Boolean(w));
+
+      if (winners.length === 1) {
+        this.crownTournamentChampion(tour, winners[0], now);
+      } else {
+        this.spawnNextKnockoutRound(tour, winners, now + 60 * 1000);
+      }
+      return;
+    }
+
+    if (tour.format === 'SwissKnockout') {
+      const inPlayoffs =
+        Boolean(tour.bracketSlots?.some((s) => Boolean(s.matchId))) ||
+        tour.brackets.some(
+          (b) => b.name.includes('Quartas') || b.name.includes('Semifinal') || b.name.includes('Final')
+        );
+
+      if (!inPlayoffs) {
+        const winsTarget = tour.winsToQualify ?? 3;
+        const lossesTarget = tour.lossesToEliminate ?? 3;
+        const winRow = tour.swissTable.find((s) => s.teamId === match.winnerId);
+        const loserId = match.winnerId === match.teamAId ? match.teamBId : match.teamAId;
+        const loseRow = tour.swissTable.find((s) => s.teamId === loserId);
+        const rDiff =
+          match.maps.reduce((s, m) => s + (m.scoreA - m.scoreB), 0) *
+          (match.winnerId === match.teamAId ? 1 : -1);
+
+        if (winRow) {
+          winRow.wins += 1;
+          winRow.roundDiff += Math.abs(rDiff);
+          if (winRow.wins >= winsTarget) winRow.qualified = true;
+        }
+        if (loseRow) {
+          loseRow.losses += 1;
+          loseRow.roundDiff -= Math.abs(rDiff);
+          if (loseRow.losses >= lossesTarget) loseRow.eliminated = true;
+        }
+
+        const latestRound = tour.brackets[tour.brackets.length - 1];
+        const roundDone = latestRound?.matchIds.every(
+          (id) => this.world.matches[id]?.status === 'finished'
+        );
+        if (!roundDone) return;
+
+        const remainingActive = tour.swissTable.filter((s) => !s.qualified && !s.eliminated);
+        const maxSwissRounds = winsTarget === 3 ? 5 : 3;
+        if (remainingActive.length >= 2 && tour.swissRound < maxSwissRounds) {
+          this.spawnNextSwissRound(tour, now + 45 * 1000);
+        } else {
+          const qualifiers = [...tour.swissTable]
+            .sort(
+              (a, b) =>
+                Number(b.qualified) - Number(a.qualified) ||
+                b.wins - a.wins ||
+                a.losses - b.losses ||
+                b.roundDiff - a.roundDiff
+            )
+            .slice(0, 8)
+            .map((s) => s.teamId);
+
+          if (tour.bracketSlots && tour.bracketSlots.length > 0) {
+            this.seedEightTeamsIntoSlots(tour, qualifiers, now + 60 * 1000);
+          } else {
+            this.spawnNextKnockoutRound(tour, qualifiers, now + 60 * 1000);
+          }
+        }
+      } else {
+        const latest = tour.brackets[tour.brackets.length - 1];
+        const allDone = latest?.matchIds.every(
+          (id) => this.world.matches[id]?.status === 'finished'
+        );
+        if (!allDone) return;
+        const winners = latest.matchIds
+          .map((id) => this.world.matches[id]?.winnerId)
+          .filter((w): w is string => Boolean(w));
+        if (winners.length === 1) {
+          this.crownTournamentChampion(tour, winners[0], now);
+        } else {
+          this.spawnNextKnockoutRound(tour, winners, now + 60 * 1000);
+        }
+      }
+    }
+  }
+
+  private crownTournamentChampion(tour: Tournament, winnerId: string, now: number) {
+    tour.status = 'finished';
+    tour.finishedAt = now;
+    tour.winnerId = winnerId;
+    const champ = this.world.teams[winnerId];
+    if (champ) {
+      champ.titlesWon += 1;
+      champ.cash += Math.round(tour.prizePool * 0.55);
+      champ.vrsPoints += tour.tier === 'Major' ? 140 : tour.tier === 'Masters' ? 65 : 25;
+      this.recomputeVrsRanks();
+      this.pushNews(
+        tour.tier === 'Major' ? 'MAJOR' : 'RANKING',
+        `${champ.name} é campeão do ${tour.name}!`,
+        `Com campanha dominante, a ${champ.tag} fatura $${Math.round(tour.prizePool * 0.55).toLocaleString('pt-BR')} e consolida sua posição (#${champ.vrsRank} VRS).`,
+        [champ.id],
+        now
+      );
+    }
+    if (tour.id === this.world.majorDirector.tournamentId) {
+      this.world.majorDirector.status = 'completed';
+    }
+  }
+
+  private spawnNextKnockoutRound(tour: Tournament, teamIds: string[], scheduledAt: number) {
+    const label =
+      teamIds.length === 2
+        ? 'Grande Final'
+        : teamIds.length === 4
+        ? 'Semifinais'
+        : 'Quartas de Final';
+    const matchFormat =
+      tour.tier === 'Major' || tour.tier === 'Masters' || tour.tier === 'Showdown' || label === 'Grande Final'
+        ? 'MD3'
+        : 'MD1';
+    const matchIds: string[] = [];
+    for (let i = 0; i + 1 < teamIds.length; i += 2) {
+      const m = this.buildMatchObject({
+        tournamentId: tour.id,
+        tournamentName: tour.name,
+        tournamentTier: tour.tier,
+        stageLabel: label,
+        format: matchFormat,
+        teamAId: teamIds[i],
+        teamBId: teamIds[i + 1],
+        scheduledAt,
+      });
+      this.world.matches[m.id] = m;
+      matchIds.push(m.id);
+    }
+    tour.brackets.push({ name: label, matchIds });
+  }
+
+  private spawnNextSwissRound(tour: Tournament, scheduledAt: number) {
+    tour.swissRound += 1;
+    const active = tour.swissTable
+      .filter((s) => !s.qualified && !s.eliminated)
+      .sort(
+        (a, b) =>
+          b.wins - a.wins ||
+          a.losses - b.losses ||
+          b.roundDiff - a.roundDiff
+      );
+
+    // Collect past pairings to avoid rematches when possible
+    const playedPairs = new Set<string>();
+    for (const br of tour.brackets) {
+      for (const mid of br.matchIds) {
+        const m = this.world.matches[mid];
+        if (m) {
+          playedPairs.add(`${m.teamAId}::${m.teamBId}`);
+          playedPairs.add(`${m.teamBId}::${m.teamAId}`);
+        }
+      }
+    }
+
+    const pairs: [string, string][] = [];
+    if (tour.swissRound === 1 && active.length >= 16) {
+      // Classic Swiss Round 1 seeding: 1v9, 2v10, ..., 8v16
+      const half = Math.floor(active.length / 2);
+      for (let i = 0; i < half; i++) {
+        pairs.push([active[i].teamId, active[i + half].teamId]);
+      }
+    } else {
+      const pool = [...active];
+      while (pool.length >= 2) {
+        const first = pool.shift()!;
+        let oppIdx = pool.findIndex(
+          (cand) =>
+            cand.wins === first.wins &&
+            cand.losses === first.losses &&
+            !playedPairs.has(`${first.teamId}::${cand.teamId}`)
+        );
+        if (oppIdx === -1) {
+          oppIdx = pool.findIndex((cand) => !playedPairs.has(`${first.teamId}::${cand.teamId}`));
+        }
+        if (oppIdx === -1) oppIdx = 0;
+        const [second] = pool.splice(oppIdx, 1);
+        pairs.push([first.teamId, second.teamId]);
+      }
+    }
+
+    const matchIds: string[] = [];
+    for (const [teamAId, teamBId] of pairs) {
+      const recA = tour.swissTable.find((s) => s.teamId === teamAId);
+      const bucketTag = recA ? `${recA.wins}-${recA.losses}` : `R${tour.swissRound}`;
+      const isDecisive = recA && (recA.wins === 2 || recA.losses === 2);
+      const m = this.buildMatchObject({
+        tournamentId: tour.id,
+        tournamentName: tour.name,
+        tournamentTier: tour.tier,
+        stageLabel: `Suíça R${tour.swissRound} (${bucketTag})`,
+        format: isDecisive && tour.matchFormat === 'MD3' ? 'MD3' : 'MD1',
+        teamAId,
+        teamBId,
+        scheduledAt,
+      });
+      this.world.matches[m.id] = m;
+      matchIds.push(m.id);
+    }
+    tour.brackets.push({ name: `Suíça R${tour.swissRound}`, matchIds });
+  }
+
+  private spawnOpenOrBrawlCup(tier: 'Open' | 'Brawl', scheduledAt: number, startNow: boolean, dailyHour?: number) {
+    const candidates = Object.values(this.world.teams)
+      .filter((t) => (tier === 'Open' ? t.division >= 3 : t.division >= 2))
+      .sort(() => Math.random() - 0.5);
+    const humanTeams = Object.values(this.world.teams).filter((t) => t.isHuman);
+    const selected = Array.from(new Set([...humanTeams.slice(0, 2), ...candidates])).slice(0, 8);
+    if (selected.length < 8) return;
+
+    const brt = getBrtParts(scheduledAt);
+    const tourId = uid(tier.toLowerCase());
+    const name =
+      tier === 'Open'
+        ? dailyHour !== undefined
+          ? `Copa Fixa Open ${String(dailyHour).padStart(2, '0')}h BRT`
+          : `Open Sprint #${brt.hour}${String(brt.minute).padStart(2, '0')}`
+        : dailyHour !== undefined
+        ? `Copa Fixa Brawl ${String(dailyHour).padStart(2, '0')}h BRT`
+        : `Brawl Blitz #${brt.hour}${String(brt.minute).padStart(2, '0')}`;
+
+    const isDoubleElim = tier === 'Brawl';
+    const tour: Tournament = {
+      id: tourId,
+      name,
+      tier,
+      format: isDoubleElim ? 'DoubleElim' : 'Knockout',
+      matchFormat: 'MD1',
+      status: startNow ? 'live' : 'upcoming',
+      maxTeams: 8,
+      prizePool: tier === 'Open' ? 35000 : 75000,
+      scheduledAt,
+      startedAt: startNow ? scheduledAt : null,
+      finishedAt: null,
+      participantIds: selected.map((t) => t.id),
+      swissTable: [],
+      swissRound: 0,
+      hasDoubleElim: isDoubleElim,
+      bracketSlots: isDoubleElim ? this.initDoubleElimSlots('Seed') : this.initSingleElimSlots(),
+      brackets: [],
+      winnerId: null,
+      description:
+        tier === 'Open'
+          ? 'Torneio rápido e aberto em chave eliminatória simples (MD1) para times em ascensão acumularem caixa e VRS.'
+          : 'Série contínua 24/7 em Chaveamento Duplo completo (Chave Winner, Chave Lower e Grande Final MD3).',
+      isFixedDaily: dailyHour !== undefined,
+      dailyHourBrt: dailyHour,
+    };
+
+    if (startNow) {
+      this.seedEightTeamsIntoSlots(tour, tour.participantIds, scheduledAt);
+    }
+    this.world.tournaments[tourId] = tour;
+  }
+
+  private spawnShowdownOrMasters(
+    tier: 'Showdown' | 'Masters',
+    scheduledAt: number,
+    startNow: boolean,
+    dailyHour?: number
+  ) {
+    const sorted = Object.values(this.world.teams).sort((a, b) => a.vrsRank - b.vrsRank);
+    const slice = tier === 'Masters' ? sorted.slice(0, 16) : sorted.slice(8, 24);
+    const tourId = uid(tier.toLowerCase());
+    const name =
+      tier === 'Masters'
+        ? `Masters Nightly ${dailyHour ? `${dailyHour}h BRT` : 'Elite'}`
+        : `Showdown Prime ${dailyHour ? `${dailyHour}h BRT` : 'Series'}`;
+
+    const tour: Tournament = {
+      id: tourId,
+      name,
+      tier,
+      format: 'SwissKnockout',
+      matchFormat: 'MD3',
+      status: startNow ? 'live' : 'upcoming',
+      maxTeams: 16,
+      prizePool: tier === 'Masters' ? 220000 : 135000,
+      scheduledAt,
+      startedAt: startNow ? scheduledAt : null,
+      finishedAt: null,
+      participantIds: slice.map((t) => t.id),
+      swissTable: slice.map((t) => ({
+        teamId: t.id,
+        wins: 0,
+        losses: 0,
+        roundDiff: 0,
+        eliminated: false,
+        qualified: false,
+      })),
+      swissRound: 0,
+      winsToQualify: 3,
+      lossesToEliminate: 3,
+      hasDoubleElim: true,
+      bracketSlots: this.initDoubleElimSlots('Suíça'),
+      brackets: [],
+      winnerId: null,
+      description:
+        tier === 'Masters'
+          ? 'Torneio diário para o Top 16 VRS: Fase Suíça (3 vitórias classifica / 3 derrotas elimina) + Playoffs Winner & Lower MD3.'
+          : 'Competição para 16 equipes em Fase Suíça (3V classifica / 3D elimina) avançando ao chaveamento Winner & Lower MD3.',
+      isFixedDaily: dailyHour !== undefined,
+      dailyHourBrt: dailyHour,
+    };
+
+    if (startNow) {
+      this.spawnNextSwissRound(tour, scheduledAt);
+    }
+    this.world.tournaments[tourId] = tour;
+  }
+
+  private seedInitialLiveMatches(now: number) {
+    // Pick up to 4 scheduled matches across divisions/cups and bring them live mid-game
+    const scheduled = Object.values(this.world.matches)
+      .filter((m) => m.status === 'scheduled')
+      .slice(0, 4);
+
+    const targetRounds = [11, 7, 15, 4];
+    scheduled.forEach((m, idx) => {
+      m.status = 'live';
+      m.startedAt = now - targetRounds[idx] * ROUND_DURATION_MS;
+      m.lastRoundAt = now - 6000; // Next round in ~24s!
+      m.maps[0].status = 'live';
+      for (let r = 0; r < targetRounds[idx]; r++) {
+        if (m.status === 'live') {
+          this.simulateSingleRound(m, m.startedAt + (r + 1) * ROUND_DURATION_MS);
+        }
+      }
+      m.lastRoundAt = now - 5000;
+    });
+  }
+
+  private catchUpElapsed(now: number) {
+    // If the container restarted after being offline, catch up rounds & schedules smoothly
+    const liveMatches = Object.values(this.world.matches).filter((m) => m.status === 'live');
+    for (const m of liveMatches) {
+      const last = m.lastRoundAt ?? m.startedAt ?? now;
+      const elapsedRounds = Math.min(35, Math.floor((now - last) / ROUND_DURATION_MS));
+      for (let i = 1; i <= elapsedRounds; i++) {
+        if (m.status === 'live') {
+          this.simulateSingleRound(m, last + i * ROUND_DURATION_MS);
+        }
+      }
+    }
+    this.tick(now);
+  }
+
+  public tick(now: number) {
+    this.world.lastTickAt = now;
+
+    // 1. Start upcoming tournaments whose scheduledAt arrived
+    for (const tour of Object.values(this.world.tournaments)) {
+      if (tour.status === 'upcoming' && now >= tour.scheduledAt) {
+        tour.status = 'live';
+        tour.startedAt = now;
+        if ((tour.format === 'Knockout' || tour.format === 'DoubleElim') && tour.brackets.length === 0) {
+          if (tour.bracketSlots && tour.bracketSlots.length > 0) {
+            this.seedEightTeamsIntoSlots(tour, tour.participantIds, now);
+          } else {
+            this.spawnNextKnockoutRound(tour, tour.participantIds, now);
+          }
+        } else if (tour.format === 'SwissKnockout' && tour.brackets.length === 0) {
+          this.spawnNextSwissRound(tour, now);
+        }
+        this.pushNews(
+          tour.tier === 'Major' ? 'MAJOR' : 'RANKING',
+          `${tour.name} acaba de começar ao vivo!`,
+          `${tour.participantIds.length} equipes entram no servidor disputando $${tour.prizePool.toLocaleString('pt-BR')} em premiação.`,
+          tour.participantIds.slice(0, 4),
+          now
+        );
+        this.dirty = true;
+      }
+    }
+
+    // 2. Start scheduled matches whose scheduledAt arrived (and refresh active starters in playerStats)
+    for (const match of Object.values(this.world.matches)) {
+      if (match.status === 'scheduled' && now >= match.scheduledAt) {
+        this.syncMatchPlayerStats(match);
+        match.status = 'live';
+        match.startedAt = now;
+        match.lastRoundAt = now - ROUND_DURATION_MS + 4000; // First round pops in 4s
+        if (match.maps[0]) match.maps[0].status = 'live';
+        this.dirty = true;
+      }
+    }
+
+    // 3. Advance live matches by ROUND_DURATION_MS
+    for (const match of Object.values(this.world.matches)) {
+      if (match.status === 'live') {
+        const last = match.lastRoundAt ?? match.startedAt ?? now;
+        if (now - last >= ROUND_DURATION_MS) {
+          this.simulateSingleRound(match, now);
+          this.dirty = true;
+        }
+      }
+    }
+
+    // 4. Heal expired injuries & check live player auctions
+    for (const pl of Object.values(this.world.players)) {
+      if (pl.injury && now >= pl.injury.recoveryAt) {
+        pl.injury = null;
+        this.dirty = true;
+      }
+    }
+    this.processAuctions(now);
+
+    // 5. Daily Fixed Cups & Continuous 24/7 Cups + AI Major Director (check every 15s)
+    if (now - this.world.lastScheduleCheckAt >= 15000) {
+      this.world.lastScheduleCheckAt = now;
+      this.runTournamentSchedulerAndDirector(now);
+    }
+
+    // 6. 24/7 Autonomous AI Transfer Market, HQ, Gear, Auctions & Tactics (every 45s)
+    if (now - this.world.lastMarketTickAt >= 45000) {
+      this.world.lastMarketTickAt = now;
+      this.runAutonomousMarketActivity(now);
+    }
+
+    // 7. Weekly 7-Day Season Rollover
+    if (now >= this.world.seasonEndsAt) {
+      this.rolloverWeeklySeason(now);
+    }
+
+    // Periodic atomic save every 10s if dirty
+    if (this.dirty && now - this.lastSaveAt >= 10000) {
+      this.saveNow();
+    }
+  }
+
+  private ensureLiveAuctions(now: number) {
+    if (!this.world.auctions) this.world.auctions = [];
+    const active = this.world.auctions.filter((a) => a.status === 'active' && a.endsAt > now);
+    while (active.length < 3) {
+      const star = createPlayer({
+        baseOvr: randInt(81, 89),
+        role: pick(ROLES),
+        teamId: null,
+        isStarter: false,
+        age: randInt(19, 25),
+      });
+      star.gear = createDefaultGear(86);
+      const startBid = Math.round(star.marketValue * 0.72);
+      const auc: PlayerAuction = {
+        id: uid('auc'),
+        player: star,
+        currentBid: startBid,
+        minNextBid: startBid,
+        highestBidderTeamId: null,
+        highestBidderTag: null,
+        startedAt: now,
+        endsAt: now + randInt(12, 22) * 60 * 1000,
+        status: 'active',
+        bidCount: 0,
+      };
+      this.world.auctions.push(auc);
+      active.push(auc);
+      this.dirty = true;
+    }
+  }
+
+  private processAuctions(now: number) {
+    if (!this.world.auctions) this.world.auctions = [];
+    let changed = false;
+
+    for (const auc of this.world.auctions) {
+      if (auc.status === 'active' && now >= auc.endsAt) {
+        auc.status = 'closed';
+        changed = true;
+        if (auc.highestBidderTeamId) {
+          const winnerTeam = this.world.teams[auc.highestBidderTeamId];
+          const roster = winnerTeam
+            ? Object.values(this.world.players).filter((p) => p.teamId === winnerTeam.id)
+            : [];
+          if (winnerTeam && winnerTeam.cash >= auc.currentBid && roster.length < 7) {
+            winnerTeam.cash -= auc.currentBid;
+            auc.player.teamId = winnerTeam.id;
+            auc.player.isStarter = roster.filter((p) => p.isStarter).length < 5;
+            auc.player.listedForTransfer = false;
+            auc.player.morale = clamp(auc.player.morale + 10, 0, 100);
+            this.world.players[auc.player.id] = auc.player;
+            this.pushNews(
+              'MERCADO',
+              `MARTELO BATIDO: ${winnerTeam.name} vence leilão por ${auc.player.nickname}!`,
+              `Após ${auc.bidCount} lances, a ${winnerTeam.tag} arremata o ${auc.player.role} (${auc.player.overall} OVR) por $${auc.currentBid.toLocaleString('pt-BR')}.`,
+              [winnerTeam.id],
+              now
+            );
+          }
+        }
+      }
+    }
+
+    const closed = this.world.auctions
+      .filter((a) => a.status === 'closed')
+      .sort((a, b) => b.endsAt - a.endsAt)
+      .slice(0, 6);
+    const active = this.world.auctions.filter((a) => a.status === 'active');
+    if (changed || active.length < 3) {
+      this.world.auctions = [...active, ...closed];
+      this.ensureLiveAuctions(now);
+      this.dirty = true;
+    }
+  }
+
+  private getRosterLockStatus(teamId?: string | null, now = Date.now()): { locked: boolean; reason: string | null } {
+    if (now >= this.world.seasonEndsAt - 6 * 60 * 60 * 1000) {
+      return {
+        locked: true,
+        reason: 'Roster Lock ativo nas últimas 6 horas antes do fechamento da temporada semanal.',
+      };
+    }
+    const majorTour = this.world.majorDirector.tournamentId
+      ? this.world.tournaments[this.world.majorDirector.tournamentId]
+      : null;
+    if (majorTour && majorTour.status === 'live') {
+      if (!teamId || majorTour.participantIds.includes(teamId)) {
+        return {
+          locked: true,
+          reason: `Roster Lock do ${majorTour.name}: elencos bloqueados durante a disputa do Major.`,
+        };
+      }
+    }
+    return { locked: false, reason: null };
+  }
+
+  private launchMajorAfterRmr(rmrQualifiers: string[], now: number) {
+    const top12 = Object.values(this.world.teams)
+      .sort((a, b) => a.vrsRank - b.vrsRank)
+      .slice(0, 12)
+      .map((t) => t.id);
+
+    const invitedSet = new Set<string>(top12);
+    for (const qId of rmrQualifiers) {
+      if (invitedSet.size < 16) invitedSet.add(qId);
+    }
+    // Fill any remaining slot by VRS if duplicate occurred
+    if (invitedSet.size < 16) {
+      const rest = Object.values(this.world.teams)
+        .sort((a, b) => a.vrsRank - b.vrsRank)
+        .map((t) => t.id);
+      for (const id of rest) {
+        if (invitedSet.size >= 16) break;
+        invitedSet.add(id);
+      }
+    }
+
+    const invited = Array.from(invitedSet);
+    const majorStart = now + 10 * 60 * 1000;
+    const tourId = uid('major');
+
+    const majorTour: Tournament = {
+      id: tourId,
+      name: `ApexCS Major Championship — Temp. ${this.world.seasonNumber}`,
+      tier: 'Major',
+      format: 'SwissKnockout',
+      matchFormat: 'MD3',
+      status: 'upcoming',
+      maxTeams: 16,
+      prizePool: 1000000,
+      scheduledAt: majorStart,
+      startedAt: null,
+      finishedAt: null,
+      participantIds: invited,
+      swissTable: invited.map((teamId) => ({
+        teamId,
+        wins: 0,
+        losses: 0,
+        roundDiff: 0,
+        eliminated: false,
+        qualified: false,
+      })),
+      swissRound: 0,
+      winsToQualify: 3,
+      lossesToEliminate: 3,
+      hasDoubleElim: true,
+      bracketSlots: this.initDoubleElimSlots('Suíça'),
+      brackets: [],
+      winnerId: null,
+      description:
+        'O maior campeonato da temporada (Top 12 VRS + 4 classificados do RMR Play-In): Fase Suíça (3V/3D) + Winner & Lower MD3.',
+    };
+
+    this.world.tournaments[tourId] = majorTour;
+    this.world.majorDirector = {
+      ...this.world.majorDirector,
+      status: 'scheduled',
+      scheduledAt: majorStart,
+      tournamentId: tourId,
+      rationale: `RMR Play-In encerrado! Top 12 VRS e os 4 campeões do RMR confirmados no Major Championship (${getBrtParts(majorStart).label}).`,
+      invitedTeamIds: invited,
+    };
+
+    const qTags = rmrQualifiers.map((id) => this.world.teams[id]?.tag ?? id).join(', ');
+    this.pushNews(
+      'MAJOR',
+      `MAJOR CONFIRMADO: Top 12 VRS + [${qTags}] fecham o elenco da Temporada ${this.world.seasonNumber}!`,
+      `Com o fim do RMR Play-In, o servidor abre contagem regressiva para o torneio de $1.000.000 em Palco LAN e Roster Lock oficial.`,
+      invited.slice(0, 6),
+      now
+    );
+    this.dirty = true;
+  }
+
+  private runTournamentSchedulerAndDirector(now: number) {
+    const brt = getBrtParts(now);
+
+    // Fixed daily cups in Horário de Brasília (UTC-3)
+    const fixedSchedule: {
+      hour: number;
+      tier: 'Open' | 'Brawl' | 'Showdown' | 'Masters';
+    }[] = [
+      { hour: 2, tier: 'Open' },
+      { hour: 9, tier: 'Open' },
+      { hour: 14, tier: 'Brawl' },
+      { hour: 19, tier: 'Showdown' },
+      { hour: 22, tier: 'Masters' },
+    ];
+
+    for (const slot of fixedSchedule) {
+      const slotKey = `${slot.hour}:${slot.tier}`;
+      if (brt.hour === slot.hour && this.world.lastDailyCupDateKey[slotKey] !== brt.dateKey) {
+        this.world.lastDailyCupDateKey[slotKey] = brt.dateKey;
+        if (slot.tier === 'Open' || slot.tier === 'Brawl') {
+          this.spawnOpenOrBrawlCup(slot.tier, now + 2 * 60 * 1000, false, slot.hour);
+        } else {
+          this.spawnShowdownOrMasters(slot.tier, now + 3 * 60 * 1000, false, slot.hour);
+        }
+        this.dirty = true;
+      }
+    }
+
+    // Keep 24/7 Open & Brawl continuous ecosystem running
+    const activeOpenBrawl = Object.values(this.world.tournaments).filter(
+      (t) => (t.tier === 'Open' || t.tier === 'Brawl') && t.status !== 'finished'
+    );
+    if (activeOpenBrawl.length < 2) {
+      const nextTier: 'Open' | 'Brawl' = Math.random() < 0.5 ? 'Open' : 'Brawl';
+      this.spawnOpenOrBrawlCup(nextTier, now + 6 * 60 * 1000, false);
+      this.dirty = true;
+    }
+
+    // AI Event Director for the Major RMR Play-In -> Major Championship
+    const totalSpan = Math.max(1, this.world.seasonEndsAt - this.world.seasonStartedAt);
+    const progress = clamp((now - this.world.seasonStartedAt) / totalSpan, 0, 1);
+    const progressPct = Math.round(progress * 100);
+
+    const top16 = Object.values(this.world.teams)
+      .sort((a, b) => a.vrsRank - b.vrsRank)
+      .slice(0, 16);
+    const recentFinished = Object.values(this.world.matches).filter(
+      (m) => m.status === 'finished' && now - (m.finishedAt ?? 0) < 24 * 60 * 60 * 1000
+    ).length;
+    const avgVolatility =
+      top16.reduce((s, t) => s + Math.abs(t.vrsDelta), 0) / Math.max(1, top16.length);
+    const stability = clamp(Math.round(62 + Math.min(25, recentFinished * 0.5) - avgVolatility * 0.4), 35, 98);
+
+    this.world.majorDirector.seasonProgressPct = progressPct;
+    this.world.majorDirector.stabilityScore = stability;
+
+    if (this.world.majorDirector.status === 'evaluating') {
+      const mastersLive = Object.values(this.world.tournaments).some(
+        (t) => t.tier === 'Masters' && t.status === 'live'
+      );
+      if (progressPct >= 10 && stability >= 62 && !mastersLive) {
+        const sortedVrs = Object.values(this.world.teams).sort((a, b) => a.vrsRank - b.vrsRank);
+        const directTop12Ids = new Set(sortedVrs.slice(0, 12).map((t) => t.id));
+        const vrs13to16 = sortedVrs.slice(12, 16);
+        const humanChallengers = sortedVrs.filter(
+          (t) => t.isHuman && !directTop12Ids.has(t.id) && !vrs13to16.some((v) => v.id === t.id)
+        );
+        const divChallengers = sortedVrs.filter(
+          (t) => t.division >= 2 && !directTop12Ids.has(t.id) && !vrs13to16.some((v) => v.id === t.id)
+        );
+        const rmrTeams = Array.from(
+          new Set([
+            ...vrs13to16.map((t) => t.id),
+            ...humanChallengers.map((t) => t.id),
+            ...divChallengers.map((t) => t.id),
+          ])
+        ).slice(0, 8);
+
+        const rmrStart = now + 3 * 60 * 1000;
+        const rmrId = uid('rmr');
+        const rmrTour: Tournament = {
+          id: rmrId,
+          name: `Major RMR Play-In — Temp. ${this.world.seasonNumber}`,
+          tier: 'RMR',
+          format: 'Knockout',
+          matchFormat: 'MD3',
+          status: 'upcoming',
+          maxTeams: 8,
+          prizePool: 160000,
+          scheduledAt: rmrStart,
+          startedAt: null,
+          finishedAt: null,
+          participantIds: rmrTeams,
+          swissTable: [],
+          swissRound: 0,
+          hasDoubleElim: false,
+          brackets: [],
+          winnerId: null,
+          description:
+            'Classificatória RMR Play-In (8 equipes, 4 séries decisivas MD3): os 4 vencedores garantem vaga direta ao lado do Top 12 VRS no Major Championship!',
+        };
+        this.world.tournaments[rmrId] = rmrTour;
+        this.world.majorDirector = {
+          status: 'rmr_live',
+          scheduledAt: rmrStart,
+          tournamentId: null,
+          rmrTournamentId: rmrId,
+          stabilityScore: stability,
+          seasonProgressPct: progressPct,
+          rationale: `Estabilidade VRS (${stability}%) atingida. IA Diretora abriu o Major RMR Play-In valendo as 4 últimas vagas para o Major!`,
+          invitedTeamIds: Array.from(directTop12Ids),
+        };
+        this.pushNews(
+          'MAJOR',
+          `RMR PLAY-IN CONVOCADO! 4 vagas abertas para o Major da Temporada ${this.world.seasonNumber}`,
+          `O Top 12 VRS já está garantido, enquanto 8 desafiantes (#13–#16 VRS e destaques das divisões) disputam 4 séries decisivas MD3 pelo sonho do Major.`,
+          rmrTeams.slice(0, 6),
+          now
+        );
+        this.dirty = true;
+      }
+    } else if (
+      this.world.majorDirector.status === 'scheduled' &&
+      this.world.majorDirector.tournamentId
+    ) {
+      const majorTour = this.world.tournaments[this.world.majorDirector.tournamentId];
+      if (majorTour && majorTour.status === 'live') {
+        this.world.majorDirector.status = 'live';
+        this.dirty = true;
+      }
+    }
+  }
+
+  private runAutonomousMarketActivity(now: number) {
+    const aiTeams = Object.values(this.world.teams).filter((t) => !t.isHuman);
+    const freeAgents = Object.values(this.world.players).filter(
+      (p) => p.teamId === null && !p.isAcademy
+    );
+    if (aiTeams.length === 0) return;
+
+    // 1. AI Teams bid on active auctions
+    const activeAuctions = (this.world.auctions ?? []).filter(
+      (a) => a.status === 'active' && a.endsAt > now
+    );
+    if (activeAuctions.length > 0 && Math.random() < 0.55) {
+      const auc = pick(activeAuctions);
+      const bidder = pick(
+        aiTeams.filter(
+          (t) =>
+            t.id !== auc.highestBidderTeamId &&
+            t.cash >= auc.minNextBid * 1.45 &&
+            Object.values(this.world.players).filter((p) => p.teamId === t.id).length < 7
+        )
+      );
+      if (bidder && Math.random() < 0.7) {
+        const increment = Math.max(1500, Math.round(auc.currentBid * 0.08));
+        const bidAmount = auc.bidCount === 0 ? auc.minNextBid : auc.currentBid + increment;
+        if (bidder.cash >= bidAmount) {
+          auc.currentBid = bidAmount;
+          auc.minNextBid = bidAmount + Math.max(1500, Math.round(bidAmount * 0.06));
+          auc.highestBidderTeamId = bidder.id;
+          auc.highestBidderTag = bidder.tag;
+          auc.bidCount += 1;
+          if (auc.endsAt - now < 60000) auc.endsAt += 45000;
+          this.dirty = true;
+        }
+      }
+    }
+
+    // 2. AI Teams adjust pre-match tactics & upgrade HQ/Staff/Gear organically
+    const actor = pick(aiTeams);
+    if (actor) {
+      // Dynamic Pre-Match Strategy rotation
+      if (Math.random() < 0.45) {
+        actor.tactics.preMatchStance = pick(PRE_MATCH_STANCES);
+        actor.tactics.ctFocus = pick(CT_FOCUSES);
+        actor.tactics.trFocus = pick(TR_FOCUSES);
+        const bestMaps = [...OFFICIAL_MAPS].sort(
+          (a, b) => (actor.mapMastery[b] ?? 65) - (actor.mapMastery[a] ?? 65)
+        );
+        actor.tactics.vetoPickPriority = bestMaps[0];
+        actor.tactics.vetoBanPriority = bestMaps[bestMaps.length - 1];
+        this.dirty = true;
+      }
+
+      // AI HQ Upgrade
+      if (Math.random() < 0.28) {
+        const bKey = pick(HQ_BUILDINGS_CATALOG).key;
+        const spec = HQ_BUILDINGS_CATALOG.find((b) => b.key === bKey)!;
+        const lvl = actor.hq?.[bKey] ?? 0;
+        if (lvl < spec.maxLevel) {
+          const cost = Math.round(spec.baseCost * Math.pow(spec.costMultiplier, lvl));
+          if (actor.cash >= cost * 1.6) {
+            actor.cash -= cost;
+            actor.hq = actor.hq ?? createDefaultHQ(actor.division, false);
+            actor.hq[bKey] = lvl + 1;
+            this.dirty = true;
+          }
+        }
+      }
+
+      // AI Staff Upgrade
+      if (Math.random() < 0.22) {
+        actor.staff = actor.staff ?? createDefaultStaff(actor.division, false);
+        const roles: (keyof TeamStaff)[] = ['coachLevel', 'analystLevel', 'psychologistLevel'];
+        const roleKey = pick(roles);
+        if (actor.staff[roleKey] < 3) {
+          const cost = (actor.staff[roleKey] + 1) * 28000;
+          if (actor.cash >= cost * 1.8) {
+            actor.cash -= cost;
+            actor.staff[roleKey] += 1;
+            this.dirty = true;
+          }
+        }
+      }
+
+      // AI Starter Peripheral Upgrade
+      if (Math.random() < 0.32) {
+        const starters = Object.values(this.world.players).filter(
+          (p) => p.teamId === actor.id && p.isStarter
+        );
+        if (starters.length > 0) {
+          const pl = pick(starters);
+          pl.gear = pl.gear ?? createDefaultGear(pl.overall);
+          const candidateSpec = pick(PERIPHERAL_CATALOG.filter((s) => s.tier >= 2));
+          if (actor.cash >= candidateSpec.price * 2.5) {
+            const slotKey =
+              candidateSpec.slot === 'mouse'
+                ? 'mouseId'
+                : candidateSpec.slot === 'keyboard'
+                ? 'keyboardId'
+                : candidateSpec.slot === 'headset'
+                ? 'headsetId'
+                : 'monitorId';
+            const currentSpec = PERIPHERAL_CATALOG.find((s) => s.id === pl.gear![slotKey]);
+            if (!currentSpec || currentSpec.tier < candidateSpec.tier) {
+              actor.cash -= candidateSpec.price;
+              pl.gear[slotKey] = candidateSpec.id;
+              this.dirty = true;
+            }
+          }
+        }
+      }
+    }
+
+    if (freeAgents.length === 0) return;
+
+    const buyer = pick(aiTeams);
+    if (this.getRosterLockStatus(buyer.id, now).locked) return;
+    const buyerPlayers = Object.values(this.world.players).filter((p) => p.teamId === buyer.id);
+    if (buyerPlayers.length < 7) {
+      const target = freeAgents.find((p) => p.marketValue <= buyer.cash * 0.45 && p.overall >= 65);
+      if (target) {
+        buyer.cash -= target.marketValue;
+        target.teamId = buyer.id;
+        target.isStarter = buyerPlayers.filter((p) => p.isStarter).length < 5;
+        target.listedForTransfer = false;
+        if (target.marketValue >= 38000) {
+          this.pushNews(
+            'MERCADO',
+            `${buyer.name} contrata ${target.nickname} por $${target.marketValue.toLocaleString('pt-BR')}`,
+            `O clube (#${buyer.vrsRank} VRS) reforça seu elenco com o ${target.role} de ${target.age} anos (${target.overall} OVR).`,
+            [buyer.id],
+            now
+          );
+        }
+        this.dirty = true;
+        return;
+      }
+    }
+
+    const bench = buyerPlayers.filter((p) => !p.isStarter && !p.listedForTransfer);
+    if (bench.length > 0 && Math.random() < 0.45) {
+      const p = pick(bench);
+      p.listedForTransfer = true;
+      p.askingPrice = Math.round(p.marketValue * 1.1);
+      this.dirty = true;
+    } else if (buyerPlayers.length > 6 && Math.random() < 0.25) {
+      const worst = [...buyerPlayers].sort((a, b) => a.overall - b.overall)[0];
+      if (worst && !worst.isStarter) {
+        worst.teamId = null;
+        worst.listedForTransfer = false;
+        this.dirty = true;
+      }
+    }
+  }
+
+  private rolloverWeeklySeason(now: number) {
+    const prevSeason = this.world.seasonNumber;
+    const promotions: HallOfFameEntry['promotions'] = [];
+    const relegations: HallOfFameEntry['relegations'] = [];
+
+    // Sort each division & compute top-3 awards + top-2 / bottom-2 promotion/relegation
+    const byDiv: Record<number, Team[]> = { 1: [], 2: [], 3: [], 4: [], 5: [] };
+    for (let d = 1; d <= 5; d++) {
+      byDiv[d] = Object.values(this.world.teams)
+        .filter((t) => t.division === d)
+        .sort(
+          (a, b) =>
+            b.divisionPoints - a.divisionPoints ||
+            b.divisionRoundsWon - b.divisionRoundsLost - (a.divisionRoundsWon - a.divisionRoundsLost) ||
+            b.vrsPoints - a.vrsPoints
+        );
+      // Top 3 bonuses
+      const divBonusVrs = [90, 55, 35];
+      const divBonusCash = [160000, 90000, 50000];
+      byDiv[d].slice(0, 3).forEach((t, idx) => {
+        t.vrsPoints += Math.round(divBonusVrs[idx] / d);
+        t.cash += Math.round(divBonusCash[idx] / d);
+      });
+    }
+
+    for (let d = 1; d <= 4; d++) {
+      const relegating = byDiv[d].slice(-2);
+      const promoting = byDiv[d + 1].slice(0, 2);
+      relegating.forEach((t) => {
+        t.division = d + 1;
+        relegations.push({ teamName: t.name, fromDiv: d, toDiv: d + 1 });
+      });
+      promoting.forEach((t) => {
+        t.division = d;
+        promotions.push({ teamName: t.name, fromDiv: d + 1, toDiv: d });
+      });
+    }
+
+    const div1Champ = byDiv[1][0];
+    if (div1Champ) div1Champ.titlesWon += 1;
+
+    const majorTour = this.world.majorDirector.tournamentId
+      ? this.world.tournaments[this.world.majorDirector.tournamentId]
+      : null;
+    const majorChamp = majorTour?.winnerId ? this.world.teams[majorTour.winnerId] : null;
+
+    const bestPlayer = Object.values(this.world.players)
+      .filter((p) => p.teamId)
+      .sort((a, b) => {
+        const ra = a.recentRatings.reduce((x, y) => x + y, 0) / Math.max(1, a.recentRatings.length);
+        const rb = b.recentRatings.reduce((x, y) => x + y, 0) / Math.max(1, b.recentRatings.length);
+        return rb - ra;
+      })[0];
+
+    this.world.hallOfFame.unshift({
+      seasonNumber: prevSeason,
+      endedAt: now,
+      div1ChampionId: div1Champ?.id ?? '',
+      div1ChampionName: div1Champ?.name ?? 'TBD',
+      div1ChampionTag: div1Champ?.tag ?? 'TBD',
+      majorChampionId: majorChamp?.id ?? null,
+      majorChampionName: majorChamp?.name ?? null,
+      majorChampionTag: majorChamp?.tag ?? null,
+      mvpNickname: bestPlayer?.nickname ?? 'MVP',
+      mvpTeamTag: bestPlayer?.teamId ? this.world.teams[bestPlayer.teamId]?.tag ?? 'CS' : 'FA',
+      mvpRating: bestPlayer
+        ? Number(
+            (
+              bestPlayer.recentRatings.reduce((x, y) => x + y, 0) /
+              Math.max(1, bestPlayer.recentRatings.length)
+            ).toFixed(2)
+          )
+        : 1.25,
+      promotions,
+      relegations,
+    });
+
+    // Reset weekly division stats & pay weekly salaries/sponsors without touching live cup matches
+    for (const t of Object.values(this.world.teams)) {
+      t.divisionPoints = 0;
+      t.divisionPlayed = 0;
+      t.divisionWins = 0;
+      t.divisionLosses = 0;
+      t.divisionRoundsWon = 0;
+      t.divisionRoundsLost = 0;
+      t.weeklyMatchesPlayed = 0;
+      t.weeklyWins = 0;
+
+      const roster = Object.values(this.world.players).filter((p) => p.teamId === t.id);
+      const wages = roster.reduce((s, p) => s + p.salary, 0);
+      t.cash = Math.max(10000, t.cash - wages);
+      if (t.activeSponsor) {
+        t.activeSponsor = null;
+      }
+    }
+
+    // Finish old division tournaments cleanly
+    for (const tour of Object.values(this.world.tournaments)) {
+      if (tour.tier === 'Divisão' && tour.status !== 'finished') {
+        tour.status = 'finished';
+        tour.finishedAt = now;
+      }
+    }
+
+    this.world.seasonNumber = prevSeason + 1;
+    this.world.seasonStartedAt = now;
+    this.world.seasonEndsAt = now + SEASON_DURATION_MS;
+    this.world.majorDirector = {
+      status: 'evaluating',
+      scheduledAt: null,
+      tournamentId: null,
+      stabilityScore: 60,
+      seasonProgressPct: 0,
+      rationale: `IA Diretora iniciando avaliação da Temporada ${this.world.seasonNumber}.`,
+      invitedTeamIds: [],
+    };
+
+    for (let div = 1; div <= 5; div++) {
+      this.createDivisionLeague(div, now);
+    }
+
+    this.recomputeVrsRanks();
+    this.pushNews(
+      'TEMPORADA',
+      `Temporada ${prevSeason} encerrada! ${div1Champ?.name ?? 'Campeão'} conquista a Divisão 1`,
+      `Promoções e rebaixamentos aplicados nas 5 divisões. A Temporada ${this.world.seasonNumber} já está no ar com novas tabelas de pontos corridos!`,
+      div1Champ ? [div1Champ.id] : [],
+      now
+    );
+    this.saveNow();
+  }
+
+  // ===================== PUBLIC READ & ACTION APIS =====================
+
+  public getSnapshot(ownerUid: string | null, isAdmin = false) {
+    const now = Date.now();
+    const myTeam = ownerUid
+      ? Object.values(this.world.teams).find((t) => t.ownerUid === ownerUid) ?? null
+      : null;
+
+    const allMatches = Object.values(this.world.matches);
+    const liveMatches = allMatches
+      .filter((m) => m.status === 'live')
+      .sort((a, b) => (b.startedAt ?? 0) - (a.startedAt ?? 0))
+      .map((m) => ({
+        ...m,
+        roundLogs: m.roundLogs.slice(0, 2),
+      }));
+
+    // Always include all matches belonging to non-division cup brackets/slots so BracketTree never misses a match
+    const cupMatchIds = new Set<string>();
+    for (const tour of Object.values(this.world.tournaments)) {
+      if (tour.tier === 'Divisão') continue;
+      tour.brackets.forEach((br) => br.matchIds.forEach((id) => cupMatchIds.add(id)));
+      tour.bracketSlots?.forEach((sl) => {
+        if (sl.matchId) cupMatchIds.add(sl.matchId);
+      });
+    }
+
+    const recentTop = allMatches
+      .filter((m) => m.status === 'finished')
+      .sort((a, b) => (b.finishedAt ?? 0) - (a.finishedAt ?? 0))
+      .slice(0, 80);
+    const recentExtraCup = allMatches.filter(
+      (m) => m.status === 'finished' && cupMatchIds.has(m.id) && !recentTop.some((r) => r.id === m.id)
+    );
+    const recentMatches = [...recentTop, ...recentExtraCup].map((m) => ({
+      ...m,
+      roundLogs: m.roundLogs.slice(0, 1),
+    }));
+
+    const upcomingTop = allMatches
+      .filter((m) => m.status === 'scheduled')
+      .sort((a, b) => a.scheduledAt - b.scheduledAt)
+      .slice(0, 80);
+    const upcomingExtraCup = allMatches.filter(
+      (m) => m.status === 'scheduled' && cupMatchIds.has(m.id) && !upcomingTop.some((u) => u.id === m.id)
+    );
+    const upcomingMatches = [...upcomingTop, ...upcomingExtraCup];
+
+    const allPlayers = Object.values(this.world.players);
+    const freeAgents = allPlayers.filter((p) => p.teamId === null && !p.isAcademy).slice(0, 40);
+    const transferListed = allPlayers.filter((p) => p.teamId !== null && p.listedForTransfer).slice(0, 40);
+    const myPlayers = myTeam ? allPlayers.filter((p) => p.teamId === myTeam.id) : [];
+
+    const tournaments = Object.values(this.world.tournaments).sort(
+      (a, b) => b.scheduledAt - a.scheduledAt
+    );
+
+    const lock = this.getRosterLockStatus(myTeam?.id ?? null, now);
+    const auctions = [...(this.world.auctions ?? [])].sort((a, b) => {
+      if (a.status !== b.status) return a.status === 'active' ? -1 : 1;
+      return a.endsAt - b.endsAt;
+    });
+
+    return {
+      serverTime: now,
+      brtClockLabel: getBrtParts(now).label,
+      seasonNumber: this.world.seasonNumber,
+      seasonStartedAt: this.world.seasonStartedAt,
+      seasonEndsAt: this.world.seasonEndsAt,
+      roundDurationMs: ROUND_DURATION_MS,
+      majorDirector: this.world.majorDirector,
+      teams: Object.values(this.world.teams).sort((a, b) => a.vrsRank - b.vrsRank),
+      freeAgents,
+      transferListed,
+      allPlayersCount: allPlayers.length,
+      tournaments,
+      liveMatches,
+      recentMatches,
+      upcomingMatches,
+      auctions,
+      rosterLockActive: lock.locked,
+      rosterLockReason: lock.reason,
+      news: this.world.news.slice(0, 24),
+      hallOfFame: this.world.hallOfFame.slice(0, 10),
+      myTeamId: myTeam?.id ?? null,
+      myPlayers,
+      isAdmin,
+      adminLogs: isAdmin ? (this.world.adminLogs ?? []).slice(0, 25) : undefined,
+    };
+  }
+
+  public getMatchDetail(matchId: string) {
+    return this.world.matches[matchId] ?? null;
+  }
+
+  public getTeamDetail(teamId: string) {
+    const team = this.world.teams[teamId];
+    if (!team) return null;
+    const players = Object.values(this.world.players).filter((p) => p.teamId === teamId);
+    const allMatches = Object.values(this.world.matches).filter(
+      (m) => m.teamAId === teamId || m.teamBId === teamId
+    );
+    const recentMatches = allMatches
+      .filter((m) => m.status === 'finished')
+      .sort((a, b) => (b.finishedAt ?? 0) - (a.finishedAt ?? 0))
+      .slice(0, 10);
+    const upcomingMatches = allMatches
+      .filter((m) => m.status !== 'finished')
+      .sort((a, b) => a.scheduledAt - b.scheduledAt)
+      .slice(0, 10);
+    return { team, players, recentMatches, upcomingMatches };
+  }
+
+  public registerHumanTeam(params: {
+    ownerUid: string;
+    managerName: string;
+    teamName: string;
+    teamTag: string;
+    primaryColor: string;
+    emblemStyle: number;
+  }): Team {
+    const existing = Object.values(this.world.teams).find((t) => t.ownerUid === params.ownerUid);
+    if (existing) return existing;
+
+    const now = Date.now();
+    // Replace the lowest-ranked AI team in Division 5 so Div 5 remains exactly 16 teams
+    const div5Bots = Object.values(this.world.teams)
+      .filter((t) => t.division === 5 && !t.isHuman)
+      .sort((a, b) => a.vrsPoints - b.vrsPoints);
+    const replacedBot = div5Bots[0];
+
+    const cleanTag = params.teamTag
+      .toUpperCase()
+      .replace(/[^A-Z0-9]/g, '')
+      .slice(0, 5) || 'CLUB';
+
+    if (replacedBot) {
+      replacedBot.name = params.teamName.trim().slice(0, 40);
+      replacedBot.tag = cleanTag;
+      replacedBot.region = 'BR';
+      replacedBot.primaryColor = params.primaryColor || '#F59E0B';
+      replacedBot.secondaryColor = '#0F172A';
+      replacedBot.emblemStyle = clamp(params.emblemStyle, 0, 11);
+      replacedBot.isHuman = true;
+      replacedBot.ownerUid = params.ownerUid;
+      replacedBot.managerName = params.managerName.trim().slice(0, 40);
+      replacedBot.cash = 185000;
+      replacedBot.chemistry = 78;
+      replacedBot.hq = createDefaultHQ(5, true);
+      replacedBot.staff = createDefaultStaff(5, true);
+      replacedBot.rivalries = {};
+      replacedBot.tactics = {
+        ...replacedBot.tactics,
+        preMatchStance: 'Padrão',
+        ctFocus: 'Equilibrado',
+        trFocus: 'Default & Pickoff',
+        vetoPickPriority: 'Mirage',
+        vetoBanPriority: 'Nuke',
+      };
+
+      for (const pl of Object.values(this.world.players)) {
+        if (pl.teamId === replacedBot.id) {
+          pl.teamId = null;
+          pl.isStarter = false;
+        }
+      }
+      ROLES.forEach((role) => {
+        const starter = createPlayer({
+          baseOvr: 67,
+          role,
+          teamId: replacedBot.id,
+          isStarter: true,
+        });
+        this.world.players[starter.id] = starter;
+      });
+      for (let b = 0; b < 2; b++) {
+        const bench = createPlayer({
+          baseOvr: 63,
+          role: pick(ROLES),
+          teamId: replacedBot.id,
+          isStarter: false,
+        });
+        this.world.players[bench.id] = bench;
+      }
+
+      for (const m of Object.values(this.world.matches)) {
+        if (m.status === 'scheduled' && (m.teamAId === replacedBot.id || m.teamBId === replacedBot.id)) {
+          this.syncMatchPlayerStats(m);
+        }
+      }
+
+      this.pushNews(
+        'TEMPORADA',
+        `Nova organização estreia na Divisão 5: ${replacedBot.name} [${replacedBot.tag}]`,
+        `Sob comando do manager ${replacedBot.managerName}, o clube assume vaga oficial na Liga Global 24/7 com orçamento de $185.000.`,
+        [replacedBot.id],
+        now
+      );
+      this.saveNow();
+      return replacedBot;
+    }
+
+    const teamId = uid('club');
+    const newTeam: Team = {
+      id: teamId,
+      name: params.teamName.trim().slice(0, 40),
+      tag: cleanTag,
+      region: 'BR',
+      primaryColor: params.primaryColor || '#F59E0B',
+      secondaryColor: '#0F172A',
+      emblemStyle: clamp(params.emblemStyle, 0, 11),
+      isHuman: true,
+      ownerUid: params.ownerUid,
+      managerName: params.managerName.trim().slice(0, 40),
+      division: 5,
+      divisionPoints: 0,
+      divisionPlayed: 0,
+      divisionWins: 0,
+      divisionLosses: 0,
+      divisionRoundsWon: 0,
+      divisionRoundsLost: 0,
+      vrsPoints: 840,
+      vrsRank: Object.keys(this.world.teams).length + 1,
+      vrsDelta: 0,
+      vrsHistory: [840],
+      cash: 185000,
+      chemistry: 78,
+      mapMastery: createMapMastery(65),
+      tactics: {
+        style: 'Equilibrado',
+        aggression: 55,
+        mapFocus: 'Mirage',
+        trainingFocus: 'Mira & Reflexo',
+        lastTrainedAt: now,
+        preMatchStance: 'Padrão',
+        ctFocus: 'Equilibrado',
+        trFocus: 'Default & Pickoff',
+        vetoPickPriority: 'Mirage',
+        vetoBanPriority: 'Nuke',
+      },
+      academyPipeline: [],
+      activeSponsor: null,
+      weeklyMatchesPlayed: 0,
+      weeklyWins: 0,
+      titlesWon: 0,
+      createdAt: now,
+      hq: createDefaultHQ(5, true),
+      staff: createDefaultStaff(5, true),
+      rivalries: {},
+    };
+    this.world.teams[teamId] = newTeam;
+    ROLES.forEach((role) => {
+      const p = createPlayer({ baseOvr: 67, role, teamId, isStarter: true });
+      this.world.players[p.id] = p;
+    });
+    for (let b = 0; b < 2; b++) {
+      const p = createPlayer({ baseOvr: 63, role: pick(ROLES), teamId, isStarter: false });
+      this.world.players[p.id] = p;
+    }
+    this.recomputeVrsRanks();
+    this.saveNow();
+    return newTeam;
+  }
+
+  public getHumanTeam(ownerUid: string): Team {
+    const t = Object.values(this.world.teams).find((team) => team.ownerUid === ownerUid);
+    if (!t) throw new Error('Equipe do manager não encontrada.');
+    return t;
+  }
+
+  public toggleStarter(ownerUid: string, playerId: string) {
+    const team = this.getHumanTeam(ownerUid);
+    const pl = this.world.players[playerId];
+    if (!pl || pl.teamId !== team.id) throw new Error('Jogador não pertence ao elenco.');
+
+    const roster = Object.values(this.world.players).filter((p) => p.teamId === team.id);
+    const starters = roster.filter((p) => p.isStarter);
+
+    if (pl.isStarter) {
+      if (starters.length <= 5) {
+        throw new Error('Coloque um reserva no time titular antes ou selecione um substituto.');
+      }
+      pl.isStarter = false;
+    } else {
+      if (starters.length >= 5) {
+        // Swap with lowest-overall starter or most fatigued starter automatically
+        const swapOut = [...starters].sort((a, b) => b.fatigue - a.fatigue || a.overall - b.overall)[0];
+        if (swapOut) swapOut.isStarter = false;
+      }
+      pl.isStarter = true;
+    }
+    this.dirty = true;
+    return { team, players: Object.values(this.world.players).filter((p) => p.teamId === team.id) };
+  }
+
+  private syncMatchPlayerStats(match: Match) {
+    if (match.status !== 'scheduled') return;
+    const playerStats: Record<string, PlayerMatchStat> = {};
+    [...this.getTeamStarters(match.teamAId), ...this.getTeamStarters(match.teamBId)].forEach((pl) => {
+      playerStats[pl.id] = {
+        playerId: pl.id,
+        nickname: pl.nickname,
+        teamId: pl.teamId!,
+        role: pl.role,
+        kills: 0,
+        deaths: 0,
+        assists: 0,
+        damage: 0,
+        adr: 0,
+        hsCount: 0,
+        firstKills: 0,
+        clutchesWon: 0,
+        rating: 1.0,
+      };
+    });
+    match.playerStats = playerStats;
+  }
+
+  public updateTactics(
+    ownerUid: string,
+    payload: {
+      style: TacticalStyle;
+      aggression: number;
+      mapFocus: CSMap;
+      trainingFocus: TrainingFocus;
+      preMatchStance?: PreMatchStance;
+      ctFocus?: CTFocus;
+      trFocus?: TRFocus;
+      vetoBanPriority?: CSMap;
+      vetoPickPriority?: CSMap;
+    }
+  ) {
+    const team = this.getHumanTeam(ownerUid);
+    if (!TACTICAL_STYLES.includes(payload.style)) {
+      throw new Error('Estilo de jogo tático inválido.');
+    }
+    if (!TRAINING_FOCUSES.includes(payload.trainingFocus)) {
+      throw new Error('Foco de treinamento inválido.');
+    }
+    if (!OFFICIAL_MAPS.includes(payload.mapFocus)) {
+      throw new Error('Mapa de foco inválido.');
+    }
+    team.tactics.style = payload.style;
+    team.tactics.aggression = clamp(Number(payload.aggression) || 50, 15, 95);
+    team.tactics.mapFocus = payload.mapFocus;
+    team.tactics.trainingFocus = payload.trainingFocus;
+    if (payload.preMatchStance !== undefined) {
+      if (!PRE_MATCH_STANCES.includes(payload.preMatchStance)) {
+        throw new Error('Postura pré-partida inválida.');
+      }
+      team.tactics.preMatchStance = payload.preMatchStance;
+    }
+    if (payload.ctFocus !== undefined) {
+      if (!CT_FOCUSES.includes(payload.ctFocus)) {
+        throw new Error('Foco CT inválido.');
+      }
+      team.tactics.ctFocus = payload.ctFocus;
+    }
+    if (payload.trFocus !== undefined) {
+      if (!TR_FOCUSES.includes(payload.trFocus)) {
+        throw new Error('Foco TR inválido.');
+      }
+      team.tactics.trFocus = payload.trFocus;
+    }
+    if (payload.vetoBanPriority !== undefined) {
+      if (!OFFICIAL_MAPS.includes(payload.vetoBanPriority)) {
+        throw new Error('Prioridade de ban inválida.');
+      }
+      team.tactics.vetoBanPriority = payload.vetoBanPriority;
+    }
+    if (payload.vetoPickPriority !== undefined) {
+      if (!OFFICIAL_MAPS.includes(payload.vetoPickPriority)) {
+        throw new Error('Prioridade de pick inválida.');
+      }
+      team.tactics.vetoPickPriority = payload.vetoPickPriority;
+    }
+    this.saveNow();
+    return team;
+  }
+
+  public runTrainingSession(ownerUid: string, mode: 'standard' | 'bootcamp') {
+    const team = this.getHumanTeam(ownerUid);
+    const now = Date.now();
+    const cooldownMs = 60 * 1000;
+    if (now - team.tactics.lastTrainedAt < cooldownMs) {
+      const waitSec = Math.ceil((cooldownMs - (now - team.tactics.lastTrainedAt)) / 1000);
+      throw new Error(`Equipe descansando da sessão anterior. Aguarde ${waitSec}s.`);
+    }
+    const bootcampLvl = team.hq?.bootcamp ?? 0;
+    const rawCost = mode === 'bootcamp' ? 14000 : 3500;
+    const discount = mode === 'bootcamp' ? Math.max(0.4, 1 - bootcampLvl * 0.15) : 1;
+    const cost = Math.round(rawCost * discount);
+    if (team.cash < cost) throw new Error('Saldo insuficiente para custear esta sessão.');
+    team.cash -= cost;
+    team.tactics.lastTrainedAt = now;
+
+    const roster = Object.values(this.world.players).filter((p) => p.teamId === team.id);
+    const focus = team.tactics.trainingFocus;
+    const bioLvl = team.hq?.bioLab ?? 0;
+
+    roster.forEach((pl) => {
+      if (focus === 'Recuperação & Descanso') {
+        pl.fatigue = clamp(pl.fatigue - (mode === 'bootcamp' ? 35 : 22) - bioLvl * 3, 0, 100);
+        pl.morale = clamp(pl.morale + 7 + (team.staff?.psychologistLevel ?? 0) * 2, 0, 100);
+        if (pl.injury && (mode === 'bootcamp' || bioLvl >= 1 || Math.random() < 0.6)) {
+          pl.injury = null;
+        }
+      } else {
+        const extraBootcamp = bootcampLvl >= 2 ? 1 : 0;
+        const gain = (mode === 'bootcamp' ? 2 : 1) + extraBootcamp;
+        if (focus === 'Mira & Reflexo') {
+          pl.attributes.aim = clamp(pl.attributes.aim + gain, 45, 99);
+          pl.attributes.reflex = clamp(pl.attributes.reflex + (Math.random() < 0.6 || bootcampLvl >= 4 ? 1 : 0), 45, 99);
+        } else if (focus === 'Utilitários & Execuções') {
+          pl.attributes.utility = clamp(pl.attributes.utility + gain, 45, 99);
+          team.chemistry = clamp(team.chemistry + 2, 0, 100);
+        } else {
+          pl.attributes.gameSense = clamp(pl.attributes.gameSense + gain, 45, 99);
+          pl.attributes.clutch = clamp(pl.attributes.clutch + (Math.random() < 0.5 || bootcampLvl >= 4 ? 1 : 0), 45, 99);
+        }
+        pl.overall = computeOverall(pl.attributes);
+        const fatigueGain = Math.max(2, Math.round((mode === 'bootcamp' ? 10 : 5) * (1 - bioLvl * 0.1)));
+        pl.fatigue = clamp(pl.fatigue + fatigueGain, 0, 100);
+      }
+    });
+
+    if (focus !== 'Recuperação & Descanso') {
+      team.mapMastery[team.tactics.mapFocus] = clamp(
+        team.mapMastery[team.tactics.mapFocus] + (mode === 'bootcamp' ? 3 : 1) + (bootcampLvl >= 3 ? 1 : 0),
+        50,
+        99
+      );
+    }
+    this.saveNow();
+    return { team, players: roster };
+  }
+
+  public buyPlayer(ownerUid: string, playerId: string) {
+    const team = this.getHumanTeam(ownerUid);
+    const lock = this.getRosterLockStatus(team.id);
+    if (lock.locked) throw new Error(lock.reason ?? 'Roster Lock ativo no momento.');
+
+    const pl = this.world.players[playerId];
+    if (!pl) throw new Error('Jogador não encontrado.');
+    if (pl.teamId === team.id) throw new Error('Este atleta já pertence ao seu time.');
+
+    const currentRoster = Object.values(this.world.players).filter((p) => p.teamId === team.id);
+    if (currentRoster.length >= 7) {
+      throw new Error('Limite máximo de 7 jogadores (5 titulares + 2 reservas) atingido.');
+    }
+
+    const price = pl.teamId ? pl.askingPrice : pl.marketValue;
+    if (team.cash < price) throw new Error('Caixa insuficiente para fechar a transferência.');
+
+    const previousTeam = pl.teamId ? this.world.teams[pl.teamId] : null;
+    if (previousTeam) {
+      const prevRoster = Object.values(this.world.players).filter((p) => p.teamId === previousTeam.id);
+      if (prevRoster.length <= 5) {
+        throw new Error(`${previousTeam.tag} não pode vender pois ficaria com menos de 5 jogadores.`);
+      }
+      previousTeam.cash += price;
+    }
+
+    team.cash -= price;
+    pl.teamId = team.id;
+    pl.listedForTransfer = false;
+    pl.isStarter = currentRoster.filter((p) => p.isStarter).length < 5;
+    pl.morale = clamp(pl.morale + 10, 0, 100);
+
+    if (price >= 35000) {
+      this.pushNews(
+        'MERCADO',
+        `${team.name} fecha contratação de ${pl.nickname} por $${price.toLocaleString('pt-BR')}`,
+        `O manager ${team.managerName} acertou a chegada do ${pl.role} (${pl.overall} OVR)${previousTeam ? ` ex-${previousTeam.tag}` : ' como agente livre'}.`,
+        previousTeam ? [team.id, previousTeam.id] : [team.id]
+      );
+    }
+    this.saveNow();
+    return { team, player: pl };
+  }
+
+  public sellOrReleasePlayer(ownerUid: string, playerId: string, mode: 'sell' | 'release') {
+    const team = this.getHumanTeam(ownerUid);
+    const lock = this.getRosterLockStatus(team.id);
+    if (lock.locked) throw new Error(lock.reason ?? 'Roster Lock ativo no momento.');
+
+    const pl = this.world.players[playerId];
+    if (!pl || pl.teamId !== team.id) throw new Error('Jogador não pertence ao seu elenco.');
+
+    const roster = Object.values(this.world.players).filter((p) => p.teamId === team.id);
+    if (roster.length <= 5) {
+      throw new Error('Você precisa manter pelo menos 5 jogadores titulares no elenco.');
+    }
+
+    if (mode === 'sell') {
+      const saleValue = Math.round(pl.marketValue * 0.85);
+      team.cash += saleValue;
+      pl.teamId = null;
+      pl.isStarter = false;
+      pl.listedForTransfer = false;
+      this.saveNow();
+      return { team, saleValue };
+    } else {
+      pl.teamId = null;
+      pl.isStarter = false;
+      pl.listedForTransfer = false;
+      this.saveNow();
+      return { team, saleValue: 0 };
+    }
+  }
+
+  public scoutAcademy(ownerUid: string, tier: 'standard' | 'elite') {
+    const team = this.getHumanTeam(ownerUid);
+    const acadLvl = team.hq?.academyHub ?? 0;
+    const rawCost = tier === 'elite' ? 55000 : 22000;
+    const cost = Math.round(rawCost * Math.max(0.5, 1 - acadLvl * 0.1));
+    if (team.cash < cost) throw new Error('Caixa insuficiente para o programa de olheiros.');
+    team.cash -= cost;
+
+    const baseOvr = (tier === 'elite' ? 66 : 58) + acadLvl * 2;
+    const prospects: Player[] = Array.from({ length: 3 }, () => {
+      const p = createPlayer({
+        baseOvr: baseOvr + randInt(-2, 4),
+        role: pick(ROLES),
+        teamId: null,
+        isStarter: false,
+        isAcademy: true,
+        age: randInt(16, 18),
+      });
+      p.potential = tier === 'elite' ? randInt(4, 5) : randInt(3, 5);
+      p.salary = Math.round(p.salary * 0.45);
+      return p;
+    });
+
+    team.academyPipeline = prospects;
+    this.saveNow();
+    return team;
+  }
+
+  public promoteAcademyProspect(ownerUid: string, prospectId: string) {
+    const team = this.getHumanTeam(ownerUid);
+    const currentRoster = Object.values(this.world.players).filter((p) => p.teamId === team.id);
+    if (currentRoster.length >= 7) {
+      throw new Error('Libere uma vaga no elenco (máximo 7 jogadores) antes de promover da base.');
+    }
+    const idx = team.academyPipeline.findIndex((p) => p.id === prospectId);
+    if (idx === -1) throw new Error('Jovem promessa não encontrada na categoria de base.');
+    const [prospect] = team.academyPipeline.splice(idx, 1);
+    prospect.teamId = team.id;
+    prospect.isAcademy = false;
+    prospect.isStarter = currentRoster.filter((p) => p.isStarter).length < 5;
+    this.world.players[prospect.id] = prospect;
+    this.saveNow();
+    return { team, player: prospect };
+  }
+
+  public signSponsor(ownerUid: string, sponsorId: string) {
+    const team = this.getHumanTeam(ownerUid);
+    if (team.activeSponsor) {
+      throw new Error('Seu clube já possui um patrocinador ativo nesta temporada.');
+    }
+    const tpl = SPONSOR_CATALOG.find((s) => s.id === sponsorId);
+    if (!tpl) throw new Error('Patrocinador não encontrado.');
+
+    const sponsor: TeamSponsor = {
+      ...tpl,
+      currentValue:
+        tpl.objectiveType === 'matches_played'
+          ? team.weeklyMatchesPlayed
+          : tpl.objectiveType === 'wins'
+          ? team.weeklyWins
+          : team.vrsRank,
+      completed: false,
+      signedAt: Date.now(),
+    };
+    team.cash += sponsor.signingBonus;
+    team.activeSponsor = sponsor;
+    this.updateSponsorProgress(team);
+    this.saveNow();
+    return team;
+  }
+
+  public joinUpcomingTournament(ownerUid: string, tournamentId: string) {
+    const team = this.getHumanTeam(ownerUid);
+    const tour = this.world.tournaments[tournamentId];
+    if (!tour) throw new Error('Torneio não encontrado.');
+    if (tour.status !== 'upcoming') throw new Error('As inscrições para este torneio já encerraram.');
+    if (tour.participantIds.includes(team.id)) throw new Error('Seu time já está inscrito neste torneio.');
+    if (tour.tier === 'Major' || tour.tier === 'Masters') {
+      throw new Error('Este torneio é exclusivo por convite direto do Ranking Mundial VRS.');
+    }
+    if (tour.participantIds.length >= tour.maxTeams) {
+      const aiIdx = tour.participantIds.findIndex((id) => !this.world.teams[id]?.isHuman);
+      if (aiIdx === -1) throw new Error('Torneio lotado com outros managers.');
+      const replacedId = tour.participantIds[aiIdx];
+      tour.participantIds[aiIdx] = team.id;
+      const swissRow = tour.swissTable.find((s) => s.teamId === replacedId);
+      if (swissRow) swissRow.teamId = team.id;
+    } else {
+      tour.participantIds.push(team.id);
+      if (tour.format === 'SwissKnockout') {
+        tour.swissTable.push({
+          teamId: team.id,
+          wins: 0,
+          losses: 0,
+          roundDiff: 0,
+          eliminated: false,
+          qualified: false,
+        });
+      }
+    }
+    this.saveNow();
+    return tour;
+  }
+
+  public upgradeHQBuilding(ownerUid: string, key: HQBuildingKey) {
+    const team = this.getHumanTeam(ownerUid);
+    const spec = HQ_BUILDINGS_CATALOG.find((b) => b.key === key);
+    if (!spec) throw new Error('Edifício não encontrado no catálogo do QG.');
+    team.hq = team.hq ?? createDefaultHQ(team.division, true);
+    const currentLevel = team.hq[key] ?? 0;
+    if (currentLevel >= spec.maxLevel) {
+      throw new Error(`${spec.name} já atingiu o nível máximo (${spec.maxLevel}).`);
+    }
+    const cost = Math.round(spec.baseCost * Math.pow(spec.costMultiplier, currentLevel));
+    if (team.cash < cost) {
+      throw new Error(`Saldo insuficiente. Necessário $${cost.toLocaleString('pt-BR')}.`);
+    }
+    team.cash -= cost;
+    team.hq[key] = currentLevel + 1;
+    this.saveNow();
+    return team;
+  }
+
+  public hireStaff(ownerUid: string, role: keyof TeamStaff) {
+    const team = this.getHumanTeam(ownerUid);
+    team.staff = team.staff ?? createDefaultStaff(team.division, true);
+    const currentLevel = team.staff[role] ?? 0;
+    if (currentLevel >= 3) {
+      throw new Error('Este cargo da comissão técnica já está no nível máximo (Nível 3).');
+    }
+    const cost = (currentLevel + 1) * 28000;
+    if (team.cash < cost) {
+      throw new Error(`Saldo insuficiente. Contratação custa $${cost.toLocaleString('pt-BR')}.`);
+    }
+    team.cash -= cost;
+    team.staff[role] = currentLevel + 1;
+    this.saveNow();
+    return team;
+  }
+
+  public buyPlayerGear(ownerUid: string, playerId: string, specId: string) {
+    const team = this.getHumanTeam(ownerUid);
+    const pl = this.world.players[playerId];
+    if (!pl || pl.teamId !== team.id) throw new Error('Jogador não pertence ao seu elenco.');
+    const spec = PERIPHERAL_CATALOG.find((p) => p.id === specId);
+    if (!spec) throw new Error('Periférico não encontrado.');
+    pl.gear = pl.gear ?? createDefaultGear(pl.overall);
+    const slotKey =
+      spec.slot === 'mouse'
+        ? 'mouseId'
+        : spec.slot === 'keyboard'
+        ? 'keyboardId'
+        : spec.slot === 'headset'
+        ? 'headsetId'
+        : 'monitorId';
+    if (pl.gear[slotKey] === spec.id) {
+      throw new Error(`${pl.nickname} já utiliza este periférico.`);
+    }
+    const currentSpec = PERIPHERAL_CATALOG.find((p) => p.id === pl.gear![slotKey]);
+    if (currentSpec && spec.tier <= currentSpec.tier) {
+      throw new Error(`${pl.nickname} já possui um periférico de Tier ${currentSpec.tier} ou superior neste slot.`);
+    }
+    if (team.cash < spec.price) {
+      throw new Error(`Saldo insuficiente. Necessário $${spec.price.toLocaleString('pt-BR')}.`);
+    }
+    team.cash -= spec.price;
+    pl.gear[slotKey] = spec.id;
+    this.saveNow();
+    return { team, player: pl };
+  }
+
+  public buyClubUpgrade(ownerUid: string, itemId: ClubStoreItemId) {
+    const team = this.getHumanTeam(ownerUid);
+    const item = CLUB_STORE_CATALOG.find((c) => c.id === itemId);
+    if (!item) {
+      throw new Error('Item da Loja do Clube não encontrado.');
+    }
+    if (team.cash < item.price) {
+      throw new Error(`Caixa insuficiente. Este pacote custa $${item.price.toLocaleString('pt-BR')}.`);
+    }
+    team.cash -= item.price;
+
+    const roster = Object.values(this.world.players).filter((p) => p.teamId === team.id);
+
+    if (item.id === 'chemistry_retreat') {
+      team.chemistry = clamp(team.chemistry + 8, 0, 100);
+      roster.forEach((pl) => {
+        pl.morale = clamp(pl.morale + 6, 0, 100);
+      });
+    } else if (item.id === 'full_recovery') {
+      roster.forEach((pl) => {
+        pl.fatigue = clamp(pl.fatigue - 45, 0, 100);
+        pl.morale = clamp(pl.morale + 8, 0, 100);
+        pl.injury = null;
+      });
+    } else if (item.id === 'map_boot_pack') {
+      const trainMap = team.tactics.mapFocus;
+      const pickMap = team.tactics.vetoPickPriority ?? trainMap;
+      team.mapMastery[trainMap] = clamp((team.mapMastery[trainMap] ?? 65) + 4, 50, 99);
+      if (pickMap !== trainMap) {
+        team.mapMastery[pickMap] = clamp((team.mapMastery[pickMap] ?? 65) + 3, 50, 99);
+      } else {
+        team.mapMastery[trainMap] = clamp((team.mapMastery[trainMap] ?? 65) + 2, 50, 99);
+      }
+    } else if (item.id === 'attribute_camp') {
+      const starters = roster.filter((p) => p.isStarter);
+      starters.forEach((pl) => {
+        pl.attributes.aim = clamp(pl.attributes.aim + 1, 45, 99);
+        pl.attributes.gameSense = clamp(pl.attributes.gameSense + 1, 45, 99);
+        pl.attributes.utility = clamp(pl.attributes.utility + 1, 45, 99);
+        pl.overall = computeOverall(pl.attributes);
+      });
+    }
+
+    this.saveNow();
+    return { team, players: roster, item };
+  }
+
+  public placeAuctionBid(ownerUid: string, auctionId: string, amount: number) {
+    const team = this.getHumanTeam(ownerUid);
+    const now = Date.now();
+    const lock = this.getRosterLockStatus(team.id, now);
+    if (lock.locked) throw new Error(lock.reason ?? 'Roster Lock ativo no momento.');
+
+    const roster = Object.values(this.world.players).filter((p) => p.teamId === team.id);
+    if (roster.length >= 7) {
+      throw new Error('Limite máximo de 7 jogadores atingido. Libere uma vaga antes de dar lances.');
+    }
+    const auc = (this.world.auctions ?? []).find((a) => a.id === auctionId);
+    if (!auc || auc.status !== 'active' || now >= auc.endsAt) {
+      throw new Error('Este leilão já encerrou.');
+    }
+    if (auc.highestBidderTeamId === team.id) {
+      throw new Error('Seu clube já detém o maior lance atual neste leilão.');
+    }
+    const bidAmount = Math.round(Number(amount) || 0);
+    if (bidAmount < auc.minNextBid) {
+      throw new Error(`Lance mínimo atual é $${auc.minNextBid.toLocaleString('pt-BR')}.`);
+    }
+    const reservedCash = (this.world.auctions ?? [])
+      .filter((a) => a.status === 'active' && a.highestBidderTeamId === team.id)
+      .reduce((s, a) => s + a.currentBid, 0);
+    if (team.cash - reservedCash < bidAmount) {
+      throw new Error('Caixa disponível insuficiente (considerando lances ativos em outros leilões).');
+    }
+
+    auc.currentBid = bidAmount;
+    auc.minNextBid = bidAmount + Math.max(1500, Math.round(bidAmount * 0.06));
+    auc.highestBidderTeamId = team.id;
+    auc.highestBidderTag = team.tag;
+    auc.bidCount += 1;
+    // Anti-snipe protection: extend 45s if bid arrives in final minute
+    if (auc.endsAt - now < 60000) {
+      auc.endsAt = now + 45000;
+    }
+    this.saveNow();
+    return auc;
+  }
+
+  public challengeScrim(ownerUid: string, targetTeamId: string, mapName: CSMap) {
+    const team = this.getHumanTeam(ownerUid);
+    const target = this.world.teams[targetTeamId];
+    if (!target) throw new Error('Equipe adversária não encontrada.');
+    if (target.id === team.id) throw new Error('Você não pode desafiar sua própria equipe.');
+    if (!OFFICIAL_MAPS.includes(mapName)) throw new Error('Mapa oficial inválido.');
+
+    const now = Date.now();
+    const cooldownMs = 2 * 60 * 1000;
+    if (team.lastScrimAt && now - team.lastScrimAt < cooldownMs) {
+      const wait = Math.ceil((cooldownMs - (now - team.lastScrimAt)) / 1000);
+      throw new Error(`Aguarde ${wait}s para agendar um novo treino Scrim.`);
+    }
+    const alreadyPlaying = Object.values(this.world.matches).some(
+      (m) =>
+        m.status === 'live' &&
+        (m.teamAId === team.id || m.teamBId === team.id || m.teamAId === target.id || m.teamBId === target.id)
+    );
+    if (alreadyPlaying) {
+      throw new Error('Uma das equipes está com partida em andamento no servidor no momento.');
+    }
+
+    team.lastScrimAt = now;
+    const m = this.buildMatchObject({
+      tournamentId: 'scrim_network',
+      tournamentName: `Treino Scrim · ${mapName}`,
+      tournamentTier: 'Scrim',
+      stageLabel: 'Amistoso Tático MD1',
+      format: 'MD1',
+      teamAId: team.id,
+      teamBId: target.id,
+      scheduledAt: now + 5000,
+      forcedMap: mapName,
+    });
+    this.world.matches[m.id] = m;
+    this.saveNow();
+    return m;
+  }
+
+  // ===================== ADMIN CONTROL APIS =====================
+
+  private recordAdminLog(adminEmail: string, action: string, details: string) {
+    if (!this.world.adminLogs) this.world.adminLogs = [];
+    this.world.adminLogs.unshift({
+      id: uid('adm'),
+      adminEmail,
+      action,
+      details,
+      timestamp: Date.now(),
+    });
+    if (this.world.adminLogs.length > 40) {
+      this.world.adminLogs = this.world.adminLogs.slice(0, 40);
+    }
+  }
+
+  public adminSendFunds(params: {
+    adminEmail: string;
+    teamId: string;
+    amount: number;
+    mode: 'add' | 'set';
+    announceInNews?: boolean;
+    note?: string;
+  }) {
+    const team = this.world.teams[params.teamId];
+    if (!team) throw new Error('Equipe não encontrada.');
+    const rawAmount = Math.round(Number(params.amount));
+    if (!Number.isFinite(rawAmount)) {
+      throw new Error('Valor financeiro inválido.');
+    }
+    const previousCash = team.cash;
+    if (params.mode === 'set') {
+      if (rawAmount < 0) throw new Error('O caixa definido não pode ser negativo.');
+      team.cash = rawAmount;
+    } else {
+      team.cash = Math.max(0, team.cash + rawAmount);
+    }
+    const diff = team.cash - previousCash;
+
+    if (params.announceInNews && diff > 0) {
+      this.pushNews(
+        'MERCADO',
+        `Aporte Financeiro Confirmado: ${team.name} [${team.tag}] recebe $${diff.toLocaleString('pt-BR')}`,
+        params.note?.trim() ||
+          `A organização [${team.tag}] recebeu nova rodada de investimento administrativo e passa a operar com caixa de $${team.cash.toLocaleString('pt-BR')}.`,
+        [team.id]
+      );
+    }
+
+    this.recordAdminLog(
+      params.adminEmail,
+      params.mode === 'set' ? 'Definir Caixa' : 'Enviar Fundos',
+      `[${team.tag}] ${team.name}: ${diff >= 0 ? '+' : ''}$${diff.toLocaleString('pt-BR')} (Novo caixa: $${team.cash.toLocaleString('pt-BR')})${params.note ? ` · ${params.note}` : ''}`
+    );
+    this.saveNow();
+    return team;
+  }
+
+  public adminUpdateTeam(params: {
+    adminEmail: string;
+    teamId: string;
+    vrsPoints?: number;
+    division?: number;
+    chemistry?: number;
+    healRoster?: boolean;
+    maxHq?: boolean;
+    maxStaff?: boolean;
+    maxGear?: boolean;
+    setAllMapMastery?: number;
+  }) {
+    const team = this.world.teams[params.teamId];
+    if (!team) throw new Error('Equipe não encontrada.');
+
+    const changes: string[] = [];
+
+    if (params.vrsPoints !== undefined && Number.isFinite(Number(params.vrsPoints))) {
+      team.vrsPoints = clamp(Math.round(Number(params.vrsPoints)), 300, 5000);
+      this.recomputeVrsRanks();
+      changes.push(`VRS=${team.vrsPoints} (#${team.vrsRank})`);
+    }
+    if (params.division !== undefined && Number.isFinite(Number(params.division))) {
+      team.division = clamp(Math.round(Number(params.division)), 1, 5);
+      changes.push(`Div=${team.division}`);
+    }
+    if (params.chemistry !== undefined && Number.isFinite(Number(params.chemistry))) {
+      team.chemistry = clamp(Math.round(Number(params.chemistry)), 0, 100);
+      changes.push(`Química=${team.chemistry}%`);
+    }
+    if (params.setAllMapMastery !== undefined && Number.isFinite(Number(params.setAllMapMastery))) {
+      const mVal = clamp(Math.round(Number(params.setAllMapMastery)), 50, 99);
+      for (const mapName of OFFICIAL_MAPS) {
+        team.mapMastery[mapName] = mVal;
+      }
+      changes.push(`MapPool=${mVal}%`);
+    }
+    if (params.maxHq) {
+      team.hq = { bootcamp: 5, warRoom: 5, bioLab: 5, academyHub: 5, mediaHouse: 5 };
+      changes.push('QG Nv.5');
+    }
+    if (params.maxStaff) {
+      team.staff = { coachLevel: 3, analystLevel: 3, psychologistLevel: 3 };
+      changes.push('Staff Nv.3');
+    }
+
+    const roster = Object.values(this.world.players).filter((p) => p.teamId === team.id);
+    if (params.healRoster) {
+      roster.forEach((p) => {
+        p.fatigue = 0;
+        p.morale = 100;
+        p.injury = null;
+      });
+      changes.push('Elenco Curado/100% Moral');
+    }
+    if (params.maxGear) {
+      roster.forEach((p) => {
+        p.gear = {
+          mouseId: 'mouse_t3',
+          keyboardId: 'kb_t3',
+          headsetId: 'hs_t3',
+          monitorId: 'mon_t3',
+        };
+      });
+      changes.push('Setup T3 LAN');
+    }
+
+    if (changes.length === 0) {
+      throw new Error('Nenhuma alteração válida selecionada.');
+    }
+
+    this.recordAdminLog(
+      params.adminEmail,
+      'Editar Equipe',
+      `[${team.tag}] ${team.name}: ${changes.join(', ')}`
+    );
+    this.saveNow();
+    return { team, players: roster };
+  }
+
+  public adminUpdatePlayer(params: {
+    adminEmail: string;
+    playerId: string;
+    boostAllBy?: number;
+    heal?: boolean;
+    assignToTeamId?: string | null;
+    attributes?: Partial<PlayerAttributes>;
+  }) {
+    const pl = this.world.players[params.playerId];
+    if (!pl) throw new Error('Jogador não encontrado.');
+
+    const changes: string[] = [];
+
+    if (params.boostAllBy !== undefined && Number.isFinite(Number(params.boostAllBy))) {
+      const delta = clamp(Math.round(Number(params.boostAllBy)), -20, 25);
+      pl.attributes.aim = clamp(pl.attributes.aim + delta, 45, 99);
+      pl.attributes.reflex = clamp(pl.attributes.reflex + delta, 45, 99);
+      pl.attributes.gameSense = clamp(pl.attributes.gameSense + delta, 45, 99);
+      pl.attributes.utility = clamp(pl.attributes.utility + delta, 45, 99);
+      pl.attributes.clutch = clamp(pl.attributes.clutch + delta, 45, 99);
+      changes.push(`Atributos ${delta >= 0 ? '+' : ''}${delta}`);
+    }
+
+    if (params.attributes) {
+      const keys: (keyof PlayerAttributes)[] = ['aim', 'reflex', 'gameSense', 'utility', 'clutch'];
+      for (const k of keys) {
+        const val = params.attributes[k];
+        if (val !== undefined && Number.isFinite(Number(val))) {
+          pl.attributes[k] = clamp(Math.round(Number(val)), 45, 99);
+        }
+      }
+      changes.push('Atributos editados');
+    }
+
+    pl.overall = computeOverall(pl.attributes);
+    pl.marketValue = Math.round(Math.pow(Math.max(1, pl.overall - 48), 2.35) * 42 + pl.potential * 2500);
+
+    if (params.heal) {
+      pl.fatigue = 0;
+      pl.morale = 100;
+      pl.injury = null;
+      changes.push('Curado');
+    }
+
+    if (params.assignToTeamId !== undefined) {
+      if (params.assignToTeamId === null || params.assignToTeamId === '') {
+        pl.teamId = null;
+        pl.isStarter = false;
+        pl.listedForTransfer = false;
+        changes.push('Movido p/ Free Agent');
+      } else {
+        const target = this.world.teams[params.assignToTeamId];
+        if (!target) throw new Error('Equipe destino não encontrada.');
+        const targetRoster = Object.values(this.world.players).filter(
+          (p) => p.teamId === target.id && p.id !== pl.id
+        );
+        if (targetRoster.length >= 7) {
+          throw new Error(`${target.tag} já possui 7 jogadores. Dispense ou transfira um reserva antes.`);
+        }
+        pl.teamId = target.id;
+        pl.isStarter = targetRoster.filter((p) => p.isStarter).length < 5;
+        pl.listedForTransfer = false;
+        pl.isAcademy = false;
+        changes.push(`Transferido p/ [${target.tag}]`);
+      }
+    }
+
+    this.recordAdminLog(
+      params.adminEmail,
+      'Editar Jogador',
+      `${pl.nickname} (${pl.overall} OVR): ${changes.join(', ') || 'Atualizado'}`
+    );
+    this.saveNow();
+    return pl;
+  }
+
+  public adminCreateAuction(params: {
+    adminEmail: string;
+    baseOvr: number;
+    role: PlayerRole;
+    startBid: number;
+    durationMinutes: number;
+    nickname?: string;
+  }) {
+    const now = Date.now();
+    const ovr = clamp(Math.round(Number(params.baseOvr) || 86), 65, 96);
+    const validRole: PlayerRole = ROLES.includes(params.role) ? params.role : 'AWPer';
+    const durationMin = clamp(Math.round(Number(params.durationMinutes) || 15), 2, 120);
+
+    const star = createPlayer({
+      baseOvr: ovr,
+      role: validRole,
+      teamId: null,
+      isStarter: false,
+      age: randInt(19, 25),
+    });
+    if (params.nickname && params.nickname.trim().length >= 2) {
+      star.nickname = params.nickname.trim().slice(0, 24);
+    }
+    star.gear = {
+      mouseId: 'mouse_t3',
+      keyboardId: 'kb_t3',
+      headsetId: 'hs_t2',
+      monitorId: 'mon_t3',
+    };
+
+    const startBid = Math.max(5000, Math.round(Number(params.startBid) || star.marketValue));
+    const auc: PlayerAuction = {
+      id: uid('auc'),
+      player: star,
+      currentBid: startBid,
+      minNextBid: startBid,
+      highestBidderTeamId: null,
+      highestBidderTag: null,
+      startedAt: now,
+      endsAt: now + durationMin * 60 * 1000,
+      status: 'active',
+      bidCount: 0,
+    };
+    if (!this.world.auctions) this.world.auctions = [];
+    this.world.auctions.unshift(auc);
+
+    this.pushNews(
+      'MERCADO',
+      `LEILÃO ESPECIAL ADM: ${star.nickname} (${star.overall} OVR · ${star.role}) entra no mercado!`,
+      `Lance inicial de $${startBid.toLocaleString('pt-BR')} por ${durationMin} minutos com setup Pro/LAN equipado.`,
+      []
+    );
+    this.recordAdminLog(
+      params.adminEmail,
+      'Criar Leilão',
+      `${star.nickname} (${star.overall} OVR ${validRole}) · Inicial $${startBid.toLocaleString('pt-BR')} · ${durationMin}m`
+    );
+    this.saveNow();
+    return auc;
+  }
+
+  public adminSpawnTournament(
+    adminEmail: string,
+    tier: 'Open' | 'Brawl' | 'Showdown' | 'Masters' | 'RMR',
+    startNow: boolean
+  ) {
+    const now = Date.now();
+    const scheduledAt = startNow ? now : now + 2 * 60 * 1000;
+
+    if (tier === 'Open' || tier === 'Brawl') {
+      this.spawnOpenOrBrawlCup(tier, scheduledAt, startNow);
+    } else if (tier === 'Showdown' || tier === 'Masters') {
+      this.spawnShowdownOrMasters(tier, scheduledAt, startNow);
+    } else if (tier === 'RMR') {
+      const sortedVrs = Object.values(this.world.teams).sort((a, b) => a.vrsRank - b.vrsRank);
+      const rmrTeams = sortedVrs.slice(12, 20).map((t) => t.id);
+      const rmrId = uid('rmr');
+      const rmrTour: Tournament = {
+        id: rmrId,
+        name: `Major RMR Play-In ADM — Temp. ${this.world.seasonNumber}`,
+        tier: 'RMR',
+        format: 'Knockout',
+        matchFormat: 'MD3',
+        status: startNow ? 'live' : 'upcoming',
+        maxTeams: 8,
+        prizePool: 160000,
+        scheduledAt,
+        startedAt: startNow ? now : null,
+        finishedAt: null,
+        participantIds: rmrTeams,
+        swissTable: [],
+        swissRound: 0,
+        hasDoubleElim: false,
+        brackets: [],
+        winnerId: null,
+        description:
+          'Classificatória RMR Play-In convocada pela Administração: os 4 vencedores avançam ao Major Championship!',
+      };
+      if (startNow) {
+        this.spawnNextKnockoutRound(rmrTour, rmrTeams, now);
+      }
+      this.world.tournaments[rmrId] = rmrTour;
+      this.world.majorDirector = {
+        ...this.world.majorDirector,
+        status: 'rmr_live',
+        scheduledAt,
+        rmrTournamentId: rmrId,
+        invitedTeamIds: sortedVrs.slice(0, 12).map((t) => t.id),
+        rationale: 'Classificatória Major RMR Play-In iniciada pela Administração do servidor.',
+      };
+    } else {
+      throw new Error('Tier de campeonato inválido.');
+    }
+
+    this.recordAdminLog(
+      adminEmail,
+      'Criar Torneio',
+      `Tier ${tier} (${startNow ? 'Início Imediato' : 'Inscrições Abertas / Em Breve'})`
+    );
+    this.saveNow();
+  }
+
+  public adminControlMatch(
+    adminEmail: string,
+    matchId: string,
+    action: 'start_now' | 'advance_round' | 'finish_now'
+  ) {
+    const match = this.world.matches[matchId];
+    if (!match) throw new Error('Partida não encontrada.');
+    const now = Date.now();
+
+    if (match.status === 'finished') {
+      throw new Error('Esta partida já foi encerrada.');
+    }
+
+    if (action === 'start_now') {
+      if (match.status === 'scheduled') {
+        this.syncMatchPlayerStats(match);
+        match.status = 'live';
+        match.startedAt = now;
+        match.lastRoundAt = now - ROUND_DURATION_MS + 3000;
+        if (match.maps[0]) match.maps[0].status = 'live';
+      }
+    } else if (action === 'advance_round') {
+      if (match.status === 'scheduled') {
+        this.syncMatchPlayerStats(match);
+        match.status = 'live';
+        match.startedAt = now;
+        if (match.maps[0]) match.maps[0].status = 'live';
+      }
+      if (match.status === 'live') {
+        this.simulateSingleRound(match, now);
+      }
+    } else if (action === 'finish_now') {
+      if (match.status === 'scheduled') {
+        this.syncMatchPlayerStats(match);
+        match.status = 'live';
+        match.startedAt = now;
+        if (match.maps[0]) match.maps[0].status = 'live';
+      }
+      let safety = 0;
+      while (match.status === 'live' && safety < 180) {
+        this.simulateSingleRound(match, now + safety * ROUND_DURATION_MS);
+        safety++;
+      }
+    } else {
+      throw new Error('Ação de partida inválida.');
+    }
+
+    const tA = this.world.teams[match.teamAId]?.tag ?? match.teamAId;
+    const tB = this.world.teams[match.teamBId]?.tag ?? match.teamBId;
+    this.recordAdminLog(adminEmail, `Partida (${action})`, `${tA} vs ${tB} (${match.tournamentName})`);
+    this.saveNow();
+    return match;
+  }
+
+  public adminWorldAction(
+    adminEmail: string,
+    action: 'trigger_season_rollover' | 'spawn_free_agents' | 'heal_all_world' | 'publish_news',
+    payload?: { headline?: string; body?: string; category?: NewsItem['category'] }
+  ) {
+    const now = Date.now();
+    if (action === 'trigger_season_rollover') {
+      this.rolloverWeeklySeason(now);
+      this.recordAdminLog(adminEmail, 'Virada de Temporada', `Temporada ${this.world.seasonNumber} iniciada via ADM`);
+      return { ok: true, seasonNumber: this.world.seasonNumber };
+    }
+
+    if (action === 'spawn_free_agents') {
+      for (let i = 0; i < 8; i++) {
+        const pl = createPlayer({
+          baseOvr: randInt(74, 88),
+          role: pick(ROLES),
+          teamId: null,
+          isStarter: false,
+          age: randInt(18, 25),
+        });
+        this.world.players[pl.id] = pl;
+      }
+      this.pushNews(
+        'MERCADO',
+        'Nova safra de 8 Agentes Livres de alto nível chega ao mercado!',
+        'Novos talentos entre 74 e 88 OVR estão disponíveis para contratação imediata no Mercado de Transferências.',
+        []
+      );
+      this.recordAdminLog(adminEmail, 'Gerar Agentes Livres', '8 novos Free Agents (74–88 OVR) adicionados');
+      this.saveNow();
+      return { ok: true };
+    }
+
+    if (action === 'heal_all_world') {
+      let healed = 0;
+      for (const pl of Object.values(this.world.players)) {
+        if (pl.injury || pl.fatigue > 0) healed++;
+        pl.injury = null;
+        pl.fatigue = 0;
+        pl.morale = Math.max(pl.morale, 85);
+      }
+      this.recordAdminLog(adminEmail, 'Recuperação Global', `Fadiga zerada e lesões curadas (${healed} atletas)`);
+      this.saveNow();
+      return { ok: true, healed };
+    }
+
+    if (action === 'publish_news') {
+      const headline = payload?.headline?.trim();
+      const body = payload?.body?.trim();
+      if (!headline || headline.length < 4 || !body || body.length < 6) {
+        throw new Error('Informe título e corpo da notícia oficial.');
+      }
+      const cat: NewsItem['category'] =
+        payload?.category && ['MAJOR', 'ZEBRA', 'MERCADO', 'RANKING', 'TEMPORADA'].includes(payload.category)
+          ? payload.category
+          : 'TEMPORADA';
+      this.pushNews(cat, headline.slice(0, 120), body.slice(0, 500), [], now);
+      this.recordAdminLog(adminEmail, 'Publicar Notícia', headline.slice(0, 80));
+      this.saveNow();
+      return { ok: true };
+    }
+
+    throw new Error('Ação administrativa desconhecida.');
+  }
+}
+
+export const worldEngine = new CSWorldEngine();

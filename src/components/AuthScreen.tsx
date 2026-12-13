@@ -1,0 +1,399 @@
+import React, { useEffect, useState } from 'react';
+import {
+  authFetch,
+  loadManagerAccount,
+  logOut,
+  saveManagerAndClubToFirestore,
+  signInWithGoogle,
+} from '../lib/firebase.ts';
+import { TeamLogo } from './TeamLogo.tsx';
+import { Shield, AlertTriangle, LogOut } from 'lucide-react';
+
+interface AuthScreenProps {
+  existingUid: string | null;
+  existingEmail: string | null;
+  existingDisplayName?: string | null;
+  onNeedsTeamCreation: (displayName?: string | null) => void;
+  onComplete: () => void;
+  onClose?: () => void;
+}
+
+const COLOR_PRESETS = [
+  '#F59E0B',
+  '#10B981',
+  '#38BDF8',
+  '#E11D48',
+  '#EA580C',
+  '#2563EB',
+  '#A3E635',
+  '#14B8A6',
+];
+
+export const AuthScreen: React.FC<AuthScreenProps> = ({
+  existingUid,
+  existingEmail,
+  existingDisplayName,
+  onNeedsTeamCreation,
+  onComplete,
+  onClose,
+}) => {
+  const [managerName, setManagerName] = useState(existingDisplayName || '');
+  const [teamName, setTeamName] = useState('');
+  const [teamTag, setTeamTag] = useState('');
+  const [primaryColor, setPrimaryColor] = useState(COLOR_PRESETS[0]);
+  const [emblemStyle, setEmblemStyle] = useState(0);
+  const [busy, setBusy] = useState(false);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (existingDisplayName && !managerName) {
+      setManagerName(existingDisplayName);
+    }
+  }, [existingDisplayName, managerName]);
+
+  const createClubOnServerAndFirestore = async (
+    uid: string,
+    userEmail: string,
+    mgrName: string
+  ) => {
+    const cleanTag =
+      teamTag
+        .toUpperCase()
+        .replace(/[^A-Z0-9]/g, '')
+        .slice(0, 5) ||
+      teamName
+        .toUpperCase()
+        .replace(/[^A-Z0-9]/g, '')
+        .slice(0, 4) ||
+      'APEX';
+
+    const res = await authFetch('/api/auth/register-team', {
+      method: 'POST',
+      body: JSON.stringify({
+        managerName: mgrName,
+        teamName,
+        teamTag: cleanTag,
+        primaryColor,
+        emblemStyle,
+      }),
+    });
+    const data = await res.json();
+    if (!res.ok) {
+      throw new Error(data.error || 'Erro ao registrar organização no servidor.');
+    }
+
+    await saveManagerAndClubToFirestore({
+      uid,
+      email: userEmail,
+      managerName: mgrName,
+      teamId: data.team.id,
+      teamName: data.team.name,
+      teamTag: data.team.tag,
+      primaryColor,
+      emblemStyle,
+      division: data.team.division ?? 5,
+    });
+  };
+
+  const handleGoogleSignIn = async () => {
+    setBusy(true);
+    setErrorMsg(null);
+    try {
+      const cred = await signInWithGoogle();
+      let hasTeam = false;
+
+      try {
+        const mgr = await loadManagerAccount(cred.user.uid);
+        if (mgr) {
+          await authFetch('/api/auth/register-team', {
+            method: 'POST',
+            body: JSON.stringify({
+              managerName: mgr.managerName,
+              teamName: mgr.teamName,
+              teamTag: mgr.teamTag,
+              primaryColor: '#F59E0B',
+              emblemStyle: 0,
+            }),
+          });
+          hasTeam = true;
+        }
+      } catch {
+        // Fallback to server check below
+      }
+
+      if (!hasTeam) {
+        const worldRes = await authFetch('/api/world');
+        if (worldRes.ok) {
+          const worldData = await worldRes.json();
+          if (worldData?.myTeamId) {
+            hasTeam = true;
+          }
+        }
+      }
+
+      if (hasTeam) {
+        onComplete();
+      } else {
+        if (!managerName && cred.user.displayName) {
+          setManagerName(cred.user.displayName);
+        }
+        onNeedsTeamCreation(cred.user.displayName);
+      }
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : String(err);
+      if (msg.includes('popup-closed-by-user')) {
+        setErrorMsg('Login com Google cancelado antes da confirmação.');
+      } else {
+        setErrorMsg(msg || 'Falha ao autenticar com Google.');
+      }
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleCreateTeam = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!existingUid) return;
+
+    setBusy(true);
+    setErrorMsg(null);
+
+    try {
+      if (managerName.trim().length < 2) {
+        throw new Error('Informe o nome do manager (mínimo 2 caracteres).');
+      }
+      if (teamName.trim().length < 2) {
+        throw new Error('Informe o nome da equipe (mínimo 2 caracteres).');
+      }
+      await createClubOnServerAndFirestore(
+        existingUid,
+        existingEmail || 'manager@apexcs.gg',
+        managerName.trim()
+      );
+      onComplete();
+    } catch (err: unknown) {
+      setErrorMsg(err instanceof Error ? err.message : 'Erro ao criar organização.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleSwitchGoogleAccount = async () => {
+    setBusy(true);
+    setErrorMsg(null);
+    try {
+      await logOut();
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div className="fixed inset-0 z-50 bg-[#0B0E14]/95 backdrop-blur-sm flex items-center justify-center p-4 overflow-y-auto">
+      <div className="max-w-4xl w-full bg-[#131924] border border-slate-800 rounded-lg overflow-hidden grid grid-cols-1 lg:grid-cols-12">
+        {/* Left Visual Showcase */}
+        <div className="lg:col-span-5 relative min-h-[240px] flex flex-col justify-between p-6 bg-[#0F141E] border-b lg:border-b-0 lg:border-r border-slate-800">
+          <img
+            src="/src/assets/images/manager_avatar_default_1797115623125.jpg"
+            alt="Head Coach e Manager de Esports"
+            referrerPolicy="no-referrer"
+            className="absolute inset-0 w-full h-full object-cover opacity-35"
+          />
+          <div className="absolute inset-0 bg-gradient-to-t from-[#0B0E14] via-[#0B0E14]/75 to-transparent" />
+          <div className="relative z-10 flex items-center justify-between gap-2">
+            <span className="font-display text-2xl font-bold tracking-wide text-white">
+              ApexCS Manager
+            </span>
+            {onClose && (
+              <button
+                type="button"
+                onClick={onClose}
+                className="text-xs text-slate-400 hover:text-white underline whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                Voltar ao modo espectador
+              </button>
+            )}
+          </div>
+
+          <div className="relative z-10 space-y-3 mt-12">
+            <h2 className="text-3xl font-display font-bold text-white leading-tight text-balance">
+              Assuma o comando da sua própria organização de Counter-Strike
+            </h2>
+            <p className="text-xs text-slate-300 leading-relaxed">
+              Entre no ecossistema 24/7 com 80 equipes distribuídas em 5 divisões, mercado de transferências ativo e partidas MR12 processadas em tempo real no servidor.
+            </p>
+            <div className="pt-2 border-t border-slate-800/80 flex items-center gap-3 text-xs text-slate-400 font-mono">
+              <span>5 Divisões</span>
+              <span>·</span>
+              <span>MR12 + OT</span>
+              <span>·</span>
+              <span>Horário BRT</span>
+            </div>
+          </div>
+        </div>
+
+        {/* Right Content */}
+        <div className="lg:col-span-7 p-6 sm:p-8 flex flex-col justify-center space-y-5">
+          {errorMsg && (
+            <div className="bg-rose-950/50 border border-rose-800/70 rounded p-3 text-xs text-rose-200 flex items-start gap-2">
+              <AlertTriangle className="w-4 h-4 text-rose-400 shrink-0 mt-0.5" />
+              <span>{errorMsg}</span>
+            </div>
+          )}
+
+          {!existingUid ? (
+            <div className="space-y-6 py-4">
+              <div className="space-y-2">
+                <h3 className="text-2xl font-display font-bold text-white">
+                  Entrar ou Criar Organização
+                </h3>
+                <p className="text-sm text-slate-400 leading-relaxed">
+                  Acesse rapidamente com sua conta Google. Novos managers são levados direto para a criação do time na Divisão 5; quem já possui equipe entra direto no painel.
+                </p>
+              </div>
+
+              <button
+                type="button"
+                disabled={busy}
+                onClick={handleGoogleSignIn}
+                className="w-full flex items-center justify-center gap-3 py-3 px-5 bg-amber-500 hover:bg-amber-400 disabled:opacity-50 text-slate-950 font-semibold text-sm rounded transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                <svg className="w-4 h-4 shrink-0" viewBox="0 0 24 24" aria-hidden="true">
+                  <path
+                    fill="#0F172A"
+                    d="M21.35 11.1H12.18v2.98h5.27c-.23 1.47-1.68 4.3-5.27 4.3-3.17 0-5.76-2.63-5.76-5.88s2.59-5.88 5.76-5.88c1.81 0 3.02.77 3.71 1.44l2.53-2.44C16.8 4.1 14.7 3.2 12.18 3.2 7.1 3.2 3 7.35 3 12.5s4.1 9.3 9.18 9.3c5.3 0 8.82-3.73 8.82-8.98 0-.6-.06-1.18-.15-1.72Z"
+                  />
+                </svg>
+                <span>{busy ? 'Conectando com Google...' : 'Continuar com Google'}</span>
+              </button>
+
+              <div className="bg-[#0B0E14] border border-slate-800 rounded p-3 text-xs text-slate-400 space-y-1">
+                <div className="text-slate-200 font-medium">Como funciona o acesso:</div>
+                <div>· Primeiro acesso: você escolhe o nome do manager, nome do time, tag e escudo.</div>
+                <div>· Conta já cadastrada: carregamento automático do seu elenco, caixa e partidas.</div>
+              </div>
+            </div>
+          ) : (
+            <form onSubmit={handleCreateTeam} className="space-y-4">
+              <div className="flex flex-wrap items-start justify-between gap-2">
+                <div>
+                  <h3 className="text-2xl font-display font-bold text-white">
+                    Crie sua Organização na Divisão 5
+                  </h3>
+                  <p className="text-xs text-slate-400 mt-1">
+                    Conectado como <span className="text-slate-200 font-medium">{existingEmail || 'conta Google'}</span>. Defina os dados do seu clube para estrear na liga.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={handleSwitchGoogleAccount}
+                  className="inline-flex items-center gap-1.5 text-xs text-slate-400 hover:text-white whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  <LogOut className="w-3.5 h-3.5" />
+                  <span>Trocar conta</span>
+                </button>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-2 border-t border-slate-800">
+                <div className="sm:col-span-1">
+                  <label className="block text-xs font-medium text-slate-400 mb-1">
+                    Nome do Manager
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    maxLength={40}
+                    value={managerName}
+                    onChange={(e) => setManagerName(e.target.value)}
+                    placeholder="Ex: zewsBR"
+                    className="w-full bg-[#0B0E14] border border-slate-800 rounded px-3 py-2 text-sm text-white focus:outline-none focus:border-amber-500"
+                  />
+                </div>
+                <div className="sm:col-span-1">
+                  <label className="block text-xs font-medium text-slate-400 mb-1">
+                    Nome do Time
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    maxLength={40}
+                    value={teamName}
+                    onChange={(e) => setTeamName(e.target.value)}
+                    placeholder="Ex: Rio Strikers"
+                    className="w-full bg-[#0B0E14] border border-slate-800 rounded px-3 py-2 text-sm text-white focus:outline-none focus:border-amber-500"
+                  />
+                </div>
+                <div className="sm:col-span-1">
+                  <label className="block text-xs font-medium text-slate-400 mb-1">
+                    Tag (2–5 letras)
+                  </label>
+                  <input
+                    type="text"
+                    maxLength={5}
+                    value={teamTag}
+                    onChange={(e) => setTeamTag(e.target.value.toUpperCase())}
+                    placeholder="RIO"
+                    className="w-full bg-[#0B0E14] border border-slate-800 rounded px-3 py-2 text-sm font-mono text-white uppercase focus:outline-none focus:border-amber-500"
+                  />
+                </div>
+              </div>
+
+              {/* Crest Preview + Color & Emblem selector */}
+              <div className="flex flex-wrap items-center justify-between gap-4 bg-[#0B0E14] border border-slate-800 rounded p-3">
+                <div className="flex items-center gap-3">
+                  <TeamLogo
+                    tag={teamTag || teamName.slice(0, 4) || 'CLUB'}
+                    primaryColor={primaryColor}
+                    emblemStyle={emblemStyle}
+                    size={44}
+                  />
+                  <div>
+                    <div className="text-sm font-semibold text-white">
+                      {teamName || 'Sua Organização'}
+                    </div>
+                    <div className="text-xs text-slate-400">
+                      Estreia na Divisão 5 · $185.000 de caixa inicial
+                    </div>
+                  </div>
+                </div>
+                <div className="flex items-center gap-3">
+                  <div className="flex items-center gap-1.5">
+                    {COLOR_PRESETS.map((c) => (
+                      <button
+                        key={c}
+                        type="button"
+                        onClick={() => setPrimaryColor(c)}
+                        aria-label={`Selecionar cor ${c}`}
+                        className={`w-5 h-5 rounded border transition-transform cursor-pointer ${
+                          primaryColor === c ? 'border-white scale-110' : 'border-slate-700'
+                        }`}
+                        style={{ backgroundColor: c }}
+                      />
+                    ))}
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setEmblemStyle((prev) => (prev + 1) % 6)}
+                    className="px-2.5 py-1 text-xs font-medium bg-[#151C28] border border-slate-700 rounded text-slate-200 hover:border-amber-500 whitespace-nowrap shrink-0 cursor-pointer"
+                  >
+                    Mudar Escudo
+                  </button>
+                </div>
+              </div>
+
+              <button
+                type="submit"
+                disabled={busy}
+                className="w-full flex items-center justify-center gap-2 py-2.5 px-4 bg-amber-500 hover:bg-amber-400 disabled:opacity-50 text-slate-950 font-semibold text-sm rounded transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                <Shield className="w-4 h-4" />
+                <span>{busy ? 'Fundando organização...' : 'Fundar Organização e Entrar na Liga'}</span>
+              </button>
+            </form>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+};

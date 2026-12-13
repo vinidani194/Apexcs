@@ -1,0 +1,542 @@
+import React, { useMemo, useState } from 'react';
+import { Match, Team, Tournament, WorldSnapshot } from '../../types/game.ts';
+import { TeamLogo } from '../TeamLogo.tsx';
+import { BracketTree } from '../BracketTree.tsx';
+import { authFetch } from '../../lib/firebase.ts';
+import { Trophy, Calendar, Users, Cpu } from 'lucide-react';
+
+interface TournamentsViewProps {
+  world: WorldSnapshot;
+  teamsMap: Record<string, Team>;
+  onOpenMatch: (matchId: string) => void;
+  onRefresh: () => void;
+}
+
+function formatBrt(ts: number): string {
+  const d = new Date(ts - 3 * 3600 * 1000);
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return `${pad(d.getUTCDate())}/${pad(d.getUTCMonth() + 1)} ${pad(d.getUTCHours())}:${pad(d.getUTCMinutes())} BRT`;
+}
+
+export const TournamentsView: React.FC<TournamentsViewProps> = ({
+  world,
+  teamsMap,
+  onOpenMatch,
+  onRefresh,
+}) => {
+  const [subTab, setSubTab] = useState<'divisions' | 'cups' | 'director'>('divisions');
+  const [selectedDiv, setSelectedDiv] = useState<number>(
+    world.myTeamId && teamsMap[world.myTeamId] ? teamsMap[world.myTeamId].division : 1
+  );
+  const [selectedCupId, setSelectedCupId] = useState<string | null>(null);
+  const [feedback, setFeedback] = useState<string | null>(null);
+
+  const divTeams = world.teams
+    .filter((t) => t.division === selectedDiv)
+    .sort(
+      (a, b) =>
+        b.divisionPoints - a.divisionPoints ||
+        b.divisionRoundsWon - b.divisionRoundsLost - (a.divisionRoundsWon - a.divisionRoundsLost) ||
+        b.vrsPoints - a.vrsPoints
+    );
+
+  const divTournament = world.tournaments.find(
+    (t) => t.tier === 'Divisão' && t.divisionFilter === selectedDiv && t.status !== 'finished'
+  );
+
+  const cups = world.tournaments.filter((t) => t.tier !== 'Divisão');
+  const activeCup: Tournament | undefined =
+    cups.find((c) => c.id === selectedCupId) ?? cups[0];
+
+  const matchesMap = useMemo(() => {
+    const map: Record<string, Match> = {};
+    for (const m of world.upcomingMatches) map[m.id] = m;
+    for (const m of world.recentMatches) map[m.id] = m;
+    for (const m of world.liveMatches) map[m.id] = m;
+    return map;
+  }, [world.liveMatches, world.recentMatches, world.upcomingMatches]);
+
+  const handleJoinCup = async (tournamentId: string) => {
+    setFeedback(null);
+    try {
+      const res = await authFetch('/api/tournaments/join', {
+        method: 'POST',
+        body: JSON.stringify({ tournamentId }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Não foi possível inscrever.');
+      setFeedback('Inscrição confirmada no torneio!');
+      onRefresh();
+    } catch (err: unknown) {
+      setFeedback(err instanceof Error ? err.message : 'Erro ao inscrever equipe.');
+    }
+  };
+
+  return (
+    <div className="space-y-6">
+      <div className="flex flex-wrap items-center justify-between gap-4">
+        <div>
+          <h1 className="text-3xl font-display font-bold text-white">
+            Campeonatos, Divisões & Major
+          </h1>
+          <p className="text-sm text-slate-400 mt-1">
+            Pontos corridos em 5 divisões (16 times cada) · Copas fixas e contínuas 24/7 no Horário de Brasília.
+          </p>
+        </div>
+
+        <div className="flex items-center gap-1 p-1 bg-[#121722] border border-slate-800 rounded-md">
+          <button
+            onClick={() => setSubTab('divisions')}
+            className={`px-3.5 py-1.5 text-xs font-semibold rounded transition-colors whitespace-nowrap shrink-0 ${
+              subTab === 'divisions'
+                ? 'bg-amber-500 text-slate-950'
+                : 'text-slate-400 hover:text-white'
+            }`}
+          >
+            5 Divisões (Pontos Corridos)
+          </button>
+          <button
+            onClick={() => setSubTab('cups')}
+            className={`px-3.5 py-1.5 text-xs font-semibold rounded transition-colors whitespace-nowrap shrink-0 ${
+              subTab === 'cups'
+                ? 'bg-amber-500 text-slate-950'
+                : 'text-slate-400 hover:text-white'
+            }`}
+          >
+            Copas Diárias & Major
+          </button>
+          <button
+            onClick={() => setSubTab('director')}
+            className={`px-3.5 py-1.5 text-xs font-semibold rounded transition-colors whitespace-nowrap shrink-0 ${
+              subTab === 'director'
+                ? 'bg-amber-500 text-slate-950'
+                : 'text-slate-400 hover:text-white'
+            }`}
+          >
+            IA Diretora & Hall da Fama
+          </button>
+        </div>
+      </div>
+
+      {feedback && (
+        <div className="bg-[#151C28] border border-amber-500/40 rounded px-4 py-2.5 text-xs text-amber-300">
+          {feedback}
+        </div>
+      )}
+
+      {subTab === 'divisions' && (
+        <div className="space-y-5">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-center gap-1 p-1 bg-[#121722] border border-slate-800 rounded-md">
+              {[1, 2, 3, 4, 5].map((d) => (
+                <button
+                  key={d}
+                  onClick={() => setSelectedDiv(d)}
+                  className={`px-3.5 py-1.5 text-xs font-semibold rounded transition-colors whitespace-nowrap shrink-0 ${
+                    selectedDiv === d
+                      ? 'bg-[#1E293B] text-amber-400 border border-amber-500/40'
+                      : 'text-slate-400 hover:text-white'
+                  }`}
+                >
+                  Divisão {d}
+                </button>
+              ))}
+            </div>
+            <div className="text-xs font-mono text-slate-400">
+              Vitória = 3 pts · Top 2 sobem · 2 piores caem · Top 3 ganham bônus VRS
+            </div>
+          </div>
+
+          <div className="bg-[#121722] border border-slate-800 rounded-lg overflow-hidden">
+            <div className="overflow-x-auto">
+              <table className="w-full text-left border-collapse">
+                <thead>
+                  <tr className="border-b border-slate-800 bg-[#0F141D] text-[11px] font-mono text-slate-400">
+                    <th className="py-3 px-4">#</th>
+                    <th className="py-3 px-3">Organização</th>
+                    <th className="py-3 px-3 text-right">J</th>
+                    <th className="py-3 px-3 text-right">V</th>
+                    <th className="py-3 px-3 text-right">D</th>
+                    <th className="py-3 px-3 text-right">SG</th>
+                    <th className="py-3 px-3 text-right">VRS</th>
+                    <th className="py-3 px-4 text-right">PTS</th>
+                    <th className="py-3 px-4 text-right">Zona</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-800/70 text-xs font-mono">
+                  {divTeams.map((team, idx) => {
+                    const pos = idx + 1;
+                    const sg = team.divisionRoundsWon - team.divisionRoundsLost;
+                    const isPromote = pos <= 2 && selectedDiv > 1;
+                    const isChamp = pos === 1 && selectedDiv === 1;
+                    const isRelegate = pos >= 15 && selectedDiv < 5;
+                    const isMine = team.id === world.myTeamId;
+
+                    return (
+                      <tr
+                        key={team.id}
+                        className={`hover:bg-slate-800/30 transition-colors ${
+                          isMine ? 'bg-amber-500/10' : ''
+                        }`}
+                      >
+                        <td className="py-2.5 px-4 text-slate-400">{pos}</td>
+                        <td className="py-2.5 px-3 font-sans">
+                          <div className="flex items-center gap-2.5">
+                            <TeamLogo
+                              tag={team.tag}
+                              primaryColor={team.primaryColor}
+                              secondaryColor={team.secondaryColor}
+                              emblemStyle={team.emblemStyle}
+                              size={24}
+                            />
+                            <span className="font-semibold text-white">
+                              {team.name}
+                            </span>
+                            {isMine && (
+                              <span className="text-[11px] font-mono text-amber-400">
+                                (Seu Time)
+                              </span>
+                            )}
+                          </div>
+                        </td>
+                        <td className="py-2.5 px-3 text-right text-slate-300">{team.divisionPlayed}</td>
+                        <td className="py-2.5 px-3 text-right text-emerald-400">{team.divisionWins}</td>
+                        <td className="py-2.5 px-3 text-right text-rose-400">{team.divisionLosses}</td>
+                        <td className="py-2.5 px-3 text-right text-slate-300">
+                          {sg >= 0 ? `+${sg}` : sg}
+                        </td>
+                        <td className="py-2.5 px-3 text-right text-slate-400">#{team.vrsRank}</td>
+                        <td className="py-2.5 px-4 text-right font-bold text-white">
+                          {team.divisionPoints}
+                        </td>
+                        <td className="py-2.5 px-4 text-right">
+                          {isChamp ? (
+                            <span className="text-amber-400">Título + VRS</span>
+                          ) : isPromote ? (
+                            <span className="text-emerald-400">Acesso Div. {selectedDiv - 1}</span>
+                          ) : isRelegate ? (
+                            <span className="text-rose-400">Rebaixamento</span>
+                          ) : pos <= 3 ? (
+                            <span className="text-sky-400">Bônus Top 3</span>
+                          ) : (
+                            <span className="text-slate-600">—</span>
+                          )}
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          </div>
+
+          {divTournament && (
+            <div className="bg-[#121722] border border-slate-800 rounded-lg p-5 space-y-4">
+              <div className="flex items-center justify-between">
+                <h3 className="text-lg font-display font-bold text-white">
+                  Jogos da Divisão {selectedDiv} — Ao Vivo & Próximas Rodadas
+                </h3>
+                <span className="text-xs font-mono text-slate-400">
+                  15 rodadas semanais
+                </span>
+              </div>
+              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-3">
+                {[
+                  ...world.liveMatches.filter((m) => m.tournamentId === divTournament.id),
+                  ...world.upcomingMatches.filter((m) => m.tournamentId === divTournament.id),
+                ]
+                  .slice(0, 8)
+                  .map((m) => {
+                    const activeMap = m.maps[m.currentMapIndex] ?? m.maps[0];
+                    return (
+                      <button
+                        key={m.id}
+                        onClick={() => onOpenMatch(m.id)}
+                        className="text-left bg-[#0B0E14] hover:bg-[#161E2B] border border-slate-800 rounded p-3 space-y-1.5 transition-colors cursor-pointer"
+                      >
+                        <div className="flex items-center justify-between text-[11px] font-mono">
+                          <span className={m.status === 'live' ? 'text-rose-400 font-semibold' : 'text-amber-400'}>
+                            {m.status === 'live'
+                              ? `AO VIVO · R${activeMap?.currentRound ?? 0}`
+                              : m.stageLabel}
+                          </span>
+                          <span className="text-slate-500">
+                            {m.status === 'live' ? activeMap?.mapName : formatBrt(m.scheduledAt)}
+                          </span>
+                        </div>
+                        <div className="flex items-center justify-between text-xs font-semibold text-white">
+                          <span>
+                            {teamsMap[m.teamAId]?.tag} vs {teamsMap[m.teamBId]?.tag}
+                          </span>
+                          {m.status !== 'scheduled' && (
+                            <span className="font-mono font-bold text-amber-400 tabular-nums">
+                              {activeMap?.scoreA ?? 0} : {activeMap?.scoreB ?? 0}
+                            </span>
+                          )}
+                        </div>
+                      </button>
+                    );
+                  })}
+              </div>
+            </div>
+          )}
+        </div>
+      )}
+
+      {subTab === 'cups' && (
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+          {/* Left: Cup List + Fixed BRT Schedule */}
+          <div className="lg:col-span-4 space-y-4">
+            <div className="bg-[#121722] border border-slate-800 rounded-lg p-4 space-y-2">
+              <div className="text-xs font-semibold text-amber-400 flex items-center gap-1.5">
+                <Calendar className="w-3.5 h-3.5" />
+                Grade Fixa Diária (Horário de Brasília - UTC-3)
+              </div>
+              <div className="text-xs font-mono text-slate-300 space-y-1">
+                <div>02:00 BRT · Open Sprint (Eliminatória Simples)</div>
+                <div>09:00 BRT · Open Morning (Div 3–5)</div>
+                <div>14:00 BRT · Brawl Series (Chave Winner & Lower)</div>
+                <div>19:00 BRT · Showdown (Suíça 3V/3D + Winner & Lower)</div>
+                <div>22:00 BRT · Masters Top 16 (Suíça 3V/3D + Winner & Lower)</div>
+              </div>
+            </div>
+
+            <div className="bg-[#121722] border border-slate-800 rounded-lg divide-y divide-slate-800/70">
+              {cups.map((c) => (
+                <button
+                  key={c.id}
+                  onClick={() => setSelectedCupId(c.id)}
+                  className={`w-full text-left p-4 hover:bg-slate-800/30 transition-colors space-y-1 cursor-pointer ${
+                    activeCup?.id === c.id ? 'bg-[#18202E]' : ''
+                  }`}
+                >
+                  <div className="flex items-center justify-between text-xs font-mono">
+                    <span
+                      className={
+                        c.status === 'live'
+                          ? 'text-rose-400 font-semibold'
+                          : c.status === 'upcoming'
+                          ? 'text-amber-400'
+                          : 'text-slate-500'
+                      }
+                    >
+                      {c.status === 'live'
+                        ? 'AO VIVO'
+                        : c.status === 'upcoming'
+                        ? 'INSCRIÇÕES / EM BREVE'
+                        : 'ENCERRADO'}
+                    </span>
+                    <span className="text-slate-400">${c.prizePool.toLocaleString('pt-BR')}</span>
+                  </div>
+                  <div className="text-sm font-semibold text-white">{c.name}</div>
+                  <div className="text-[11px] font-mono text-slate-400">
+                    {c.tier} · {c.hasDoubleElim ? 'Winner & Lower' : c.format} · {formatBrt(c.scheduledAt)}
+                  </div>
+                </button>
+              ))}
+            </div>
+          </div>
+
+          {/* Right: Active Cup Details (Swiss 3V/3D + Classic Winner/Lower Bracket Tree) */}
+          <div className="lg:col-span-8">
+            {activeCup ? (
+              <div className="bg-[#121722] border border-slate-800 rounded-lg p-6 space-y-5">
+                <div className="flex flex-wrap items-start justify-between gap-4">
+                  <div className="space-y-1">
+                    <div className="text-xs font-mono text-amber-400">
+                      {activeCup.tier} ·{' '}
+                      {activeCup.swissTable.length > 0
+                        ? `Fase Suíça (${activeCup.winsToQualify ?? 3}V/${activeCup.lossesToEliminate ?? 3}D) + Winner & Lower`
+                        : activeCup.hasDoubleElim
+                        ? 'Chaveamento Duplo (Winner & Lower)'
+                        : 'Eliminatória Simples'}{' '}
+                      · {activeCup.matchFormat}
+                    </div>
+                    <h2 className="text-2xl font-display font-bold text-white">
+                      {activeCup.name}
+                    </h2>
+                    <p className="text-xs text-slate-400">{activeCup.description}</p>
+                  </div>
+                  {world.myTeamId &&
+                    activeCup.status === 'upcoming' &&
+                    activeCup.tier !== 'Major' &&
+                    activeCup.tier !== 'Masters' &&
+                    !activeCup.participantIds.includes(world.myTeamId) && (
+                      <button
+                        onClick={() => handleJoinCup(activeCup.id)}
+                        className="px-4 py-2 bg-amber-500 hover:bg-amber-400 text-slate-950 font-semibold text-xs rounded transition-colors whitespace-nowrap shrink-0"
+                      >
+                        Inscrever Meu Time
+                      </button>
+                    )}
+                </div>
+
+                <div className="flex flex-wrap items-center gap-4 text-xs font-mono text-slate-300 border-y border-slate-800 py-3">
+                  <span>Premiação: ${activeCup.prizePool.toLocaleString('pt-BR')}</span>
+                  <span>·</span>
+                  <span>Equipes: {activeCup.participantIds.length}/{activeCup.maxTeams}</span>
+                  <span>·</span>
+                  <span>Início: {formatBrt(activeCup.scheduledAt)}</span>
+                </div>
+
+                {(activeCup.bracketSlots && activeCup.bracketSlots.length > 0) ||
+                activeCup.swissTable.length > 0 ? (
+                  <BracketTree
+                    key={activeCup.id}
+                    tournament={activeCup}
+                    teamsMap={teamsMap}
+                    matchesMap={matchesMap}
+                    myTeamId={world.myTeamId}
+                    onOpenMatch={onOpenMatch}
+                  />
+                ) : activeCup.brackets.length > 0 ? (
+                  <div className="space-y-3">
+                    <h3 className="text-sm font-semibold text-white">Chaves & Confrontos</h3>
+                    {activeCup.brackets.map((br) => (
+                      <div key={br.name} className="space-y-2">
+                        <div className="text-xs font-mono text-amber-400">{br.name}</div>
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                          {br.matchIds.map((mid) => {
+                            const m = matchesMap[mid];
+                            if (!m) return null;
+                            const activeMap = m.maps[m.currentMapIndex] ?? m.maps[0];
+                            const scoreDisplay =
+                              m.status === 'scheduled'
+                                ? formatBrt(m.scheduledAt)
+                                : m.status === 'live'
+                                ? `${activeMap?.scoreA ?? 0}:${activeMap?.scoreB ?? 0} (R${activeMap?.currentRound ?? 0})`
+                                : m.format === 'MD3'
+                                ? `${m.mapsWonA}-${m.mapsWonB}`
+                                : `${m.maps[0]?.scoreA ?? 0}:${m.maps[0]?.scoreB ?? 0}`;
+                            return (
+                              <button
+                                key={mid}
+                                onClick={() => onOpenMatch(mid)}
+                                className="text-left bg-[#0B0E14] hover:bg-[#161E2B] border border-slate-800 rounded p-3 flex items-center justify-between text-xs cursor-pointer"
+                              >
+                                <span className="font-semibold text-white">
+                                  {teamsMap[m.teamAId]?.tag} vs {teamsMap[m.teamBId]?.tag}
+                                </span>
+                                <span
+                                  className={`font-mono font-semibold tabular-nums ${
+                                    m.status === 'live' ? 'text-rose-400' : 'text-amber-400'
+                                  }`}
+                                >
+                                  {scoreDisplay}
+                                </span>
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                ) : (
+                  <div className="space-y-2">
+                    <div className="text-xs font-semibold text-slate-300 flex items-center gap-1.5">
+                      <Users className="w-3.5 h-3.5 text-amber-400" />
+                      Equipes Confirmadas
+                    </div>
+                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                      {activeCup.participantIds.map((id) => {
+                        const t = teamsMap[id];
+                        if (!t) return null;
+                        return (
+                          <div
+                            key={id}
+                            className="bg-[#0B0E14] border border-slate-800 rounded p-2.5 flex items-center gap-2 text-xs"
+                          >
+                            <TeamLogo
+                              tag={t.tag}
+                              primaryColor={t.primaryColor}
+                              emblemStyle={t.emblemStyle}
+                              size={22}
+                            />
+                            <span className="text-slate-200 font-medium truncate">
+                              {t.name}
+                            </span>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
+              </div>
+            ) : null}
+          </div>
+        </div>
+      )}
+
+      {subTab === 'director' && (
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+          <div className="lg:col-span-5 bg-[#121722] border border-slate-800 rounded-lg p-6 space-y-5">
+            <div className="flex items-center gap-3">
+              <img
+                src="/src/assets/images/trophy_major_cup_1797115623531.jpg"
+                alt="Troféu Oficial ApexCS Major"
+                referrerPolicy="no-referrer"
+                className="w-20 h-20 rounded-md object-cover border border-slate-700"
+              />
+              <div>
+                <div className="text-xs font-mono text-amber-400 flex items-center gap-1.5">
+                  <Cpu className="w-3.5 h-3.5" />
+                  IA Diretora de Eventos
+                </div>
+                <h2 className="text-2xl font-display font-bold text-white">
+                  Agendamento Autônomo do Major
+                </h2>
+              </div>
+            </div>
+            <p className="text-xs text-slate-300 leading-relaxed">
+              {world.majorDirector.rationale}
+            </p>
+            <div className="grid grid-cols-2 gap-3 font-mono text-xs bg-[#0B0E14] border border-slate-800 rounded p-3">
+              <div>
+                <div className="text-slate-500">ESTABILIDADE VRS</div>
+                <div className="text-lg font-bold text-emerald-400">
+                  {world.majorDirector.stabilityScore}%
+                </div>
+              </div>
+              <div>
+                <div className="text-slate-500">TEMPORADA</div>
+                <div className="text-lg font-bold text-white">
+                  {world.majorDirector.seasonProgressPct}%
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div className="lg:col-span-7 bg-[#121722] border border-slate-800 rounded-lg overflow-hidden">
+            <div className="px-5 py-4 border-b border-slate-800 flex items-center gap-2">
+              <Trophy className="w-4 h-4 text-amber-400" />
+              <h2 className="text-xl font-display font-bold text-white">
+                Hall da Fama das Temporadas
+              </h2>
+            </div>
+            <div className="divide-y divide-slate-800/70">
+              {world.hallOfFame.map((entry) => (
+                <div key={entry.seasonNumber} className="p-5 space-y-2 text-xs">
+                  <div className="flex items-center justify-between font-mono">
+                    <span className="text-amber-400 font-semibold">
+                      Temporada {entry.seasonNumber}
+                    </span>
+                    <span className="text-slate-500">{formatBrt(entry.endedAt)}</span>
+                  </div>
+                  <div className="text-sm font-semibold text-white">
+                    Campeão Divisão 1: {entry.div1ChampionName} [{entry.div1ChampionTag}]
+                    {entry.majorChampionName
+                      ? ` · Major: ${entry.majorChampionName} [${entry.majorChampionTag}]`
+                      : ''}
+                  </div>
+                  <div className="font-mono text-slate-400">
+                    MVP: {entry.mvpNickname} [{entry.mvpTeamTag}] (Rating {entry.mvpRating})
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+};
