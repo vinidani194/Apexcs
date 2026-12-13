@@ -1,3 +1,4 @@
+import crypto from 'crypto';
 import fs from 'fs';
 import path from 'path';
 import {
@@ -8,6 +9,9 @@ import {
   CSMap,
   CTFocus,
   ClubStoreItemId,
+  GEAR_CRATE_CATALOG,
+  GearCrateSpec,
+  GearInventoryItem,
   HQ_BUILDINGS_CATALOG,
   HQBuildingKey,
   HallOfFameEntry,
@@ -18,6 +22,7 @@ import {
   NewsItem,
   OFFICIAL_MAPS,
   PERIPHERAL_CATALOG,
+  PeripheralSpec,
   Player,
   PlayerAttributes,
   PlayerAuction,
@@ -33,6 +38,7 @@ import {
   TeamHQ,
   TeamSponsor,
   TeamStaff,
+  TeamTournamentRecord,
   Tournament,
   TournamentTier,
   TrainingFocus,
@@ -334,6 +340,11 @@ export class CSWorldEngine {
             parsed.version = 3;
             this.world = parsed;
             this.upgradeWorldToV3(Date.now());
+          }
+          if ((parsed.version ?? 3) < 4) {
+            parsed.version = 4;
+            this.world = parsed;
+            this.upgradeWorldToV4(Date.now());
             this.saveNow(this.world);
             return this.world;
           }
@@ -346,6 +357,133 @@ export class CSWorldEngine {
     const fresh = this.bootstrapWorld(Date.now());
     this.saveNow(fresh);
     return fresh;
+  }
+
+  private upgradeWorldToV4(now: number) {
+    for (const t of Object.values(this.world.teams)) {
+      if (!Array.isArray(t.tournamentHistory)) t.tournamentHistory = [];
+      if (!Array.isArray(t.gearInventory)) t.gearInventory = [];
+    }
+    // Replay already finished tournaments into team histories
+    const finishedTours = Object.values(this.world.tournaments)
+      .filter((tr) => tr.status === 'finished')
+      .sort((a, b) => (a.finishedAt ?? a.scheduledAt) - (b.finishedAt ?? b.scheduledAt));
+    for (const tour of finishedTours) {
+      this.recordTournamentPlacements(tour, tour.finishedAt ?? now, false);
+    }
+    // Backfill Season 0 histories for AI teams so historical titles & placements are visible immediately
+    this.seedPriorSeasonHistories(this.world.teams, now);
+  }
+
+  private seedPriorSeasonHistories(teams: Record<string, Team>, now: number) {
+    const baseTime = now - 86400000 * 7;
+    for (let div = 1; div <= 5; div++) {
+      const divTeams = Object.values(teams)
+        .filter((t) => t.division === div)
+        .sort((a, b) => b.vrsPoints - a.vrsPoints);
+      divTeams.forEach((t, idx) => {
+        if (!Array.isArray(t.tournamentHistory)) t.tournamentHistory = [];
+        if (t.isHuman) return;
+        const season0DivId = `hist_s0_div${div}`;
+        if (!t.tournamentHistory.some((r) => r.tournamentId === season0DivId)) {
+          const place = idx + 1;
+          const isChamp = place === 1;
+          t.tournamentHistory.push({
+            tournamentId: season0DivId,
+            tournamentName: `Liga Global — Divisão ${div} (Temp. 0)`,
+            tier: 'Divisão',
+            seasonNumber: 0,
+            placement: place,
+            placementLabel: isChamp ? `1º (Campeão Div. ${div})` : `${place}º lugar`,
+            totalTeams: divTeams.length,
+            isTitle: isChamp,
+            prizeWon: place === 1 ? 35000 : place === 2 ? 18000 : place === 3 ? 10000 : 0,
+            finishedAt: baseTime,
+          });
+        }
+
+        // Align historical cup titles with initial titlesWon for AI teams
+        const existingTitles = t.tournamentHistory.filter((r) => r.isTitle).length;
+        const missingTitles = Math.max(0, t.titlesWon - existingTitles);
+        const cupNames: { name: string; tier: 'Major' | 'Masters' | 'Showdown' | 'Brawl' | 'Open'; total: number; prize: number }[] =
+          t.division === 1
+            ? [
+                { name: 'ApexCS Masters Cup (Temp. 0)', tier: 'Masters', total: 16, prize: 90000 },
+                { name: 'Global Showdown Invitational (Temp. 0)', tier: 'Showdown', total: 16, prize: 42000 },
+                { name: 'ApexCS Major Championship (Temp. 0)', tier: 'Major', total: 16, prize: 220000 },
+                { name: 'Elite Masters Series (Temp. 0)', tier: 'Masters', total: 16, prize: 85000 },
+              ]
+            : t.division <= 3
+            ? [
+                { name: 'Showdown Challenger Series (Temp. 0)', tier: 'Showdown', total: 16, prize: 32000 },
+                { name: 'Brawl Double-Elim Cup (Temp. 0)', tier: 'Brawl', total: 8, prize: 18000 },
+              ]
+            : [
+                { name: 'Open Circuit Cup (Temp. 0)', tier: 'Open', total: 8, prize: 9500 },
+                { name: 'Brawl Qualifying Cup (Temp. 0)', tier: 'Brawl', total: 8, prize: 14000 },
+              ];
+
+        for (let k = 0; k < missingTitles; k++) {
+          const tpl = cupNames[k % cupNames.length];
+          t.tournamentHistory.push({
+            tournamentId: `hist_s0_title_${t.id}_${k}`,
+            tournamentName: tpl.name,
+            tier: tpl.tier,
+            seasonNumber: 0,
+            placement: 1,
+            placementLabel: '1º (Campeão)',
+            totalTeams: tpl.total,
+            isTitle: true,
+            prizeWon: tpl.prize,
+            finishedAt: baseTime - (k + 1) * 86400000,
+          });
+        }
+
+        // Add one cup participation placement if team has only 1 entry
+        if (t.tournamentHistory.length < 2) {
+          const cupTier: 'Masters' | 'Showdown' | 'Brawl' | 'Open' =
+            t.division === 1 ? 'Masters' : t.division === 2 ? 'Showdown' : t.division <= 4 ? 'Brawl' : 'Open';
+          const totalTeams = cupTier === 'Masters' || cupTier === 'Showdown' ? 16 : 8;
+          const placeOptions =
+            totalTeams === 16
+              ? [
+                  { p: 2, label: '2º (Vice-Campeão)' },
+                  { p: 3, label: '3º–4º' },
+                  { p: 5, label: '5º–8º' },
+                  { p: 9, label: '9º–12º' },
+                ]
+              : [
+                  { p: 2, label: '2º (Vice-Campeão)' },
+                  { p: 3, label: '3º' },
+                  { p: 5, label: '5º–6º' },
+                  { p: 7, label: '7º–8º' },
+                ];
+          const chosen = placeOptions[idx % placeOptions.length];
+          t.tournamentHistory.push({
+            tournamentId: `hist_s0_cup_${t.id}`,
+            tournamentName:
+              cupTier === 'Masters'
+                ? 'ApexCS Masters Cup (Temp. 0)'
+                : cupTier === 'Showdown'
+                ? 'Global Showdown (Temp. 0)'
+                : cupTier === 'Brawl'
+                ? 'Brawl Double-Elim Cup (Temp. 0)'
+                : 'Open Circuit Cup (Temp. 0)',
+            tier: cupTier,
+            seasonNumber: 0,
+            placement: chosen.p,
+            placementLabel: chosen.label,
+            totalTeams,
+            isTitle: false,
+            prizeWon: chosen.p === 2 ? 18000 : chosen.p === 3 ? 8500 : 0,
+            finishedAt: baseTime - 86400000 * 2,
+          });
+        }
+
+        t.tournamentHistory.sort((a, b) => b.finishedAt - a.finishedAt);
+        t.titlesWon = Math.max(t.titlesWon, t.tournamentHistory.filter((r) => r.isTitle).length);
+      });
+    }
   }
 
   private upgradeWorldToV2(now: number) {
@@ -484,6 +622,8 @@ export class CSWorldEngine {
         weeklyMatchesPlayed: 0,
         weeklyWins: 0,
         titlesWon: cfg.div === 1 ? randInt(1, 5) : randInt(0, 2),
+        tournamentHistory: [],
+        gearInventory: [],
         createdAt: now - 86400000 * 14,
         hq: createDefaultHQ(cfg.div, false),
         staff: createDefaultStaff(cfg.div, false),
@@ -528,8 +668,10 @@ export class CSWorldEngine {
     const seasonStartedAt = now - 20 * 60 * 60 * 1000; // 20h into season 1 so season feels alive immediately
     const seasonEndsAt = seasonStartedAt + SEASON_DURATION_MS;
 
+    this.seedPriorSeasonHistories(teams, now);
+
     const world: PersistentWorld = {
-      version: 3,
+      version: 4,
       lastTickAt: now,
       lastMarketTickAt: now,
       lastScheduleCheckAt: now,
@@ -2018,6 +2160,7 @@ export class CSWorldEngine {
       if (allDone) {
         tour.status = 'finished';
         tour.finishedAt = now;
+        this.recordTournamentPlacements(tour, now, false);
       }
       return;
     }
@@ -2045,6 +2188,7 @@ export class CSWorldEngine {
       tour.status = 'finished';
       tour.finishedAt = now;
       tour.winnerId = qualifiers[0] ?? null;
+      this.recordTournamentPlacements(tour, now, false);
       this.launchMajorAfterRmr(qualifiers, now);
       return;
     }
@@ -2143,6 +2287,247 @@ export class CSWorldEngine {
     }
   }
 
+  private appendTeamTournamentRecord(team: Team, record: TeamTournamentRecord) {
+    if (!Array.isArray(team.tournamentHistory)) {
+      team.tournamentHistory = [];
+    }
+    if (team.tournamentHistory.some((r) => r.tournamentId === record.tournamentId)) {
+      return;
+    }
+    team.tournamentHistory.unshift(record);
+    if (team.tournamentHistory.length > 40) {
+      team.tournamentHistory = team.tournamentHistory.slice(0, 40);
+    }
+  }
+
+  private recordTournamentPlacements(tour: Tournament, now: number, distributeRunnerUpPrizes = true) {
+    if (tour.tier === 'Scrim') return;
+    const totalTeams = Math.max(2, tour.participantIds.length);
+    const placements = new Map<string, { placement: number; label: string; isTitle: boolean; prize: number }>();
+
+    if (tour.tier === 'Divisão' && tour.divisionFilter) {
+      const divTeams = tour.participantIds
+        .map((id) => this.world.teams[id])
+        .filter((t): t is Team => Boolean(t))
+        .sort(
+          (a, b) =>
+            b.divisionPoints - a.divisionPoints ||
+            b.divisionWins - a.divisionWins ||
+            b.divisionRoundsWon - b.divisionRoundsLost - (a.divisionRoundsWon - a.divisionRoundsLost)
+        );
+      divTeams.forEach((t, idx) => {
+        const place = idx + 1;
+        placements.set(t.id, {
+          placement: place,
+          label: place === 1 ? `1º (Campeão Div. ${tour.divisionFilter})` : `${place}º lugar`,
+          isTitle: place === 1,
+          prize: place === 1 ? Math.round(tour.prizePool * 0.5) : place === 2 ? Math.round(tour.prizePool * 0.25) : place === 3 ? Math.round(tour.prizePool * 0.15) : 0,
+        });
+      });
+    } else if (tour.tier === 'RMR') {
+      const lastBracket = tour.brackets[tour.brackets.length - 1];
+      const qualifiers = new Set(
+        (lastBracket?.matchIds ?? [])
+          .map((id) => this.world.matches[id]?.winnerId)
+          .filter((w): w is string => Boolean(w))
+      );
+      tour.participantIds.forEach((tid) => {
+        if (qualifiers.has(tid)) {
+          placements.set(tid, {
+            placement: 1,
+            label: '1º–8º (Classificado ao Major)',
+            isTitle: false,
+            prize: 0,
+          });
+        } else {
+          placements.set(tid, {
+            placement: 9,
+            label: '9º–16º (Eliminado no RMR)',
+            isTitle: false,
+            prize: 0,
+          });
+        }
+      });
+    } else {
+      // Cup / Playoffs / DoubleElim / SwissKnockout
+      if (tour.winnerId) {
+        placements.set(tour.winnerId, {
+          placement: 1,
+          label: '1º (Campeão)',
+          isTitle: true,
+          prize: Math.round(tour.prizePool * 0.55),
+        });
+      }
+
+      if (tour.bracketSlots && tour.bracketSlots.length > 0) {
+        const bySlot = new Map(tour.bracketSlots.map((s) => [s.slotId, s]));
+        const gf = bySlot.get('GF');
+        if (gf?.loserId && !placements.has(gf.loserId)) {
+          placements.set(gf.loserId, {
+            placement: 2,
+            label: '2º (Vice-Campeão)',
+            isTitle: false,
+            prize: Math.round(tour.prizePool * 0.25),
+          });
+        }
+
+        if (tour.hasDoubleElim) {
+          const lf = bySlot.get('LF');
+          if (lf?.loserId && !placements.has(lf.loserId)) {
+            placements.set(lf.loserId, {
+              placement: 3,
+              label: '3º lugar',
+              isTitle: false,
+              prize: Math.round(tour.prizePool * 0.12),
+            });
+          }
+          const lsf = bySlot.get('LSF');
+          if (lsf?.loserId && !placements.has(lsf.loserId)) {
+            placements.set(lsf.loserId, {
+              placement: 4,
+              label: '4º lugar',
+              isTitle: false,
+              prize: Math.round(tour.prizePool * 0.08),
+            });
+          }
+          for (const sid of ['LQF1', 'LQF2']) {
+            const sl = bySlot.get(sid);
+            if (sl?.loserId && !placements.has(sl.loserId)) {
+              placements.set(sl.loserId, {
+                placement: 5,
+                label: '5º–6º',
+                isTitle: false,
+                prize: 0,
+              });
+            }
+          }
+          for (const sid of ['LR1_1', 'LR1_2']) {
+            const sl = bySlot.get(sid);
+            if (sl?.loserId && !placements.has(sl.loserId)) {
+              placements.set(sl.loserId, {
+                placement: 7,
+                label: '7º–8º',
+                isTitle: false,
+                prize: 0,
+              });
+            }
+          }
+        } else {
+          for (const sid of ['SF1', 'SF2']) {
+            const sl = bySlot.get(sid);
+            if (sl?.loserId && !placements.has(sl.loserId)) {
+              placements.set(sl.loserId, {
+                placement: 3,
+                label: '3º–4º',
+                isTitle: false,
+                prize: Math.round(tour.prizePool * 0.1),
+              });
+            }
+          }
+          for (const sid of ['QF1', 'QF2', 'QF3', 'QF4']) {
+            const sl = bySlot.get(sid);
+            if (sl?.loserId && !placements.has(sl.loserId)) {
+              placements.set(sl.loserId, {
+                placement: 5,
+                label: '5º–8º',
+                isTitle: false,
+                prize: 0,
+              });
+            }
+          }
+        }
+      } else if (tour.brackets.length > 0) {
+        // Legacy knockout brackets without structured slots
+        const reversed = [...tour.brackets].reverse();
+        reversed.forEach((br, idx) => {
+          for (const mid of br.matchIds) {
+            const m = this.world.matches[mid];
+            if (!m || !m.winnerId) continue;
+            const loserId = m.winnerId === m.teamAId ? m.teamBId : m.teamAId;
+            if (placements.has(loserId)) continue;
+            if (idx === 0) {
+              placements.set(loserId, {
+                placement: 2,
+                label: '2º (Vice-Campeão)',
+                isTitle: false,
+                prize: Math.round(tour.prizePool * 0.25),
+              });
+            } else if (idx === 1) {
+              placements.set(loserId, {
+                placement: 3,
+                label: '3º–4º',
+                isTitle: false,
+                prize: Math.round(tour.prizePool * 0.1),
+              });
+            } else {
+              placements.set(loserId, {
+                placement: 5,
+                label: '5º–8º',
+                isTitle: false,
+                prize: 0,
+              });
+            }
+          }
+        });
+      }
+
+      // Swiss-eliminated teams ranked precisely by Swiss record
+      if (tour.swissTable.length > 0) {
+        const remainingSwiss = [...tour.swissTable]
+          .filter((s) => !placements.has(s.teamId))
+          .sort(
+            (a, b) =>
+              b.wins - a.wins ||
+              a.losses - b.losses ||
+              b.roundDiff - a.roundDiff
+          );
+        const startRank = Math.max(9, placements.size + 1);
+        remainingSwiss.forEach((row, idx) => {
+          const rank = startRank + idx;
+          placements.set(row.teamId, {
+            placement: rank,
+            label: `${rank}º (${row.wins}V-${row.losses}D Suíça)`,
+            isTitle: false,
+            prize: 0,
+          });
+        });
+      }
+
+      // Fallback for any other participant not matched above
+      const fallbackRank = Math.max(2, placements.size + 1);
+      for (const tid of tour.participantIds) {
+        if (!placements.has(tid)) {
+          placements.set(tid, {
+            placement: fallbackRank,
+            label: `${fallbackRank}º lugar`,
+            isTitle: false,
+            prize: 0,
+          });
+        }
+      }
+    }
+
+    for (const [teamId, info] of placements.entries()) {
+      const team = this.world.teams[teamId];
+      if (!team) continue;
+      if (distributeRunnerUpPrizes && info.placement >= 2 && info.prize > 0) {
+        team.cash += info.prize;
+      }
+      this.appendTeamTournamentRecord(team, {
+        tournamentId: tour.id,
+        tournamentName: tour.name,
+        tier: tour.tier,
+        seasonNumber: this.world.seasonNumber,
+        placement: info.placement,
+        placementLabel: info.label,
+        totalTeams,
+        isTitle: info.isTitle,
+        prizeWon: info.prize,
+        finishedAt: now,
+      });
+    }
+  }
+
   private crownTournamentChampion(tour: Tournament, winnerId: string, now: number) {
     tour.status = 'finished';
     tour.finishedAt = now;
@@ -2161,6 +2546,7 @@ export class CSWorldEngine {
         now
       );
     }
+    this.recordTournamentPlacements(tour, now, true);
     if (tour.id === this.world.majorDirector.tournamentId) {
       this.world.majorDirector.status = 'completed';
     }
@@ -2891,7 +3277,7 @@ export class CSWorldEngine {
         if (starters.length > 0) {
           const pl = pick(starters);
           pl.gear = pl.gear ?? createDefaultGear(pl.overall);
-          const candidateSpec = pick(PERIPHERAL_CATALOG.filter((s) => s.tier >= 2));
+          const candidateSpec = pick(PERIPHERAL_CATALOG.filter((s) => s.tier >= 2 && !s.crateOnly));
           if (actor.cash >= candidateSpec.price * 2.5) {
             const slotKey =
               candidateSpec.slot === 'mouse'
@@ -2992,8 +3378,39 @@ export class CSWorldEngine {
       });
     }
 
+    // Record exact final division placements (1º..16º) for all 5 divisions before season reset
+    for (let d = 1; d <= 5; d++) {
+      const divList = byDiv[d];
+      const divTour = Object.values(this.world.tournaments).find(
+        (tr) => tr.tier === 'Divisão' && tr.divisionFilter === d && tr.status !== 'finished'
+      );
+      const divTourId = divTour?.id ?? `season_${prevSeason}_div_${d}`;
+      const divTourName = divTour?.name ?? `Liga Global — Divisão ${d} (Temp. ${prevSeason})`;
+      const basePrize = Math.max(12000, (6 - d) * 18000);
+      divList.forEach((team, idx) => {
+        const place = idx + 1;
+        const isChamp = place === 1;
+        if (isChamp) {
+          team.titlesWon += 1;
+        }
+        const prizeWon =
+          place === 1 ? Math.round(basePrize * 0.5) : place === 2 ? Math.round(basePrize * 0.25) : place === 3 ? Math.round(basePrize * 0.15) : 0;
+        this.appendTeamTournamentRecord(team, {
+          tournamentId: divTourId,
+          tournamentName: divTourName,
+          tier: 'Divisão',
+          seasonNumber: prevSeason,
+          placement: place,
+          placementLabel: isChamp ? `1º (Campeão Div. ${d})` : `${place}º lugar`,
+          totalTeams: divList.length,
+          isTitle: isChamp,
+          prizeWon,
+          finishedAt: now,
+        });
+      });
+    }
+
     const div1Champ = byDiv[1][0];
-    if (div1Champ) div1Champ.titlesWon += 1;
 
     const majorTour = this.world.majorDirector.tournamentId
       ? this.world.tournaments[this.world.majorDirector.tournamentId]
@@ -3234,6 +3651,9 @@ export class CSWorldEngine {
       replacedBot.managerName = params.managerName.trim().slice(0, 40);
       replacedBot.cash = 185000;
       replacedBot.chemistry = 78;
+      replacedBot.titlesWon = 0;
+      replacedBot.tournamentHistory = [];
+      replacedBot.gearInventory = [];
       replacedBot.hq = createDefaultHQ(5, true);
       replacedBot.staff = createDefaultStaff(5, true);
       replacedBot.rivalries = {};
@@ -3331,6 +3751,8 @@ export class CSWorldEngine {
       weeklyMatchesPlayed: 0,
       weeklyWins: 0,
       titlesWon: 0,
+      tournamentHistory: [],
+      gearInventory: [],
       createdAt: now,
       hq: createDefaultHQ(5, true),
       staff: createDefaultStaff(5, true),
@@ -3743,6 +4165,9 @@ export class CSWorldEngine {
     if (!pl || pl.teamId !== team.id) throw new Error('Jogador não pertence ao seu elenco.');
     const spec = PERIPHERAL_CATALOG.find((p) => p.id === specId);
     if (!spec) throw new Error('Periférico não encontrado.');
+    if (spec.crateOnly) {
+      throw new Error('Este periférico é exclusivo das Caixas de Equipamentos na Loja do Clube.');
+    }
     pl.gear = pl.gear ?? createDefaultGear(pl.overall);
     const slotKey =
       spec.slot === 'mouse'
@@ -3757,7 +4182,7 @@ export class CSWorldEngine {
     }
     const currentSpec = PERIPHERAL_CATALOG.find((p) => p.id === pl.gear![slotKey]);
     if (currentSpec && spec.tier <= currentSpec.tier) {
-      throw new Error(`${pl.nickname} já possui um periférico de Tier ${currentSpec.tier} ou superior neste slot.`);
+      throw new Error(`${pl.nickname} já possui um periférico de nível ${currentSpec.rarity} ou superior neste slot.`);
     }
     if (team.cash < spec.price) {
       throw new Error(`Saldo insuficiente. Necessário $${spec.price.toLocaleString('pt-BR')}.`);
@@ -3766,6 +4191,132 @@ export class CSWorldEngine {
     pl.gear[slotKey] = spec.id;
     this.saveNow();
     return { team, player: pl };
+  }
+
+  public openGearCrate(ownerUid: string, crateId: GearCrateSpec['id']) {
+    const team = this.getHumanTeam(ownerUid);
+    const crate = GEAR_CRATE_CATALOG.find((c) => c.id === crateId);
+    if (!crate) {
+      throw new Error('Caixa de equipamentos não encontrada.');
+    }
+    if (!Array.isArray(team.gearInventory)) {
+      team.gearInventory = [];
+    }
+    if (team.gearInventory.length >= 60) {
+      throw new Error('Inventário de periféricos lotado (60/60). Equipe ou venda itens antes de abrir novas caixas.');
+    }
+    if (team.cash < crate.price) {
+      throw new Error(`Caixa insuficiente. Esta caixa custa $${crate.price.toLocaleString('pt-BR')}.`);
+    }
+
+    // Server-authoritative cryptographically random roll
+    const roll = crypto.randomInt(0, 100);
+    let cumulative = 0;
+    let rolledTier: 1 | 2 | 3 | 4 | 5 = crate.level;
+    for (const tier of [1, 2, 3, 4, 5] as const) {
+      cumulative += crate.odds[tier] ?? 0;
+      if (roll < cumulative) {
+        rolledTier = tier;
+        break;
+      }
+    }
+
+    const candidates = PERIPHERAL_CATALOG.filter((p) => p.tier === rolledTier);
+    if (candidates.length === 0) {
+      throw new Error('Catálogo de periféricos indisponível para o nível sorteado.');
+    }
+    const wonSpec = candidates[crypto.randomInt(0, candidates.length)];
+
+    team.cash -= crate.price;
+    const item: GearInventoryItem = {
+      uid: uid('gear'),
+      specId: wonSpec.id,
+      acquiredAt: Date.now(),
+      sourceCrateLevel: crate.level,
+    };
+    team.gearInventory.unshift(item);
+
+    if (wonSpec.tier === 5) {
+      this.pushNews(
+        'MERCADO',
+        `${team.name} conquista equipamento LENDÁRIO: ${wonSpec.name}!`,
+        `A organização [${team.tag}] abriu uma ${crate.name} e garantiu um periférico Lendário (${wonSpec.bonusSummary}) para fortalecer seu elenco.`,
+        [team.id],
+        Date.now()
+      );
+    }
+
+    this.saveNow();
+    return { team, crate, item, spec: wonSpec };
+  }
+
+  public equipInventoryGear(ownerUid: string, itemUid: string, playerId: string) {
+    const team = this.getHumanTeam(ownerUid);
+    if (!Array.isArray(team.gearInventory)) {
+      team.gearInventory = [];
+    }
+    const idx = team.gearInventory.findIndex((i) => i.uid === itemUid);
+    if (idx === -1) {
+      throw new Error('Equipamento não encontrado no inventário do clube.');
+    }
+    const pl = this.world.players[playerId];
+    if (!pl || pl.teamId !== team.id) {
+      throw new Error('Jogador não pertence ao seu elenco.');
+    }
+    const invItem = team.gearInventory[idx];
+    const spec = PERIPHERAL_CATALOG.find((p) => p.id === invItem.specId);
+    if (!spec) {
+      throw new Error('Especificação de periférico inválida.');
+    }
+
+    pl.gear = pl.gear ?? createDefaultGear(pl.overall);
+    const slotKey =
+      spec.slot === 'mouse'
+        ? 'mouseId'
+        : spec.slot === 'keyboard'
+        ? 'keyboardId'
+        : spec.slot === 'headset'
+        ? 'headsetId'
+        : 'monitorId';
+
+    const previousId = pl.gear[slotKey];
+    const previousSpec: PeripheralSpec | null =
+      PERIPHERAL_CATALOG.find((p) => p.id === previousId) ?? null;
+
+    // Remove equipped item from inventory and return previous non-Base item to inventory
+    team.gearInventory.splice(idx, 1);
+    if (previousSpec && previousSpec.tier >= 1) {
+      team.gearInventory.unshift({
+        uid: uid('gear'),
+        specId: previousSpec.id,
+        acquiredAt: Date.now(),
+      });
+    }
+
+    pl.gear[slotKey] = spec.id;
+    this.saveNow();
+    return { team, player: pl, equippedSpec: spec, returnedSpec: previousSpec && previousSpec.tier >= 1 ? previousSpec : null };
+  }
+
+  public sellInventoryGear(ownerUid: string, itemUid: string) {
+    const team = this.getHumanTeam(ownerUid);
+    if (!Array.isArray(team.gearInventory)) {
+      team.gearInventory = [];
+    }
+    const idx = team.gearInventory.findIndex((i) => i.uid === itemUid);
+    if (idx === -1) {
+      throw new Error('Equipamento não encontrado no inventário do clube.');
+    }
+    const invItem = team.gearInventory[idx];
+    const spec = PERIPHERAL_CATALOG.find((p) => p.id === invItem.specId);
+    if (!spec) {
+      throw new Error('Especificação de periférico inválida.');
+    }
+    const resaleValue = Math.max(1000, Math.round(spec.price * 0.45));
+    team.gearInventory.splice(idx, 1);
+    team.cash += resaleValue;
+    this.saveNow();
+    return { team, resaleValue, soldSpec: spec };
   }
 
   public buyClubUpgrade(ownerUid: string, itemId: ClubStoreItemId) {

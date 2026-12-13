@@ -9,6 +9,8 @@ import { SPONSOR_CATALOG } from './src/server/names.ts';
 import {
   CLUB_STORE_CATALOG,
   ClubStoreItemId,
+  GEAR_CRATE_CATALOG,
+  GearCrateSpec,
   HQ_BUILDINGS_CATALOG,
   HQBuildingKey,
   OFFICIAL_MAPS,
@@ -263,6 +265,51 @@ async function startServer() {
       res.json(result);
     } catch (err: unknown) {
       res.status(400).json({ error: err instanceof Error ? err.message : 'Erro ao concluir compra na loja.' });
+    }
+  });
+
+  app.post('/api/team/store/open-crate', requireAuth, (req: AuthRequest, res: Response) => {
+    try {
+      const { crateId } = req.body ?? {};
+      if (
+        typeof crateId !== 'string' ||
+        !GEAR_CRATE_CATALOG.some((c) => c.id === crateId)
+      ) {
+        res.status(400).json({ error: 'Caixa de equipamentos inválida.' });
+        return;
+      }
+      const result = worldEngine.openGearCrate(req.user!.uid, crateId as GearCrateSpec['id']);
+      res.json(result);
+    } catch (err: unknown) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Erro ao abrir caixa de equipamentos.' });
+    }
+  });
+
+  app.post('/api/team/inventory/equip', requireAuth, (req: AuthRequest, res: Response) => {
+    try {
+      const { itemUid, playerId } = req.body ?? {};
+      if (typeof itemUid !== 'string' || typeof playerId !== 'string' || !itemUid || !playerId) {
+        res.status(400).json({ error: 'Equipamento ou atleta inválido.' });
+        return;
+      }
+      const result = worldEngine.equipInventoryGear(req.user!.uid, itemUid, playerId);
+      res.json(result);
+    } catch (err: unknown) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Erro ao equipar periférico do inventário.' });
+    }
+  });
+
+  app.post('/api/team/inventory/sell', requireAuth, (req: AuthRequest, res: Response) => {
+    try {
+      const { itemUid } = req.body ?? {};
+      if (typeof itemUid !== 'string' || !itemUid) {
+        res.status(400).json({ error: 'Equipamento inválido.' });
+        return;
+      }
+      const result = worldEngine.sellInventoryGear(req.user!.uid, itemUid);
+      res.json(result);
+    } catch (err: unknown) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Erro ao vender periférico do inventário.' });
     }
   });
 

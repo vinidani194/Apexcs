@@ -175,7 +175,7 @@ export const MarketView: React.FC<MarketViewProps> = ({
               const isMyLead = Boolean(world.myTeamId && auc.highestBidderTeamId === world.myTeamId);
               const gearScore = p.gear
                 ? [p.gear.mouseId, p.gear.keyboardId, p.gear.headsetId, p.gear.monitorId].filter(
-                    (id) => (PERIPHERAL_CATALOG.find((s) => s.id === id)?.tier ?? 1) >= 2
+                    (id) => (PERIPHERAL_CATALOG.find((s) => s.id === id)?.tier ?? 0) >= 1
                   ).length
                 : 0;
               const draftVal = Math.max(auc.minNextBid, bidDrafts[auc.id] ?? auc.minNextBid);

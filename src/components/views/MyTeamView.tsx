@@ -5,10 +5,14 @@ import {
   CSMap,
   CTFocus,
   FUNDS_TRANSFER_URL,
+  GEAR_CRATE_CATALOG,
+  GearCrateSpec,
+  GearInventoryItem,
   HQ_BUILDINGS_CATALOG,
   HQBuildingKey,
   OFFICIAL_MAPS,
   PERIPHERAL_CATALOG,
+  PeripheralSpec,
   PreMatchStance,
   TRFocus,
   TacticalStyle,
@@ -34,6 +38,9 @@ import {
   Copy,
   Check,
   Coins,
+  Package,
+  Trophy,
+  Cpu,
 } from 'lucide-react';
 
 interface MyTeamViewProps {
@@ -81,7 +88,7 @@ export const MyTeamView: React.FC<MyTeamViewProps> = ({
   onOpenAuth,
 }) => {
   const myTeam = world.myTeamId ? teamsMap[world.myTeamId] : null;
-  const [subTab, setSubTab] = useState<'roster' | 'tactics' | 'hq' | 'academy' | 'finances' | 'store'>('roster');
+  const [subTab, setSubTab] = useState<'roster' | 'tactics' | 'hq' | 'academy' | 'finances' | 'store' | 'history'>('roster');
   const [selectedPlayerId, setSelectedPlayerId] = useState<string | null>(null);
   const [sponsors, setSponsors] = useState<SponsorOption[]>([]);
   const [busy, setBusy] = useState(false);
@@ -89,6 +96,12 @@ export const MyTeamView: React.FC<MyTeamViewProps> = ({
   const [selectedFundsAmount, setSelectedFundsAmount] = useState<number>(5_000_000);
   const [customFundsInput, setCustomFundsInput] = useState<string>('15000000');
   const [copiedMsg, setCopiedMsg] = useState(false);
+  const [lastCrateDrop, setLastCrateDrop] = useState<{
+    crate: GearCrateSpec;
+    item: GearInventoryItem;
+    spec: PeripheralSpec;
+  } | null>(null);
+  const [equipTargetByItem, setEquipTargetByItem] = useState<Record<string, string>>({});
 
   const [style, setStyle] = useState<TacticalStyle>(myTeam?.tactics.style ?? 'Equilibrado');
   const [aggression, setAggression] = useState<number>(myTeam?.tactics.aggression ?? 55);
@@ -245,6 +258,12 @@ export const MyTeamView: React.FC<MyTeamViewProps> = ({
 
           <div className="flex items-center gap-6 font-mono text-right">
             <div>
+              <div className="text-[11px] text-slate-400">TÍTULOS</div>
+              <div className="text-xl font-bold text-amber-400 tabular-nums">
+                {myTeam.titlesWon}
+              </div>
+            </div>
+            <div>
               <div className="text-[11px] text-slate-400">CAIXA DO CLUBE</div>
               <div className="text-xl font-bold text-emerald-400 tabular-nums">
                 ${myTeam.cash.toLocaleString('pt-BR')}
@@ -271,6 +290,7 @@ export const MyTeamView: React.FC<MyTeamViewProps> = ({
               ['academy', 'Categoria de Base'],
               ['finances', 'Finanças & Patrocínios'],
               ['store', 'Loja do Clube'],
+              ['history', `Histórico & Títulos (${myTeam.titlesWon})`],
             ] as const
           ).map(([key, label]) => (
             <button
@@ -341,7 +361,7 @@ export const MyTeamView: React.FC<MyTeamViewProps> = ({
                   {[...starters, ...bench].map((p) => {
                     const proGearCount = p.gear
                       ? [p.gear.mouseId, p.gear.keyboardId, p.gear.headsetId, p.gear.monitorId].filter(
-                          (id) => (PERIPHERAL_CATALOG.find((s) => s.id === id)?.tier ?? 1) >= 2
+                          (id) => (PERIPHERAL_CATALOG.find((s) => s.id === id)?.tier ?? 0) >= 1
                         ).length
                       : 0;
                     return (
@@ -1104,8 +1124,413 @@ export const MyTeamView: React.FC<MyTeamViewProps> = ({
               })}
             </div>
           </div>
+
+          {/* 5-Tier Equipment & Peripherals Crates */}
+          <div className="bg-[#121722] border border-slate-800 rounded-lg p-6 space-y-5">
+            <div className="flex flex-wrap items-center justify-between gap-4">
+              <div>
+                <h2 className="text-2xl font-display font-bold text-white flex items-center gap-2">
+                  <Package className="w-5 h-5 text-amber-400" />
+                  Caixas de Equipamentos & Periféricos (5 Níveis)
+                </h2>
+                <p className="text-xs text-slate-400 mt-1">
+                  Abra caixas do nível Normal até Lendário para sortear Mouse, Teclado, Headset ou Monitor de alto desempenho e equipar nos seus atletas. Peças Épicas e Lendárias são exclusivas das caixas.
+                </p>
+              </div>
+              <div className="text-xs font-mono text-slate-400 tabular-nums">
+                Inventário: {(myTeam.gearInventory ?? []).length}/60 itens
+              </div>
+            </div>
+
+            {lastCrateDrop && (
+              <div className="bg-[#0B0E14] border border-amber-500/50 rounded-lg p-5 space-y-4">
+                <div className="flex flex-wrap items-center justify-between gap-4">
+                  <div className="space-y-1">
+                    <div className="text-xs font-mono text-amber-400">
+                      RESULTADO DA {lastCrateDrop.crate.name.toUpperCase()} · NÍVEL {lastCrateDrop.spec.tier} ({lastCrateDrop.spec.rarity})
+                    </div>
+                    <div className="text-xl font-display font-bold text-white">
+                      {lastCrateDrop.spec.name}
+                    </div>
+                    <div className="text-xs font-mono text-emerald-400">
+                      Slot: {lastCrateDrop.spec.slot.toUpperCase()} · {lastCrateDrop.spec.bonusSummary}
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setLastCrateDrop(null)}
+                    className="text-xs text-slate-400 hover:text-white underline cursor-pointer"
+                  >
+                    Fechar destaque
+                  </button>
+                </div>
+
+                {(myTeam.gearInventory ?? []).some((i) => i.uid === lastCrateDrop.item.uid) &&
+                  world.myPlayers.length > 0 && (
+                    <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-slate-800">
+                      <select
+                        value={equipTargetByItem[lastCrateDrop.item.uid] ?? starters[0]?.id ?? world.myPlayers[0]?.id ?? ''}
+                        onChange={(e) =>
+                          setEquipTargetByItem((prev) => ({
+                            ...prev,
+                            [lastCrateDrop.item.uid]: e.target.value,
+                          }))
+                        }
+                        className="bg-[#121722] border border-slate-700 rounded px-3 py-1.5 text-xs text-white"
+                      >
+                        {[...starters, ...bench].map((pl) => (
+                          <option key={pl.id} value={pl.id}>
+                            {pl.nickname} ({pl.role}{pl.isStarter ? ' · Titular' : ' · Reserva'})
+                          </option>
+                        ))}
+                      </select>
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={async () => {
+                          const targetPid =
+                            equipTargetByItem[lastCrateDrop.item.uid] ?? starters[0]?.id ?? world.myPlayers[0]?.id;
+                          if (!targetPid) return;
+                          const ok = await runAction(
+                            '/api/team/inventory/equip',
+                            { itemUid: lastCrateDrop.item.uid, playerId: targetPid },
+                            `${lastCrateDrop.spec.name} equipado com sucesso!`
+                          );
+                          if (ok) setLastCrateDrop(null);
+                        }}
+                        className="px-4 py-1.5 bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs font-semibold rounded transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                      >
+                        Equipar Agora no Atleta
+                      </button>
+                    </div>
+                  )}
+              </div>
+            )}
+
+            <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-5 gap-4">
+              {GEAR_CRATE_CATALOG.map((crate) => {
+                const canAfford = myTeam.cash >= crate.price;
+                const levelBorder =
+                  crate.level === 5
+                    ? 'border-amber-500/50'
+                    : crate.level === 4
+                    ? 'border-violet-500/50'
+                    : crate.level === 3
+                    ? 'border-sky-500/50'
+                    : crate.level === 2
+                    ? 'border-emerald-500/50'
+                    : 'border-slate-700';
+                const levelText =
+                  crate.level === 5
+                    ? 'text-amber-400'
+                    : crate.level === 4
+                    ? 'text-violet-400'
+                    : crate.level === 3
+                    ? 'text-sky-400'
+                    : crate.level === 2
+                    ? 'text-emerald-400'
+                    : 'text-slate-200';
+                return (
+                  <div
+                    key={crate.id}
+                    className={`bg-[#0B0E14] border ${levelBorder} rounded-lg p-4 flex flex-col justify-between space-y-4`}
+                  >
+                    <div className="space-y-2">
+                      <div className="flex items-center justify-between text-[11px] font-mono">
+                        <span className={`font-semibold ${levelText}`}>
+                          Nível {crate.level} · {crate.rarity}
+                        </span>
+                        <span className="text-emerald-400 font-bold tabular-nums">
+                          ${crate.price.toLocaleString('pt-BR')}
+                        </span>
+                      </div>
+                      <h3 className="text-base font-display font-bold text-white leading-snug">
+                        {crate.name}
+                      </h3>
+                      <p className="text-[11px] text-slate-400 leading-relaxed">
+                        {crate.description}
+                      </p>
+
+                      <div className="pt-2 border-t border-slate-800/80 space-y-1 text-[11px] font-mono tabular-nums">
+                        {([
+                          [1, 'Normal', 'text-slate-300'],
+                          [2, 'Incomum', 'text-emerald-400'],
+                          [3, 'Raro', 'text-sky-400'],
+                          [4, 'Épico', 'text-violet-400'],
+                          [5, 'Lendário', 'text-amber-400'],
+                        ] as const)
+                          .filter(([lvl]) => crate.odds[lvl] > 0)
+                          .map(([lvl, label, cls]) => (
+                            <div key={lvl} className="flex items-center justify-between">
+                              <span className={cls}>{label}</span>
+                              <span className="text-slate-300">{crate.odds[lvl]}%</span>
+                            </div>
+                          ))}
+                      </div>
+                    </div>
+
+                    <button
+                      type="button"
+                      disabled={busy || !canAfford}
+                      onClick={async () => {
+                        setBusy(true);
+                        setFeedback(null);
+                        try {
+                          const res = await authFetch('/api/team/store/open-crate', {
+                            method: 'POST',
+                            body: JSON.stringify({ crateId: crate.id }),
+                          });
+                          const data = await res.json();
+                          if (!res.ok) throw new Error(data.error || 'Falha ao abrir caixa.');
+                          setLastCrateDrop({
+                            crate: data.crate,
+                            item: data.item,
+                            spec: data.spec,
+                          });
+                          setFeedback({
+                            type: 'ok',
+                            text: `Você abriu ${crate.name} e ganhou ${data.spec.name} (${data.spec.rarity})!`,
+                          });
+                          onRefresh();
+                        } catch (err: unknown) {
+                          setFeedback({
+                            type: 'err',
+                            text: err instanceof Error ? err.message : 'Erro ao abrir caixa.',
+                          });
+                        } finally {
+                          setBusy(false);
+                        }
+                      }}
+                      className="w-full py-2 px-3 bg-amber-500 hover:bg-amber-400 disabled:bg-[#1B2332] disabled:text-slate-500 text-slate-950 font-semibold text-xs rounded transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                    >
+                      {canAfford
+                        ? `Abrir ($${crate.price.toLocaleString('pt-BR')})`
+                        : 'Saldo Insuficiente'}
+                    </button>
+                  </div>
+                );
+              })}
+            </div>
+
+            {/* Club Peripheral Inventory */}
+            <div className="pt-4 border-t border-slate-800 space-y-3">
+              <div className="flex items-center justify-between">
+                <h3 className="text-sm font-semibold text-white flex items-center gap-2">
+                  <Cpu className="w-4 h-4 text-amber-400" />
+                  Inventário de Periféricos do Clube ({(myTeam.gearInventory ?? []).length})
+                </h3>
+                <span className="text-[11px] text-slate-400">
+                  Ao equipar uma peça, o equipamento anterior (Nv.1+) volta automaticamente para o inventário.
+                </span>
+              </div>
+
+              {(myTeam.gearInventory ?? []).length === 0 ? (
+                <div className="bg-[#0B0E14] border border-slate-800 rounded p-4 text-xs text-slate-400">
+                  Nenhum equipamento guardado no inventário ainda. Abra qualquer uma das 5 caixas acima para começar a colecionar peças de Normal até Lendário.
+                </div>
+              ) : (
+                <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
+                  {(myTeam.gearInventory ?? []).map((inv) => {
+                    const spec = PERIPHERAL_CATALOG.find((s) => s.id === inv.specId);
+                    if (!spec) return null;
+                    const resaleValue = Math.max(1000, Math.round(spec.price * 0.45));
+                    const targetPid =
+                      equipTargetByItem[inv.uid] ?? starters[0]?.id ?? world.myPlayers[0]?.id ?? '';
+                    const rarityCls =
+                      spec.tier === 5
+                        ? 'text-amber-400'
+                        : spec.tier === 4
+                        ? 'text-violet-400'
+                        : spec.tier === 3
+                        ? 'text-sky-400'
+                        : spec.tier === 2
+                        ? 'text-emerald-400'
+                        : 'text-slate-200';
+                    const slotLabel =
+                      spec.slot === 'mouse'
+                        ? 'Mouse'
+                        : spec.slot === 'keyboard'
+                        ? 'Teclado'
+                        : spec.slot === 'headset'
+                        ? 'Headset'
+                        : 'Monitor';
+
+                    return (
+                      <div
+                        key={inv.uid}
+                        className="bg-[#0B0E14] border border-slate-800 rounded p-3.5 space-y-2.5 flex flex-col justify-between"
+                      >
+                        <div className="space-y-1">
+                          <div className="flex items-center justify-between text-[11px] font-mono">
+                            <span className="text-slate-400">{slotLabel}</span>
+                            <span className={`font-semibold ${rarityCls}`}>
+                              Nv.{spec.tier} · {spec.rarity}
+                            </span>
+                          </div>
+                          <div className="text-sm font-semibold text-white">{spec.name}</div>
+                          <div className="text-[11px] font-mono text-emerald-400">
+                            {spec.bonusSummary}
+                          </div>
+                        </div>
+
+                        <div className="space-y-2 pt-2 border-t border-slate-800/80">
+                          <select
+                            value={targetPid}
+                            onChange={(e) =>
+                              setEquipTargetByItem((prev) => ({
+                                ...prev,
+                                [inv.uid]: e.target.value,
+                              }))
+                            }
+                            className="w-full bg-[#121722] border border-slate-700 rounded px-2.5 py-1.5 text-xs text-white"
+                          >
+                            {[...starters, ...bench].map((pl) => (
+                              <option key={pl.id} value={pl.id}>
+                                {pl.nickname} ({pl.role}{pl.isStarter ? ' · Titular' : ' · Reserva'})
+                              </option>
+                            ))}
+                          </select>
+                          <div className="flex items-center gap-2">
+                            <button
+                              type="button"
+                              disabled={busy || !targetPid}
+                              onClick={() =>
+                                runAction(
+                                  '/api/team/inventory/equip',
+                                  { itemUid: inv.uid, playerId: targetPid },
+                                  `${spec.name} (${spec.rarity}) equipado!`
+                                )
+                              }
+                              className="flex-1 py-1.5 px-3 bg-amber-500 hover:bg-amber-400 disabled:opacity-50 text-slate-950 font-semibold text-xs rounded transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                            >
+                              Equipar
+                            </button>
+                            <button
+                              type="button"
+                              disabled={busy}
+                              onClick={() =>
+                                runAction(
+                                  '/api/team/inventory/sell',
+                                  { itemUid: inv.uid },
+                                  `${spec.name} vendido por $${resaleValue.toLocaleString('pt-BR')}!`
+                                )
+                              }
+                              className="py-1.5 px-3 bg-[#1B2332] hover:bg-rose-950/70 border border-slate-700 text-slate-300 hover:text-rose-200 text-xs font-mono rounded transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                            >
+                              Vender +${resaleValue.toLocaleString('pt-BR')}
+                            </button>
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          </div>
         </div>
       )}
+
+      {subTab === 'history' && (() => {
+        const history = myTeam.tournamentHistory ?? [];
+        const podiums = history.filter((h) => h.placement <= 3).length;
+        const bestFinish = history.length > 0 ? Math.min(...history.map((h) => h.placement)) : null;
+        const totalPrize = history.reduce((sum, h) => sum + (h.prizeWon ?? 0), 0);
+
+        return (
+          <div className="space-y-6">
+            <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+              <div className="bg-[#121722] border border-slate-800 rounded-lg p-4">
+                <div className="text-xs text-slate-400">Títulos Conquistados</div>
+                <div className="text-2xl font-display font-bold text-amber-400 font-mono tabular-nums mt-1">
+                  {myTeam.titlesWon}
+                </div>
+              </div>
+              <div className="bg-[#121722] border border-slate-800 rounded-lg p-4">
+                <div className="text-xs text-slate-400">Campeonatos Disputados</div>
+                <div className="text-2xl font-display font-bold text-white font-mono tabular-nums mt-1">
+                  {history.length}
+                </div>
+              </div>
+              <div className="bg-[#121722] border border-slate-800 rounded-lg p-4">
+                <div className="text-xs text-slate-400">Pódios (Top 3)</div>
+                <div className="text-2xl font-display font-bold text-emerald-400 font-mono tabular-nums mt-1">
+                  {podiums}
+                </div>
+              </div>
+              <div className="bg-[#121722] border border-slate-800 rounded-lg p-4">
+                <div className="text-xs text-slate-400">Melhor Posição · Premiação</div>
+                <div className="text-xl font-display font-bold text-sky-400 font-mono tabular-nums mt-1">
+                  {bestFinish ? `${bestFinish}º` : '—'} · ${totalPrize.toLocaleString('pt-BR')}
+                </div>
+              </div>
+            </div>
+
+            <div className="bg-[#121722] border border-slate-800 rounded-lg overflow-hidden">
+              <div className="px-5 py-4 border-b border-slate-800 flex flex-wrap items-center justify-between gap-2">
+                <h2 className="text-xl font-display font-bold text-white flex items-center gap-2">
+                  <Trophy className="w-5 h-5 text-amber-400" />
+                  Histórico de Campeonatos da Organização
+                </h2>
+                <span className="text-xs font-mono text-slate-400">
+                  Colocação oficial em Divisões, Copas, Showdowns, Masters e Majors
+                </span>
+              </div>
+
+              {history.length === 0 ? (
+                <div className="p-8 text-center text-xs text-slate-400">
+                  Sua equipe ainda não finalizou nenhum campeonato. Assim que terminar sua primeira copa (Open, Brawl, Showdown, Masters, Major) ou encerrar a temporada da Divisão {myTeam.division}, sua colocação oficial e títulos aparecerão registrados aqui.
+                </div>
+              ) : (
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left border-collapse">
+                    <thead>
+                      <tr className="border-b border-slate-800 bg-[#0F141D] text-[11px] font-mono text-slate-400">
+                        <th className="py-2.5 px-4">Campeonato</th>
+                        <th className="py-2.5 px-3">Tier</th>
+                        <th className="py-2.5 px-3">Temporada</th>
+                        <th className="py-2.5 px-3">Posição Final</th>
+                        <th className="py-2.5 px-4 text-right">Premiação</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-800/70 text-xs font-mono">
+                      {history.map((rec) => {
+                        const posCls = rec.isTitle
+                          ? 'text-amber-400 font-bold'
+                          : rec.placement === 2
+                          ? 'text-sky-400 font-semibold'
+                          : rec.placement === 3
+                          ? 'text-emerald-400 font-semibold'
+                          : 'text-slate-300';
+                        return (
+                          <tr key={`${rec.tournamentId}_${rec.finishedAt}`} className="hover:bg-slate-800/20">
+                            <td className="py-2.5 px-4 font-sans font-semibold text-white">
+                              {rec.tournamentName}
+                            </td>
+                            <td className="py-2.5 px-3 text-slate-400">{rec.tier}</td>
+                            <td className="py-2.5 px-3 text-slate-400 tabular-nums">
+                              Temp. {rec.seasonNumber}
+                            </td>
+                            <td className={`py-2.5 px-3 tabular-nums ${posCls}`}>
+                              {rec.placementLabel}{' '}
+                              <span className="text-slate-500 font-normal">
+                                / {rec.totalTeams} times
+                              </span>
+                            </td>
+                            <td className="py-2.5 px-4 text-right text-emerald-400 tabular-nums">
+                              {rec.prizeWon > 0 ? `$${rec.prizeWon.toLocaleString('pt-BR')}` : '—'}
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </div>
+          </div>
+        );
+      })()}
 
       {selectedPlayer && (
         <PlayerModal
@@ -1135,6 +1560,14 @@ export const MyTeamView: React.FC<MyTeamViewProps> = ({
               '/api/team/player/gear',
               { playerId: pid, specId },
               'Periférico equipado!',
+              true
+            );
+          }}
+          onEquipInventoryGear={async (itemUid, pid) => {
+            await runAction(
+              '/api/team/inventory/equip',
+              { itemUid, playerId: pid },
+              'Periférico do inventário equipado!',
               true
             );
           }}

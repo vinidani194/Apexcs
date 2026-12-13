@@ -12,6 +12,7 @@ interface PlayerModalProps {
   onToggleStarter?: (playerId: string) => void;
   onSell?: (playerId: string) => void;
   onBuyGear?: (playerId: string, specId: string) => Promise<void> | void;
+  onEquipInventoryGear?: (itemUid: string, playerId: string) => Promise<void> | void;
   onClose: () => void;
 }
 
@@ -22,6 +23,23 @@ const SLOT_LABELS: { slot: GearSlot; label: string; gearKey: 'mouseId' | 'keyboa
   { slot: 'monitor', label: 'Monitor', gearKey: 'monitorId' },
 ];
 
+function rarityTextClass(tier: number): string {
+  switch (tier) {
+    case 5:
+      return 'text-amber-400';
+    case 4:
+      return 'text-violet-400';
+    case 3:
+      return 'text-sky-400';
+    case 2:
+      return 'text-emerald-400';
+    case 1:
+      return 'text-slate-200';
+    default:
+      return 'text-slate-400';
+  }
+}
+
 export const PlayerModal: React.FC<PlayerModalProps> = ({
   player,
   team,
@@ -31,6 +49,7 @@ export const PlayerModal: React.FC<PlayerModalProps> = ({
   onToggleStarter,
   onSell,
   onBuyGear,
+  onEquipInventoryGear,
   onClose,
 }) => {
   const [gearBusyId, setGearBusyId] = useState<string | null>(null);
@@ -261,13 +280,13 @@ export const PlayerModal: React.FC<PlayerModalProps> = ({
 
           {/* Peripherals / Setup */}
           <div className="bg-[#0B0E14] border border-slate-800 rounded-lg p-4 space-y-3">
-            <div className="flex items-center justify-between">
+            <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="text-xs font-semibold text-white flex items-center gap-1.5">
                 <Cpu className="w-4 h-4 text-amber-400" />
                 Periféricos & Setup Competitivo (Bônus Direto em Partidas)
               </div>
               <span className="text-[11px] font-mono text-slate-400">
-                Tier 1 Base · Tier 2 Pro · Tier 3 LAN Elite
+                Normal · Incomum · Raro · Épico · Lendário
               </span>
             </div>
 
@@ -276,6 +295,13 @@ export const PlayerModal: React.FC<PlayerModalProps> = ({
                 const currentId = player.gear?.[gearKey];
                 const options = PERIPHERAL_CATALOG.filter((p) => p.slot === slot);
                 const equipped = options.find((o) => o.id === currentId) ?? options[0];
+                const directUpgrades = options.filter((o) => !o.crateOnly && o.tier > equipped.tier);
+                const matchingInventory = (team?.gearInventory ?? [])
+                  .map((inv) => ({
+                    inv,
+                    spec: PERIPHERAL_CATALOG.find((s) => s.id === inv.specId),
+                  }))
+                  .filter((x) => x.spec && x.spec.slot === slot);
 
                 return (
                   <div
@@ -284,8 +310,8 @@ export const PlayerModal: React.FC<PlayerModalProps> = ({
                   >
                     <div className="flex items-center justify-between text-xs">
                       <span className="text-slate-400 font-mono">{label}</span>
-                      <span className="text-amber-400 font-mono font-semibold">
-                        Tier {equipped.tier}
+                      <span className={`font-mono font-semibold ${rarityTextClass(equipped.tier)}`}>
+                        {equipped.tier > 0 ? `Nv.${equipped.tier} · ${equipped.rarity}` : 'Base'}
                       </span>
                     </div>
                     <div>
@@ -294,21 +320,53 @@ export const PlayerModal: React.FC<PlayerModalProps> = ({
                         {equipped.bonusSummary}
                       </div>
                     </div>
-                    {isMyPlayer && onBuyGear && (
+
+                    {isMyPlayer && onEquipInventoryGear && matchingInventory.length > 0 && (
+                      <div className="flex flex-wrap gap-1.5 pt-1 border-t border-slate-800/80">
+                        {matchingInventory.slice(0, 3).map(({ inv, spec }) => (
+                          <button
+                            key={inv.uid}
+                            disabled={gearBusyId !== null}
+                            onClick={async () => {
+                              setGearBusyId(inv.uid);
+                              setModalFeedback(null);
+                              try {
+                                await onEquipInventoryGear(inv.uid, player.id);
+                                setModalFeedback({
+                                  type: 'ok',
+                                  text: `${spec!.name} (${spec!.rarity}) equipado em ${player.nickname}!`,
+                                });
+                              } catch (err: unknown) {
+                                setModalFeedback({
+                                  type: 'err',
+                                  text: err instanceof Error ? err.message : 'Erro ao equipar item do inventário.',
+                                });
+                              } finally {
+                                setGearBusyId(null);
+                              }
+                            }}
+                            className="px-2 py-1 text-[11px] font-mono bg-[#0B0E14] hover:bg-amber-500 hover:text-slate-950 border border-amber-500/40 text-amber-300 rounded transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                            title={spec!.bonusSummary}
+                          >
+                            Inventário: {spec!.rarity} ({spec!.bonusSummary})
+                          </button>
+                        ))}
+                      </div>
+                    )}
+
+                    {isMyPlayer && onBuyGear && directUpgrades.length > 0 && (
                       <div className="flex flex-wrap gap-1.5 pt-1">
-                        {options
-                          .filter((o) => o.tier > equipped.tier)
-                          .map((up) => (
-                            <button
-                              key={up.id}
-                              disabled={gearBusyId !== null}
-                              onClick={() => handleEquip(up.id)}
-                              className="px-2 py-1 text-[11px] font-mono bg-[#1B2332] hover:bg-amber-500 hover:text-slate-950 border border-slate-700 text-slate-200 rounded transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-                              title={up.bonusSummary}
-                            >
-                              T{up.tier} · ${up.price.toLocaleString('pt-BR')} ({up.bonusSummary})
-                            </button>
-                          ))}
+                        {directUpgrades.map((up) => (
+                          <button
+                            key={up.id}
+                            disabled={gearBusyId !== null}
+                            onClick={() => handleEquip(up.id)}
+                            className="px-2 py-1 text-[11px] font-mono bg-[#1B2332] hover:bg-amber-500 hover:text-slate-950 border border-slate-700 text-slate-200 rounded transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                            title={up.bonusSummary}
+                          >
+                            {up.rarity} · ${up.price.toLocaleString('pt-BR')} ({up.bonusSummary})
+                          </button>
+                        ))}
                       </div>
                     )}
                   </div>
