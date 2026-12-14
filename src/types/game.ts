@@ -689,6 +689,11 @@ export interface AdminActionLog {
   timestamp: number;
 }
 
+export interface DivisionCycleState {
+  cycleNumber: number;
+  nextCycleAt: number | null;
+}
+
 export interface WorldSnapshot {
   serverTime: number;
   brtClockLabel: string;
@@ -698,6 +703,7 @@ export interface WorldSnapshot {
   roundDurationMs: number;
   circuitCycleNumber?: number;
   nextCircuitCycleAt?: number | null;
+  divisionCycles?: Record<number, DivisionCycleState>;
   nextMastersAt?: number;
   majorDirector: MajorDirectorState;
   teams: Team[];

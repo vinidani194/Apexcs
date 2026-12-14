@@ -319,8 +319,8 @@ export const TournamentsView: React.FC<TournamentsViewProps> = ({
               </div>
               <div className="text-xs font-mono text-slate-300 space-y-1.5 leading-relaxed">
                 <div>
-                  <span className="text-emerald-400 font-semibold">Ciclos 24/7 (Ciclo #{world.circuitCycleNumber ?? 1}):</span>{' '}
-                  2×8 clubes por divisão (Div 5 Open · Div 4 Contender · Div 3 Brawl · Div 2 Showdown · Div 1 Premier) · Suíça 2V/2D + Top 4 MD3 · 10 min entre ciclos.
+                  <span className="text-emerald-400 font-semibold">Ciclos por Divisão (24/7):</span>{' '}
+                  2×8 clubes simultâneos em cada divisão (Div 5 Open · Div 4 Contender · Div 3 Brawl · Div 2 Showdown · Div 1 Premier) · Suíça 2V/2D + Top 4 MD3 · Quando os 2 torneios da divisão acabam, há 10 min de intervalo e novo sorteio dos 16 clubes.
                 </div>
                 <div>
                   <span className="text-amber-400 font-semibold">22:00 BRT (Diário):</span>{' '}

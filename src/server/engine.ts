@@ -13,6 +13,7 @@ import {
   CSMap,
   CTFocus,
   ClubStoreItemId,
+  DivisionCycleState,
   GEAR_CRATE_CATALOG,
   GearCrateSpec,
   GearInventoryItem,
@@ -79,6 +80,14 @@ interface PersistentWorld {
   lastDailyCupDateKey: Record<string, string>; // e.g. '22:Masters' -> '2026-12-12'
   circuitCycleNumber?: number;
   nextCircuitCycleAt?: number | null;
+  divisionCycles?: Record<
+    number,
+    {
+      cycleNumber: number;
+      nextCycleAt: number | null;
+      lastGroupAIds?: string[];
+    }
+  >;
   seasonNumber: number;
   seasonStartedAt: number;
   seasonEndsAt: number;
@@ -456,10 +465,13 @@ export class CSWorldEngine {
             parsed.version = 6;
             this.world = parsed;
             this.upgradeWorldToV6(Date.now());
+            this.ensureDivisionCyclesInitialized();
             this.saveNow(this.world);
             return this.world;
           }
-          return parsed;
+          this.world = parsed;
+          this.ensureDivisionCyclesInitialized();
+          return this.world;
         }
       }
     } catch (err) {
@@ -550,6 +562,109 @@ export class CSWorldEngine {
         }
       }
     }
+  }
+
+  private ensureDivisionCyclesInitialized() {
+    if (!this.world.divisionCycles) {
+      this.world.divisionCycles = {};
+    }
+    const fallbackCycle = Math.max(1, this.world.circuitCycleNumber ?? 1);
+    const allTours = Object.values(this.world.tournaments);
+
+    for (let div = 1; div <= 5; div++) {
+      const existing = this.world.divisionCycles[div];
+      if (existing && typeof existing.cycleNumber === 'number' && existing.cycleNumber >= 1) {
+        if (existing.nextCycleAt === undefined) existing.nextCycleAt = null;
+        continue;
+      }
+
+      const divCycleTours = allTours.filter(
+        (t) => t.divisionFilter === div && typeof t.cycleNumber === 'number'
+      );
+      const maxCycle =
+        divCycleTours.length > 0
+          ? Math.max(...divCycleTours.map((t) => t.cycleNumber ?? 1))
+          : fallbackCycle;
+      const latestTours = divCycleTours
+        .filter((t) => t.cycleNumber === maxCycle)
+        .sort((a, b) => a.id.localeCompare(b.id));
+      const hasActiveLatest = latestTours.some((t) => t.status !== 'finished');
+      const lastGroupAIds = latestTours[0]?.participantIds
+        ? [...latestTours[0].participantIds]
+        : [];
+
+      this.world.divisionCycles[div] = {
+        cycleNumber: maxCycle,
+        nextCycleAt: !hasActiveLatest ? (this.world.nextCircuitCycleAt ?? null) : null,
+        lastGroupAIds,
+      };
+    }
+  }
+
+  private splitDivisionTeamsFreshly(
+    divTeams: Team[],
+    lastGroupAIds?: string[]
+  ): [Team[], Team[]] {
+    if (!lastGroupAIds || lastGroupAIds.length < 4) {
+      const shuffled = shuffleFisherYates(divTeams);
+      return [shuffled.slice(0, 8), shuffled.slice(8, 16)];
+    }
+
+    const prevASet = new Set(lastGroupAIds);
+    let bestShuffled = shuffleFisherYates(divTeams);
+    let bestDistance = 99;
+
+    for (let attempt = 0; attempt < 24; attempt++) {
+      const candidate = shuffleFisherYates(divTeams);
+      const groupA = candidate.slice(0, 8);
+      let overlap = 0;
+      for (const team of groupA) {
+        if (prevASet.has(team.id)) overlap += 1;
+      }
+      // Target 3 to 5 teams overlapping with previous Group A so 3 to 5 fresh opponents
+      // cross over between the two 8-team tournaments of the same division every cycle.
+      if (overlap >= 3 && overlap <= 5) {
+        return [groupA, candidate.slice(8, 16)];
+      }
+      const distance = Math.abs(overlap - 4);
+      if (distance < bestDistance) {
+        bestDistance = distance;
+        bestShuffled = candidate;
+      }
+    }
+
+    return [bestShuffled.slice(0, 8), bestShuffled.slice(8, 16)];
+  }
+
+  private isMajorOrMastersBusy(now: number): boolean {
+    return Object.values(this.world.tournaments).some(
+      (t) =>
+        (t.tier === 'Masters' || t.tier === 'Major') &&
+        (t.status === 'live' || (t.status === 'upcoming' && t.scheduledAt - now <= 45 * 60 * 1000))
+    );
+  }
+
+  private syncLegacyCircuitSummary() {
+    this.ensureDivisionCyclesInitialized();
+    const divStates = [1, 2, 3, 4, 5].map((div) => this.world.divisionCycles![div]);
+    this.world.circuitCycleNumber = Math.max(...divStates.map((s) => s.cycleNumber));
+    const pendingTimes = divStates
+      .map((s) => s.nextCycleAt)
+      .filter((v): v is number => typeof v === 'number');
+    this.world.nextCircuitCycleAt = pendingTimes.length > 0 ? Math.min(...pendingTimes) : null;
+  }
+
+  private getPublicDivisionCycles(): Record<number, DivisionCycleState> {
+    this.ensureDivisionCyclesInitialized();
+    const out: Record<number, DivisionCycleState> = {};
+    for (let div = 1; div <= 5; div++) {
+      const s = this.world.divisionCycles![div];
+      out[div] = {
+        cycleNumber: s.cycleNumber,
+        nextCycleAt: s.nextCycleAt ?? null,
+      };
+    }
+    return out;
   }
 
   private seedPriorSeasonHistories(teams: Record<string, Team>, now: number) {
@@ -860,6 +975,13 @@ export class CSWorldEngine {
       lastDailyCupDateKey: {},
       circuitCycleNumber: 1,
       nextCircuitCycleAt: null,
+      divisionCycles: {
+        1: { cycleNumber: 1, nextCycleAt: null, lastGroupAIds: [] },
+        2: { cycleNumber: 1, nextCycleAt: null, lastGroupAIds: [] },
+        3: { cycleNumber: 1, nextCycleAt: null, lastGroupAIds: [] },
+        4: { cycleNumber: 1, nextCycleAt: null, lastGroupAIds: [] },
+        5: { cycleNumber: 1, nextCycleAt: null, lastGroupAIds: [] },
+      },
       seasonNumber: 1,
       seasonStartedAt,
       seasonEndsAt,
@@ -2988,80 +3110,106 @@ export class CSWorldEngine {
     tour.brackets.push({ name: `Suíça R${tour.swissRound}`, matchIds });
   }
 
-  private spawnDivisionCircuitCycle(now: number, startNow: boolean) {
-    const cycleNum = Math.max(1, this.world.circuitCycleNumber ?? 1);
-    const scheduledAt = startNow ? now : now + 60 * 1000;
+  private spawnSingleDivisionCycle(
+    div: number,
+    now: number,
+    startNow: boolean,
+    suppressNews = false
+  ): Tournament[] {
+    this.ensureDivisionCyclesInitialized();
+    const cfg = DIVISION_CIRCUIT_CONFIG[div];
+    if (!cfg) return [];
 
-    // Protect teams currently active or about to play in Masters, RMR, or Major from double-booking
-    const majorOrMastersBusy = Object.values(this.world.tournaments).some(
-      (t) =>
-        (t.tier === 'Masters' || t.tier === 'Major') &&
-        (t.status === 'live' || (t.status === 'upcoming' && t.scheduledAt - now <= 45 * 60 * 1000))
-    );
-
-    const spawned: Tournament[] = [];
-    for (let div = 1; div <= 5; div++) {
-      if (div === 1 && majorOrMastersBusy) continue;
-      const cfg = DIVISION_CIRCUIT_CONFIG[div];
-      if (!cfg) continue;
-
-      const divTeams = Object.values(this.world.teams).filter((t) => t.division === div);
-      if (divTeams.length < 16) continue;
-
-      const shuffled = shuffleFisherYates(divTeams);
-      const groups = [shuffled.slice(0, 8), shuffled.slice(8, 16)];
-
-      groups.forEach((group, gIdx) => {
-        const cityIdx = ((cycleNum - 1) * 2 + gIdx) % cfg.cities.length;
-        const cityName = cfg.cities[cityIdx];
-        const orderedByVrs = [...group].sort((a, b) => a.vrsRank - b.vrsRank);
-        const tourId = uid(`${cfg.tier.toLowerCase()}_c${cycleNum}_${gIdx}`);
-
-        const tour: Tournament = {
-          id: tourId,
-          name: `${cfg.tier} ${cityName} #${cycleNum}`,
-          tier: cfg.tier,
-          format: 'SwissKnockout',
-          matchFormat: 'MD3',
-          status: startNow ? 'live' : 'upcoming',
-          divisionFilter: div,
-          cycleNumber: cycleNum,
-          maxTeams: 8,
-          prizePool: cfg.prizePool,
-          scheduledAt,
-          startedAt: startNow ? scheduledAt : null,
-          finishedAt: null,
-          participantIds: orderedByVrs.map((t) => t.id),
-          swissTable: orderedByVrs.map((t) => ({
-            teamId: t.id,
-            wins: 0,
-            losses: 0,
-            roundDiff: 0,
-            eliminated: false,
-            qualified: false,
-          })),
-          swissRound: 0,
-          winsToQualify: 2,
-          lossesToEliminate: 2,
-          hasDoubleElim: false,
-          bracketSlots: this.initTop4PlayoffSlots(),
-          brackets: [],
-          winnerId: null,
-          description: cfg.description,
-        };
-
-        if (startNow) {
-          this.spawnNextSwissRound(tour, scheduledAt);
-        }
-        this.world.tournaments[tourId] = tour;
-        spawned.push(tour);
-      });
+    // Protect Division 1 teams currently active or about to play in Masters or Major from double-booking
+    if (div === 1 && this.isMajorOrMastersBusy(now)) {
+      return [];
     }
 
-    if (spawned.length > 0 && !startNow) {
+    const divTeams = Object.values(this.world.teams).filter((t) => t.division === div);
+    if (divTeams.length < 16) return [];
+
+    const divState = this.world.divisionCycles![div];
+    const cycleNum = Math.max(1, divState.cycleNumber);
+    const scheduledAt = startNow ? now : now + 60 * 1000;
+
+    const [groupA, groupB] = this.splitDivisionTeamsFreshly(divTeams, divState.lastGroupAIds);
+    divState.lastGroupAIds = groupA.map((t) => t.id);
+
+    const groups = [groupA, groupB];
+    const spawned: Tournament[] = [];
+
+    groups.forEach((group, gIdx) => {
+      const cityIdx = ((cycleNum - 1) * 2 + gIdx) % cfg.cities.length;
+      const cityName = cfg.cities[cityIdx];
+      const orderedByVrs = [...group].sort((a, b) => a.vrsRank - b.vrsRank);
+      const tourId = uid(`${cfg.tier.toLowerCase()}_c${cycleNum}_${gIdx}`);
+
+      const tour: Tournament = {
+        id: tourId,
+        name: `${cfg.tier} ${cityName} #${cycleNum}`,
+        tier: cfg.tier,
+        format: 'SwissKnockout',
+        matchFormat: 'MD3',
+        status: startNow ? 'live' : 'upcoming',
+        divisionFilter: div,
+        cycleNumber: cycleNum,
+        maxTeams: 8,
+        prizePool: cfg.prizePool,
+        scheduledAt,
+        startedAt: startNow ? scheduledAt : null,
+        finishedAt: null,
+        participantIds: orderedByVrs.map((t) => t.id),
+        swissTable: orderedByVrs.map((t) => ({
+          teamId: t.id,
+          wins: 0,
+          losses: 0,
+          roundDiff: 0,
+          eliminated: false,
+          qualified: false,
+        })),
+        swissRound: 0,
+        winsToQualify: 2,
+        lossesToEliminate: 2,
+        hasDoubleElim: false,
+        bracketSlots: this.initTop4PlayoffSlots(),
+        brackets: [],
+        winnerId: null,
+        description: cfg.description,
+      };
+
+      if (startNow) {
+        this.spawnNextSwissRound(tour, scheduledAt);
+      }
+      this.world.tournaments[tourId] = tour;
+      spawned.push(tour);
+    });
+
+    if (spawned.length === 2 && !startNow && !suppressNews) {
       this.pushNews(
         'TEMPORADA',
-        `Ciclo #${cycleNum} aberto nas 5 Divisões (${spawned.length} campeonatos sincronizados)`,
+        `Divisão ${div} · Ciclo #${cycleNum} sorteado: ${spawned[0].name} e ${spawned[1].name}`,
+        `Os 16 clubes da Divisão ${div} foram reembaralhados em 2 campeonatos simultâneos de 8 equipes (Fase Suíça 2V/2D + Playoffs MD3).`,
+        [],
+        now
+      );
+    }
+
+    this.syncLegacyCircuitSummary();
+    return spawned;
+  }
+
+  private spawnDivisionCircuitCycle(now: number, startNow: boolean) {
+    this.ensureDivisionCyclesInitialized();
+    const spawned: Tournament[] = [];
+    for (let div = 1; div <= 5; div++) {
+      const created = this.spawnSingleDivisionCycle(div, now, startNow, true);
+      spawned.push(...created);
+    }
+    if (spawned.length > 0 && !startNow) {
+      const maxCycle = this.world.circuitCycleNumber ?? 1;
+      this.pushNews(
+        'TEMPORADA',
+        `Ciclo #${maxCycle} aberto nas 5 Divisões (${spawned.length} campeonatos sincronizados)`,
         'Todas as organizações já receberam novos adversários na Fase Suíça (2V/2D) rumo aos Playoffs MD3.',
         [],
         now
@@ -3575,22 +3723,51 @@ export class CSWorldEngine {
       }
     }
 
-    // 2. Synchronized 5-Division Circuit Cycles (10 simultaneous 8-team Swiss + Playoffs tournaments)
-    const currentCycle = Math.max(1, this.world.circuitCycleNumber ?? 1);
-    const activeCycleTours = Object.values(this.world.tournaments).filter(
-      (t) => t.cycleNumber === currentCycle && t.status !== 'finished'
-    );
-    if (activeCycleTours.length === 0) {
-      if (!this.world.nextCircuitCycleAt) {
-        this.world.nextCircuitCycleAt = now + 10 * 60 * 1000; // 10-minute tactical & transfer window between synchronized cycles
+    // 2. Per-Division Synchronized Circuit Cycles
+    // Each division (1..5) runs 2 simultaneous 8-team tournaments covering all 16 teams.
+    // The 2 tournaments of the SAME division always wait for each other to finish, then trigger
+    // a 10-minute draw interval and reshuffle all 16 teams independently of other divisions.
+    this.ensureDivisionCyclesInitialized();
+    const majorOrMastersBusy = this.isMajorOrMastersBusy(now);
+
+    for (let div = 1; div <= 5; div++) {
+      const divState = this.world.divisionCycles![div];
+      const activeDivTours = Object.values(this.world.tournaments).filter(
+        (t) =>
+          t.divisionFilter === div &&
+          t.cycleNumber === divState.cycleNumber &&
+          t.status !== 'finished'
+      );
+
+      if (activeDivTours.length > 0) {
+        if (divState.nextCycleAt !== null) {
+          divState.nextCycleAt = null;
+          this.dirty = true;
+        }
+        continue;
+      }
+
+      // Both tournaments of this division have finished!
+      if (div === 1 && majorOrMastersBusy) {
+        // Hold Division 1 next cycle while Masters or Major is live/imminent without stalling Divs 2-5
+        continue;
+      }
+
+      if (!divState.nextCycleAt) {
+        divState.nextCycleAt = now + 10 * 60 * 1000; // 10-minute break & fresh draw for this division
         this.dirty = true;
-      } else if (now >= this.world.nextCircuitCycleAt) {
-        this.world.circuitCycleNumber = currentCycle + 1;
-        this.world.nextCircuitCycleAt = null;
-        this.spawnDivisionCircuitCycle(now, false);
+      } else if (now >= divState.nextCycleAt) {
+        divState.cycleNumber += 1;
+        divState.nextCycleAt = null;
+        const spawned = this.spawnSingleDivisionCycle(div, now, false);
+        if (spawned.length === 0) {
+          // Safety rollback if spawning was deferred (e.g. Masters started right at boundary)
+          divState.cycleNumber -= 1;
+        }
         this.dirty = true;
       }
     }
+    this.syncLegacyCircuitSummary();
 
     // 3. Fixed-Schedule RMR Play-In (Day 5 at 20:00 BRT) -> Major Championship (Day 6 at 20:00 BRT)
     const totalSpan = Math.max(1, this.world.seasonEndsAt - this.world.seasonStartedAt);
@@ -4026,6 +4203,7 @@ export class CSWorldEngine {
       roundDurationMs: ROUND_DURATION_MS,
       circuitCycleNumber: this.world.circuitCycleNumber ?? 1,
       nextCircuitCycleAt: this.world.nextCircuitCycleAt ?? null,
+      divisionCycles: this.getPublicDivisionCycles(),
       nextMastersAt: getNextMastersTimestamp(now),
       majorDirector: this.world.majorDirector,
       teams: Object.values(this.world.teams).sort((a, b) => a.vrsRank - b.vrsRank),

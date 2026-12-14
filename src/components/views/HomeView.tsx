@@ -134,7 +134,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
 
   const seasonCountdown = formatCountdown(world.seasonEndsAt, now);
 
-  // 1. Synchronized Division Cycle + Daily Masters 22:00 BRT
+  // 1. Per-Division Synchronized Cycles + Daily Masters 22:00 BRT
   const dailyCircuitSchedule = useMemo(() => {
     const activeMasters = world.tournaments.find(
       (t) => t.tier === 'Masters' && t.status !== 'finished'
@@ -148,7 +148,12 @@ export const HomeView: React.FC<HomeViewProps> = ({
           t.tier === 'Showdown' ||
           t.tier === 'Premier')
     );
-    const cycleNum = world.circuitCycleNumber ?? 1;
+    const myDiv = myTeam?.division ?? null;
+    const myDivCycle = myDiv ? world.divisionCycles?.[myDiv] : undefined;
+    const myDivActiveCups = myDiv
+      ? activeCycleCups.filter((t) => t.divisionFilter === myDiv)
+      : [];
+    const cycleNum = myDivCycle?.cycleNumber ?? world.circuitCycleNumber ?? 1;
     const nextMastersTs = world.nextMastersAt ?? now;
     const mastersLiveMatches = world.liveMatches.filter((m) => m.tournamentTier === 'Masters').length;
 
@@ -159,27 +164,37 @@ export const HomeView: React.FC<HomeViewProps> = ({
         timing: `${activeMasters.name} · ${mastersLiveMatches > 0 ? `${mastersLiveMatches} ao vivo` : 'em curso'}`,
         detail:
           activeCycleCups.length > 0
-            ? `Ciclo #${cycleNum} em andamento (${activeCycleCups.length} copas simultâneas)`
+            ? `${activeCycleCups.length} copas divisionais simultâneas em andamento`
             : `Top 16 VRS · Suíça 3V/3D + Winner/Lower · $350.000`,
       };
     }
 
-    if (activeCycleCups.length > 0) {
+    if (myDiv && myDivCycle?.nextCycleAt && myDivCycle.nextCycleAt > now && myDivActiveCups.length === 0) {
       return {
-        stateLabel: `Ciclo #${cycleNum} ativo`,
-        stateTone: 'text-emerald-400',
-        timing: `${activeCycleCups.length} copas simultâneas · Masters ${formatBrtShort(nextMastersTs)}`,
-        detail: `Todas as 5 divisões jogam juntas · Próximo Masters em ${formatCountdown(nextMastersTs, now)}`,
+        stateLabel: `Div ${myDiv} · Sorteio`,
+        stateTone: 'text-amber-400',
+        timing: `Ciclo #${myDivCycle.cycleNumber + 1} abre em ${formatCountdown(myDivCycle.nextCycleAt, now)} · ${formatBrtTimeOnly(myDivCycle.nextCycleAt)}`,
+        detail: `Reembaralhamento dos 16 clubes da Divisão ${myDiv} · ${activeCycleCups.length} copas ativas nas outras divisões`,
       };
     }
 
-    const nextCycleTs = world.nextCircuitCycleAt;
+    if (activeCycleCups.length > 0) {
+      const divLabel = myDiv ? `Div ${myDiv} · Ciclo #${cycleNum}` : `Ciclos ativos`;
+      return {
+        stateLabel: divLabel,
+        stateTone: 'text-emerald-400',
+        timing: `${activeCycleCups.length} copas simultâneas · Masters ${formatBrtShort(nextMastersTs)}`,
+        detail: `Cada divisão roda 2×8 em paralelo e sorteia os 16 clubes ao fim · Masters em ${formatCountdown(nextMastersTs, now)}`,
+      };
+    }
+
+    const nextCycleTs = myDivCycle?.nextCycleAt ?? world.nextCircuitCycleAt;
     if (nextCycleTs && nextCycleTs > now) {
       return {
         stateLabel: 'Intervalo 10 min',
         stateTone: 'text-amber-400',
         timing: `Ciclo #${cycleNum + 1} abre em ${formatCountdown(nextCycleTs, now)} · ${formatBrtTimeOnly(nextCycleTs)}`,
-        detail: `Reembaralhamento das 5 divisões · Masters hoje às ${formatBrtTimeOnly(nextMastersTs)}`,
+        detail: `Sorteio das divisões para novas chaves 2×8 · Masters hoje às ${formatBrtTimeOnly(nextMastersTs)}`,
       };
     }
 
@@ -187,14 +202,16 @@ export const HomeView: React.FC<HomeViewProps> = ({
       stateLabel: 'Masters 22:00 BRT',
       stateTone: 'text-amber-400',
       timing: `Masters em ${formatCountdown(nextMastersTs, now)} · ${formatBrtShort(nextMastersTs)}`,
-      detail: 'Ciclos contínuos das 5 divisões (Suíça 2V/2D + Top 4 MD3)',
+      detail: 'Ciclos independentes por divisão (2×8 Suíça 2V/2D + Top 4 MD3)',
     };
   }, [
     world.tournaments,
     world.circuitCycleNumber,
     world.nextCircuitCycleAt,
+    world.divisionCycles,
     world.nextMastersAt,
     world.liveMatches,
+    myTeam,
     now,
   ]);
 
