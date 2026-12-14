@@ -461,6 +461,7 @@ export interface Team {
   staff?: TeamStaff;
   rivalries?: Record<string, number>; // teamId -> intensity 0..100
   lastScrimAt?: number;
+  promotedAt?: number;
 }
 
 export interface VetoStep {
@@ -567,6 +568,7 @@ export type TournamentTier =
   | 'Brawl'
   | 'Showdown'
   | 'Premier'
+  | 'Relegation'
   | 'Masters'
   | 'RMR'
   | 'Major'
@@ -629,6 +631,8 @@ export interface Tournament {
   description: string;
   isFixedDaily?: boolean;
   dailyHourBrt?: number;
+  relegationUpperDiv?: number; // 1..4 (upper division defended; lower is upperDiv + 1)
+  relegationSpots?: number; // Top N stay/promote to upper division (default 3)
 }
 
 export interface NewsItem {
@@ -704,6 +708,7 @@ export interface WorldSnapshot {
   circuitCycleNumber?: number;
   nextCircuitCycleAt?: number | null;
   divisionCycles?: Record<number, DivisionCycleState>;
+  nextRelegationAt?: number;
   nextMastersAt?: number;
   majorDirector: MajorDirectorState;
   teams: Team[];

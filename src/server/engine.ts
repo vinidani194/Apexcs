@@ -174,6 +174,40 @@ function computeSeasonMajorDates(seasonStartedAt: number, seasonEndsAt: number, 
   return { rmrScheduledAt: rmrAt, majorScheduledAt: majorAt };
 }
 
+const RELEGATION_TIER_CONFIG: Record<
+  number,
+  {
+    prizePool: number;
+    promoCashBonus: number;
+    promoVrsBonus: number;
+    minTargetOvr: number;
+  }
+> = {
+  1: { prizePool: 110000, promoCashBonus: 120000, promoVrsBonus: 25, minTargetOvr: 74 },
+  2: { prizePool: 75000, promoCashBonus: 85000, promoVrsBonus: 20, minTargetOvr: 70 },
+  3: { prizePool: 50000, promoCashBonus: 55000, promoVrsBonus: 15, minTargetOvr: 67 },
+  4: { prizePool: 35000, promoCashBonus: 35000, promoVrsBonus: 10, minTargetOvr: 64 },
+};
+
+function getBrtDayAtHourMin(baseMs: number, addDays: number, hourBrt: number, minBrt: number): number {
+  const shifted = new Date(baseMs + BRT_OFFSET_MS);
+  const utcAtTime = Date.UTC(
+    shifted.getUTCFullYear(),
+    shifted.getUTCMonth(),
+    shifted.getUTCDate() + addDays,
+    hourBrt,
+    minBrt,
+    0,
+    0
+  );
+  return utcAtTime - BRT_OFFSET_MS;
+}
+
+function getNextRelegationTimestamp(now: number): number {
+  const today1930 = getBrtDayAtHourMin(now, 0, 19, 30);
+  return now < today1930 ? today1930 : getBrtDayAtHourMin(now, 1, 19, 30);
+}
+
 function getNextMastersTimestamp(now: number): number {
   const today22 = getBrtDayAtHour(now, 0, 22);
   return now < today22 ? today22 : getBrtDayAtHour(now, 1, 22);
@@ -182,6 +216,7 @@ function getNextMastersTimestamp(now: number): number {
 function getInterRoundDelayMs(tier: TournamentTier, isPlayoffs: boolean): number {
   if (tier === 'Major') return isPlayoffs ? 8 * 60 * 1000 : 5 * 60 * 1000;
   if (tier === 'RMR') return 5 * 60 * 1000;
+  if (tier === 'Relegation') return 4 * 60 * 1000;
   if (tier === 'Masters') return isPlayoffs ? 6 * 60 * 1000 : 4 * 60 * 1000;
   return isPlayoffs ? 5 * 60 * 1000 : 3 * 60 * 1000;
 }
@@ -1853,6 +1888,7 @@ export class CSWorldEngine {
       Brawl: 0.95,
       Divisão: 1.0,
       Showdown: 1.3,
+      Relegation: 1.45,
       Premier: 1.55,
       Masters: 1.85,
       RMR: 1.6,
@@ -2636,7 +2672,12 @@ export class CSWorldEngine {
         if (remainingActive.length >= 2 && tour.swissRound < maxSwissRounds) {
           this.spawnNextSwissRound(tour, now + getInterRoundDelayMs(tour.tier, false));
         } else {
-          const qualifyCount = tour.maxTeams <= 8 ? 4 : 8;
+          const qualifyCount =
+            tour.tier === 'Relegation'
+              ? (tour.relegationSpots ?? 3)
+              : tour.maxTeams <= 8
+              ? 4
+              : 8;
           const qualifiers = [...tour.swissTable]
             .sort(
               (a, b) =>
@@ -2654,6 +2695,15 @@ export class CSWorldEngine {
             tour.winnerId = qualifiers[0] ?? null;
             this.recordTournamentPlacements(tour, now, true);
             this.launchMajorAfterRmr(qualifiers, now);
+            return;
+          }
+
+          if (tour.tier === 'Relegation') {
+            tour.status = 'finished';
+            tour.finishedAt = now;
+            tour.winnerId = qualifiers[0] ?? null;
+            this.recordTournamentPlacements(tour, now, true);
+            this.applyDailyRelegationResults(tour, qualifiers, now);
             return;
           }
 
@@ -2782,6 +2832,36 @@ export class CSWorldEngine {
           }
         });
       }
+    } else if (tour.tier === 'Relegation') {
+      const upperDiv = tour.relegationUpperDiv ?? 1;
+      const lowerDiv = upperDiv + 1;
+      const spots = tour.relegationSpots ?? 3;
+      const sortedSwiss = [...tour.swissTable].sort(
+        (a, b) =>
+          Number(b.qualified) - Number(a.qualified) ||
+          b.wins - a.wins ||
+          a.losses - b.losses ||
+          b.roundDiff - a.roundDiff
+      );
+      const spotPrize = Math.round(tour.prizePool / spots);
+      sortedSwiss.forEach((row, idx) => {
+        const wonSpot = row.qualified || idx < spots;
+        if (wonSpot) {
+          placements.set(row.teamId, {
+            placement: idx + 1,
+            label: `${idx + 1}º (Vaga Div. ${upperDiv} · ${row.wins}V-${row.losses}D)`,
+            isTitle: false,
+            prize: spotPrize,
+          });
+        } else {
+          placements.set(row.teamId, {
+            placement: idx + 1,
+            label: `${idx + 1}º (Div. ${lowerDiv} · ${row.wins}V-${row.losses}D)`,
+            isTitle: false,
+            prize: 0,
+          });
+        }
+      });
     } else {
       // Cup / Playoffs / DoubleElim / SwissKnockout
       if (tour.winnerId) {
@@ -3054,8 +3134,8 @@ export class CSWorldEngine {
     }
 
     const pairs: [string, string][] = [];
-    if (tour.swissRound === 1 && active.length >= 8) {
-      // Classic Swiss Round 1 seeding: 1v5..4v8 (8 teams) or 1v9..8v16 (16 teams)
+    if (tour.swissRound === 1 && active.length >= 6 && active.length % 2 === 0) {
+      // Classic Swiss Round 1 seeding: Upper vs Lower (6 teams: 1v4,2v5,3v6; 8 teams: 1v5..4v8; 16 teams: 1v9..8v16)
       const half = Math.floor(active.length / 2);
       for (let i = 0; i < half; i++) {
         pairs.push([active[i].teamId, active[i + half].teamId]);
@@ -3084,11 +3164,19 @@ export class CSWorldEngine {
     const matchIds: string[] = [];
     for (const [teamAId, teamBId] of pairs) {
       const recA = tour.swissTable.find((s) => s.teamId === teamAId);
+      const recB = tour.swissTable.find((s) => s.teamId === teamBId);
       const bucketTag = recA ? `${recA.wins}-${recA.losses}` : `R${tour.swissRound}`;
       let useMd3 = false;
       if (tour.matchFormat === 'MD3') {
-        if (tour.tier === 'Major' || tour.tier === 'Masters' || tour.tier === 'RMR') {
-          useMd3 = Boolean(recA && (recA.wins === winsTarget - 1 || recA.losses === lossesTarget - 1));
+        if (
+          tour.tier === 'Major' ||
+          tour.tier === 'Masters' ||
+          tour.tier === 'RMR' ||
+          tour.tier === 'Relegation'
+        ) {
+          const aDecisive = Boolean(recA && (recA.wins === winsTarget - 1 || recA.losses === lossesTarget - 1));
+          const bDecisive = Boolean(recB && (recB.wins === winsTarget - 1 || recB.losses === lossesTarget - 1));
+          useMd3 = aDecisive || bDecisive;
         } else {
           // 8-team synchronized division cycle Swiss: R1 & R2 MD1, R3 (1-1 decisive) MD3
           useMd3 = tour.swissRound >= 3 || Boolean(recA && recA.wins === 1 && recA.losses === 1);
@@ -3705,10 +3793,366 @@ export class CSWorldEngine {
     this.dirty = true;
   }
 
+  private getDivisionDailyRelegationStandings(div: number, now: number): Team[] {
+    const divTeams = Object.values(this.world.teams).filter((t) => t.division === div);
+    const cutoff = now - 24 * 60 * 60 * 1000;
+    const stats = new Map<string, { wins: number; losses: number; rd: number }>();
+    for (const t of divTeams) {
+      stats.set(t.id, { wins: 0, losses: 0, rd: 0 });
+    }
+
+    for (const m of Object.values(this.world.matches)) {
+      if (m.status !== 'finished' || m.tournamentTier === 'Scrim') continue;
+      if ((m.finishedAt ?? 0) < cutoff) continue;
+      const sA = stats.get(m.teamAId);
+      const sB = stats.get(m.teamBId);
+      if (!sA && !sB) continue;
+      const rDiffA = m.maps.reduce((sum, mp) => sum + (mp.scoreA - mp.scoreB), 0);
+      if (sA) {
+        if (m.winnerId === m.teamAId) sA.wins += 1;
+        else if (m.winnerId === m.teamBId) sA.losses += 1;
+        sA.rd += rDiffA;
+      }
+      if (sB) {
+        if (m.winnerId === m.teamBId) sB.wins += 1;
+        else if (m.winnerId === m.teamAId) sB.losses += 1;
+        sB.rd -= rDiffA;
+      }
+    }
+
+    return [...divTeams].sort((a, b) => {
+      const sa = stats.get(a.id)!;
+      const sb = stats.get(b.id)!;
+      const netA = sa.wins - sa.losses;
+      const netB = sb.wins - sb.losses;
+      if (netB !== netA) return netB - netA;
+      if (sb.wins !== sa.wins) return sb.wins - sa.wins;
+      if (sb.rd !== sa.rd) return sb.rd - sa.rd;
+      if (b.divisionPoints !== a.divisionPoints) return b.divisionPoints - a.divisionPoints;
+      const divRdA = a.divisionRoundsWon - a.divisionRoundsLost;
+      const divRdB = b.divisionRoundsWon - b.divisionRoundsLost;
+      if (divRdB !== divRdA) return divRdB - divRdA;
+      return b.vrsPoints - a.vrsPoints;
+    });
+  }
+
+  private spawnDailyRelegationPlayoffs(scheduledAt: number, startNow: boolean, now: number): Tournament[] {
+    const standingsByDiv: Record<number, Team[]> = {
+      1: this.getDivisionDailyRelegationStandings(1, now),
+      2: this.getDivisionDailyRelegationStandings(2, now),
+      3: this.getDivisionDailyRelegationStandings(3, now),
+      4: this.getDivisionDailyRelegationStandings(4, now),
+      5: this.getDivisionDailyRelegationStandings(5, now),
+    };
+
+    const dateTag = getBrtParts(now).dateKey.slice(5).split('-').reverse().join('/');
+    const spawned: Tournament[] = [];
+
+    for (let upperDiv = 1; upperDiv <= 4; upperDiv++) {
+      const lowerDiv = upperDiv + 1;
+      const upperList = standingsByDiv[upperDiv];
+      const lowerList = standingsByDiv[lowerDiv];
+      if (upperList.length < 6 || lowerList.length < 6) continue;
+
+      const bottom3Upper = upperList.slice(-3); // 14th, 15th, 16th of upperDiv
+      const top3Lower = lowerList.slice(0, 3); // 1st, 2nd, 3rd of lowerDiv
+      // Seed Round 1 as Upper #14 vs Lower #3, Upper #15 vs Lower #2, Upper #16 vs Lower #1
+      const ordered = [
+        bottom3Upper[0],
+        bottom3Upper[1],
+        bottom3Upper[2],
+        top3Lower[2],
+        top3Lower[1],
+        top3Lower[0],
+      ];
+
+      const cfg = RELEGATION_TIER_CONFIG[upperDiv];
+      const tourId = uid(`relegation_d${upperDiv}d${lowerDiv}`);
+      const tour: Tournament = {
+        id: tourId,
+        name: `Relegation Div ${upperDiv} ↔ Div ${lowerDiv} (${dateTag})`,
+        tier: 'Relegation',
+        format: 'SwissKnockout',
+        matchFormat: 'MD3',
+        status: startNow ? 'live' : 'upcoming',
+        relegationUpperDiv: upperDiv,
+        relegationSpots: 3,
+        maxTeams: 6,
+        prizePool: cfg.prizePool,
+        scheduledAt,
+        startedAt: startNow ? scheduledAt : null,
+        finishedAt: null,
+        participantIds: ordered.map((t) => t.id),
+        swissTable: ordered.map((t) => ({
+          teamId: t.id,
+          wins: 0,
+          losses: 0,
+          roundDiff: 0,
+          eliminated: false,
+          qualified: false,
+        })),
+        swissRound: 0,
+        winsToQualify: 2,
+        lossesToEliminate: 2,
+        hasDoubleElim: false,
+        bracketSlots: [],
+        brackets: [],
+        winnerId: null,
+        isFixedDaily: true,
+        dailyHourBrt: 19,
+        description: `Torneio diário de Acesso & Rebaixamento (19:30 BRT): 3 piores do dia na Divisão ${upperDiv} vs 3 melhores da Divisão ${lowerDiv}. Fase Suíça (2V garante Div. ${upperDiv} com bônus de acesso de $${cfg.promoCashBonus.toLocaleString('pt-BR')} / 2D cai para Div. ${lowerDiv}).`,
+      };
+
+      if (startNow) {
+        this.spawnNextSwissRound(tour, scheduledAt);
+      }
+      this.world.tournaments[tourId] = tour;
+      spawned.push(tour);
+    }
+
+    if (spawned.length > 0) {
+      this.pushNews(
+        'TEMPORADA',
+        `Relegation Diário convocado nas 4 fronteiras (19:30 BRT)!`,
+        `Os 3 melhores do dia de cada divisão desafiam os 3 piores da divisão acima (Div 5↔4, 4↔3, 3↔2 e 2↔1) em Fase Suíça 2V/2D valendo acesso imediato e bônus em caixa.`,
+        spawned.flatMap((t) => t.participantIds.slice(0, 2)).slice(0, 6),
+        now
+      );
+    }
+    return spawned;
+  }
+
+  private swapTeamsInActiveDivisionLeagues(upperDiv: number, lowerDiv: number, promoTeamId: string, relTeamId: string) {
+    const upperLeague = Object.values(this.world.tournaments).find(
+      (t) => t.tier === 'Divisão' && t.divisionFilter === upperDiv && t.status !== 'finished'
+    );
+    const lowerLeague = Object.values(this.world.tournaments).find(
+      (t) => t.tier === 'Divisão' && t.divisionFilter === lowerDiv && t.status !== 'finished'
+    );
+
+    if (upperLeague) {
+      upperLeague.participantIds = upperLeague.participantIds.map((id) =>
+        id === relTeamId ? promoTeamId : id
+      );
+      for (const br of upperLeague.brackets) {
+        for (const mid of br.matchIds) {
+          const m = this.world.matches[mid];
+          if (!m || m.status !== 'scheduled') continue;
+          if (m.teamAId === relTeamId && m.teamBId !== promoTeamId) m.teamAId = promoTeamId;
+          else if (m.teamBId === relTeamId && m.teamAId !== promoTeamId) m.teamBId = promoTeamId;
+        }
+      }
+    }
+
+    if (lowerLeague) {
+      lowerLeague.participantIds = lowerLeague.participantIds.map((id) =>
+        id === promoTeamId ? relTeamId : id
+      );
+      for (const br of lowerLeague.brackets) {
+        for (const mid of br.matchIds) {
+          const m = this.world.matches[mid];
+          if (!m || m.status !== 'scheduled') continue;
+          if (m.teamAId === promoTeamId && m.teamBId !== relTeamId) m.teamAId = relTeamId;
+          else if (m.teamBId === promoTeamId && m.teamAId !== relTeamId) m.teamBId = relTeamId;
+        }
+      }
+    }
+  }
+
+  private triggerAiPromotionInvestments(team: Team, now: number) {
+    if (team.isHuman) return;
+    const cfg = RELEGATION_TIER_CONFIG[team.division] ?? RELEGATION_TIER_CONFIG[4];
+    const upgradesSummary: string[] = [];
+
+    // 1. Upgrade lowest-level HQ building if affordable
+    team.hq = team.hq ?? createDefaultHQ(team.division, false);
+    const hqCandidates = [...HQ_BUILDINGS_CATALOG]
+      .map((spec) => {
+        const lvl = team.hq![spec.key] ?? 0;
+        const cost = Math.round(spec.baseCost * Math.pow(spec.costMultiplier, lvl));
+        return { spec, lvl, cost };
+      })
+      .filter((c) => c.lvl < c.spec.maxLevel && team.cash >= c.cost * 1.15)
+      .sort((a, b) => a.lvl - b.lvl || a.cost - b.cost);
+
+    if (hqCandidates.length > 0) {
+      const chosen = hqCandidates[0];
+      team.cash -= chosen.cost;
+      team.hq[chosen.spec.key] = chosen.lvl + 1;
+      upgradesSummary.push(`${chosen.spec.name} Nv.${chosen.lvl + 1}`);
+    }
+
+    // 2. Upgrade coaching/analyst/psychologist staff if below division ambition
+    team.staff = team.staff ?? createDefaultStaff(team.division, false);
+    const staffTarget = team.division <= 2 ? 3 : 2;
+    const staffRoles: { key: keyof TeamStaff; label: string }[] = [
+      { key: 'coachLevel', label: 'Head Coach' },
+      { key: 'analystLevel', label: 'Analista' },
+      { key: 'psychologistLevel', label: 'Psicólogo' },
+    ];
+    const staffCand = staffRoles
+      .map((r) => ({ ...r, lvl: team.staff![r.key], cost: STAFF_LEVEL_COSTS[team.staff![r.key]] ?? STAFF_LEVEL_COSTS[2] }))
+      .filter((r) => r.lvl < staffTarget && team.cash >= r.cost * 1.2)
+      .sort((a, b) => a.lvl - b.lvl);
+
+    if (staffCand.length > 0) {
+      const s = staffCand[0];
+      team.cash -= s.cost;
+      team.staff[s.key] += 1;
+      upgradesSummary.push(`${s.label} Nv.${team.staff[s.key]}`);
+    }
+
+    // 3. Sign a stronger free agent starter if not roster-locked
+    if (!this.getRosterLockStatus(team.id, now).locked) {
+      const teamPlayers = Object.values(this.world.players).filter((p) => p.teamId === team.id);
+      const starters = teamPlayers.filter((p) => p.isStarter).sort((a, b) => a.overall - b.overall);
+      const weakestStarter = starters[0];
+      const minWantedOvr = Math.max(cfg.minTargetOvr, (weakestStarter?.overall ?? 64) + 2);
+
+      const freeAgents = Object.values(this.world.players)
+        .filter(
+          (p) =>
+            p.teamId === null &&
+            !p.isAcademy &&
+            p.overall >= minWantedOvr &&
+            p.marketValue <= team.cash * 0.72
+        )
+        .sort((a, b) => b.overall - a.overall);
+
+      const target = freeAgents[0];
+      if (target) {
+        team.cash -= target.marketValue;
+        target.teamId = team.id;
+        target.listedForTransfer = false;
+        if (weakestStarter && starters.length >= 5) {
+          weakestStarter.isStarter = false;
+          weakestStarter.listedForTransfer = true;
+          weakestStarter.askingPrice = Math.round(weakestStarter.marketValue * 1.05);
+          target.isStarter = true;
+        } else {
+          target.isStarter = true;
+        }
+        // Release excess bench if roster grew > 7
+        const updatedRoster = Object.values(this.world.players).filter((p) => p.teamId === team.id);
+        if (updatedRoster.length > 7) {
+          const excessBench = updatedRoster
+            .filter((p) => !p.isStarter)
+            .sort((a, b) => a.overall - b.overall)[0];
+          if (excessBench) {
+            excessBench.teamId = null;
+            excessBench.listedForTransfer = false;
+          }
+        }
+        upgradesSummary.push(`reforço ${target.nickname} (${target.overall} OVR)`);
+      }
+    }
+
+    if (upgradesSummary.length > 0 && team.division <= 2) {
+      this.pushNews(
+        'MERCADO',
+        `Recém-promovida à Divisão ${team.division}, ${team.name} investe pesado`,
+        `Para segurar a vaga contra a elite, o clube anunciou: ${upgradesSummary.join(' · ')}.`,
+        [team.id],
+        now
+      );
+    }
+  }
+
+  private applyDailyRelegationResults(tour: Tournament, qualifiers: string[], now: number) {
+    const upperDiv = tour.relegationUpperDiv;
+    if (!upperDiv || upperDiv < 1 || upperDiv > 4) return;
+    const lowerDiv = upperDiv + 1;
+    const cfg = RELEGATION_TIER_CONFIG[upperDiv];
+    const qualifierSet = new Set(qualifiers);
+
+    const newlyPromoted = qualifiers
+      .map((id) => this.world.teams[id])
+      .filter((t): t is Team => Boolean(t && t.division === lowerDiv));
+
+    const newlyRelegated = tour.participantIds
+      .filter((id) => !qualifierSet.has(id))
+      .map((id) => this.world.teams[id])
+      .filter((t): t is Team => Boolean(t && t.division === upperDiv));
+
+    const swapCount = Math.min(newlyPromoted.length, newlyRelegated.length);
+    const promotedTags: string[] = [];
+    const relegatedTags: string[] = [];
+
+    for (let i = 0; i < swapCount; i++) {
+      const promo = newlyPromoted[i];
+      const rel = newlyRelegated[i];
+
+      promo.division = upperDiv;
+      promo.promotedAt = now;
+      promo.cash += cfg.promoCashBonus;
+      promo.vrsPoints += cfg.promoVrsBonus;
+      promo.vrsDelta = cfg.promoVrsBonus;
+      promo.chemistry = clamp(promo.chemistry + 3, 25, 100);
+      for (const p of Object.values(this.world.players)) {
+        if (p.teamId === promo.id) {
+          p.morale = clamp(p.morale + 6, 20, 100);
+        }
+      }
+
+      rel.division = lowerDiv;
+      for (const p of Object.values(this.world.players)) {
+        if (p.teamId === rel.id) {
+          p.morale = clamp(p.morale - 4, 20, 100);
+        }
+      }
+
+      this.swapTeamsInActiveDivisionLeagues(upperDiv, lowerDiv, promo.id, rel.id);
+      this.triggerAiPromotionInvestments(promo, now);
+
+      promotedTags.push(promo.tag);
+      relegatedTags.push(rel.tag);
+    }
+
+    this.recomputeVrsRanks();
+
+    if (swapCount > 0) {
+      this.pushNews(
+        'TEMPORADA',
+        `Acesso definido (Div ${upperDiv} ↔ Div ${lowerDiv}): [${promotedTags.join(', ')}] sobem!`,
+        `[${promotedTags.join(', ')}] garantiram vaga na Divisão ${upperDiv} (+$${cfg.promoCashBonus.toLocaleString('pt-BR')} de bônus de acesso), enquanto [${relegatedTags.join(', ')}] caem para a Divisão ${lowerDiv}.`,
+        [...newlyPromoted.slice(0, swapCount).map((t) => t.id), ...newlyRelegated.slice(0, swapCount).map((t) => t.id)],
+        now
+      );
+    } else {
+      this.pushNews(
+        'TEMPORADA',
+        `Divisão ${upperDiv} defende todas as vagas no Relegation Diário`,
+        `Os 3 clubes da Divisão ${upperDiv} venceram a Fase Suíça e mantiveram suas posições diante dos desafiantes da Divisão ${lowerDiv}.`,
+        qualifiers.slice(0, 3),
+        now
+      );
+    }
+    this.dirty = true;
+  }
+
   private runTournamentSchedulerAndDirector(now: number) {
     const brt = getBrtParts(now);
 
-    // 1. Daily ApexCS Masters — 1x per day at 22:00 BRT (Top 16 VRS)
+    // 1a. Daily Step-by-Step Relegation Playoffs (Acesso & Rebaixamento) — 1x per day at 19:30 BRT
+    const relegationKey = `1930:Relegation`;
+    if (
+      brt.hour === 19 &&
+      brt.minute >= 30 &&
+      this.world.lastDailyCupDateKey[relegationKey] !== brt.dateKey
+    ) {
+      this.world.lastDailyCupDateKey[relegationKey] = brt.dateKey;
+      const majorLiveOrSoon = Object.values(this.world.tournaments).some(
+        (t) =>
+          t.tier === 'Major' &&
+          (t.status === 'live' || (t.status === 'upcoming' && t.scheduledAt - now <= 2 * 60 * 60 * 1000))
+      );
+      if (!majorLiveOrSoon) {
+        this.spawnDailyRelegationPlayoffs(now + 2 * 60 * 1000, false, now);
+        this.dirty = true;
+      }
+    }
+
+    // 1b. Daily ApexCS Masters — 1x per day at 22:00 BRT (Top 16 VRS)
     const mastersKey = `22:Masters`;
     if (brt.hour === 22 && this.world.lastDailyCupDateKey[mastersKey] !== brt.dateKey) {
       this.world.lastDailyCupDateKey[mastersKey] = brt.dateKey;
@@ -3818,21 +4262,33 @@ export class CSWorldEngine {
     );
     if (aiTeams.length === 0) return;
 
-    // 1. AI Teams bid on active auctions
+    const recentlyPromotedAi = aiTeams.filter(
+      (t) => t.promotedAt && now - t.promotedAt < 24 * 60 * 60 * 1000
+    );
+
+    // 1. AI Teams bid on active auctions (recently promoted teams bid aggressively to survive upper div)
     const activeAuctions = (this.world.auctions ?? []).filter(
       (a) => a.status === 'active' && a.endsAt > now
     );
     if (activeAuctions.length > 0 && Math.random() < 0.55) {
       const auc = pick(activeAuctions);
-      const bidder = pick(
-        aiTeams.filter(
-          (t) =>
-            t.id !== auc.highestBidderTeamId &&
-            t.cash >= auc.minNextBid * 1.45 &&
-            Object.values(this.world.players).filter((p) => p.teamId === t.id).length < 7
-        )
+      const promoBidders = recentlyPromotedAi.filter(
+        (t) =>
+          t.id !== auc.highestBidderTeamId &&
+          t.cash >= auc.minNextBid * 1.2 &&
+          Object.values(this.world.players).filter((p) => p.teamId === t.id).length < 7
       );
-      if (bidder && Math.random() < 0.7) {
+      const regularBidders = aiTeams.filter(
+        (t) =>
+          t.id !== auc.highestBidderTeamId &&
+          t.cash >= auc.minNextBid * 1.45 &&
+          Object.values(this.world.players).filter((p) => p.teamId === t.id).length < 7
+      );
+      const bidder =
+        promoBidders.length > 0 && Math.random() < 0.65
+          ? pick(promoBidders)
+          : pick(regularBidders);
+      if (bidder && Math.random() < 0.72) {
         const increment = Math.max(1500, Math.round(auc.currentBid * 0.08));
         const bidAmount = auc.bidCount === 0 ? auc.minNextBid : auc.currentBid + increment;
         if (bidder.cash >= bidAmount) {
@@ -3848,8 +4304,13 @@ export class CSWorldEngine {
     }
 
     // 2. AI Teams adjust pre-match tactics & upgrade HQ/Staff/Gear organically
-    const actor = pick(aiTeams);
+    // Recently promoted clubs get prioritized for infrastructure & roster upgrades
+    const actor =
+      recentlyPromotedAi.length > 0 && Math.random() < 0.45
+        ? pick(recentlyPromotedAi)
+        : pick(aiTeams);
     if (actor) {
+      const isAmbitious = Boolean(actor.promotedAt && now - actor.promotedAt < 24 * 60 * 60 * 1000);
       // Dynamic Pre-Match Strategy rotation
       if (Math.random() < 0.45) {
         actor.tactics.preMatchStance = pick(PRE_MATCH_STANCES);
@@ -3864,13 +4325,13 @@ export class CSWorldEngine {
       }
 
       // AI HQ Upgrade
-      if (Math.random() < 0.28) {
+      if (Math.random() < (isAmbitious ? 0.55 : 0.28)) {
         const bKey = pick(HQ_BUILDINGS_CATALOG).key;
         const spec = HQ_BUILDINGS_CATALOG.find((b) => b.key === bKey)!;
         const lvl = actor.hq?.[bKey] ?? 0;
         if (lvl < spec.maxLevel) {
           const cost = Math.round(spec.baseCost * Math.pow(spec.costMultiplier, lvl));
-          if (actor.cash >= cost * 1.6) {
+          if (actor.cash >= cost * (isAmbitious ? 1.2 : 1.6)) {
             actor.cash -= cost;
             actor.hq = actor.hq ?? createDefaultHQ(actor.division, false);
             actor.hq[bKey] = lvl + 1;
@@ -3880,13 +4341,13 @@ export class CSWorldEngine {
       }
 
       // AI Staff Upgrade
-      if (Math.random() < 0.22) {
+      if (Math.random() < (isAmbitious ? 0.45 : 0.22)) {
         actor.staff = actor.staff ?? createDefaultStaff(actor.division, false);
         const roles: (keyof TeamStaff)[] = ['coachLevel', 'analystLevel', 'psychologistLevel'];
         const roleKey = pick(roles);
         if (actor.staff[roleKey] < 3) {
           const cost = STAFF_LEVEL_COSTS[actor.staff[roleKey]] ?? STAFF_LEVEL_COSTS[2];
-          if (actor.cash >= cost * 1.8) {
+          if (actor.cash >= cost * (isAmbitious ? 1.25 : 1.8)) {
             actor.cash -= cost;
             actor.staff[roleKey] += 1;
             this.dirty = true;
@@ -3895,7 +4356,7 @@ export class CSWorldEngine {
       }
 
       // AI Starter Peripheral Upgrade
-      if (Math.random() < 0.32) {
+      if (Math.random() < (isAmbitious ? 0.5 : 0.32)) {
         const starters = Object.values(this.world.players).filter(
           (p) => p.teamId === actor.id && p.isStarter
         );
@@ -3903,7 +4364,7 @@ export class CSWorldEngine {
           const pl = pick(starters);
           pl.gear = pl.gear ?? createDefaultGear(pl.overall);
           const candidateSpec = pick(PERIPHERAL_CATALOG.filter((s) => s.tier >= 2 && !s.crateOnly));
-          if (actor.cash >= candidateSpec.price * 2.5) {
+          if (actor.cash >= candidateSpec.price * (isAmbitious ? 1.6 : 2.5)) {
             const slotKey =
               candidateSpec.slot === 'mouse'
                 ? 'mouseId'
@@ -3925,21 +4386,39 @@ export class CSWorldEngine {
 
     if (freeAgents.length === 0) return;
 
-    const buyer = pick(aiTeams);
+    const buyer =
+      recentlyPromotedAi.length > 0 && Math.random() < 0.45
+        ? pick(recentlyPromotedAi)
+        : pick(aiTeams);
     if (this.getRosterLockStatus(buyer.id, now).locked) return;
     const buyerPlayers = Object.values(this.world.players).filter((p) => p.teamId === buyer.id);
+    const isBuyerAmbitious = Boolean(buyer.promotedAt && now - buyer.promotedAt < 24 * 60 * 60 * 1000);
     if (buyerPlayers.length < 7) {
-      const target = freeAgents.find((p) => p.marketValue <= buyer.cash * 0.45 && p.overall >= 65);
+      const cashRatio = isBuyerAmbitious ? 0.65 : 0.45;
+      const minOvr = isBuyerAmbitious && buyer.division <= 2 ? 70 : 65;
+      const target = [...freeAgents]
+        .sort((a, b) => b.overall - a.overall)
+        .find((p) => p.marketValue <= buyer.cash * cashRatio && p.overall >= minOvr);
       if (target) {
         buyer.cash -= target.marketValue;
         target.teamId = buyer.id;
-        target.isStarter = buyerPlayers.filter((p) => p.isStarter).length < 5;
+        const starters = buyerPlayers.filter((p) => p.isStarter).sort((a, b) => a.overall - b.overall);
+        if (starters.length < 5) {
+          target.isStarter = true;
+        } else if (isBuyerAmbitious && target.overall >= starters[0].overall + 2) {
+          starters[0].isStarter = false;
+          starters[0].listedForTransfer = true;
+          starters[0].askingPrice = Math.round(starters[0].marketValue * 1.05);
+          target.isStarter = true;
+        } else {
+          target.isStarter = false;
+        }
         target.listedForTransfer = false;
         if (target.marketValue >= 38000) {
           this.pushNews(
             'MERCADO',
             `${buyer.name} contrata ${target.nickname} por $${target.marketValue.toLocaleString('pt-BR')}`,
-            `O clube (#${buyer.vrsRank} VRS) reforça seu elenco com o ${target.role} de ${target.age} anos (${target.overall} OVR).`,
+            `O clube (#${buyer.vrsRank} VRS · Div. ${buyer.division}) reforça seu elenco com o ${target.role} de ${target.age} anos (${target.overall} OVR).`,
             [buyer.id],
             now
           );
@@ -4204,6 +4683,7 @@ export class CSWorldEngine {
       circuitCycleNumber: this.world.circuitCycleNumber ?? 1,
       nextCircuitCycleAt: this.world.nextCircuitCycleAt ?? null,
       divisionCycles: this.getPublicDivisionCycles(),
+      nextRelegationAt: getNextRelegationTimestamp(now),
       nextMastersAt: getNextMastersTimestamp(now),
       majorDirector: this.world.majorDirector,
       teams: Object.values(this.world.teams).sort((a, b) => a.vrsRank - b.vrsRank),

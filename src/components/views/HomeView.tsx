@@ -41,6 +41,7 @@ const MATCH_PRIORITY: Record<string, number> = {
   Major: 100,
   RMR: 90,
   Masters: 85,
+  Relegation: 82,
   Premier: 75,
   Showdown: 70,
   Brawl: 60,
@@ -134,10 +135,13 @@ export const HomeView: React.FC<HomeViewProps> = ({
 
   const seasonCountdown = formatCountdown(world.seasonEndsAt, now);
 
-  // 1. Per-Division Synchronized Cycles + Daily Masters 22:00 BRT
+  // 1. Per-Division Synchronized Cycles + Daily Relegation 19:30 BRT + Daily Masters 22:00 BRT
   const dailyCircuitSchedule = useMemo(() => {
     const activeMasters = world.tournaments.find(
       (t) => t.tier === 'Masters' && t.status !== 'finished'
+    );
+    const activeRelegations = world.tournaments.filter(
+      (t) => t.tier === 'Relegation' && t.status !== 'finished'
     );
     const activeCycleCups = world.tournaments.filter(
       (t) =>
@@ -154,8 +158,10 @@ export const HomeView: React.FC<HomeViewProps> = ({
       ? activeCycleCups.filter((t) => t.divisionFilter === myDiv)
       : [];
     const cycleNum = myDivCycle?.cycleNumber ?? world.circuitCycleNumber ?? 1;
+    const nextRelegationTs = world.nextRelegationAt ?? null;
     const nextMastersTs = world.nextMastersAt ?? now;
     const mastersLiveMatches = world.liveMatches.filter((m) => m.tournamentTier === 'Masters').length;
+    const relegationLiveMatches = world.liveMatches.filter((m) => m.tournamentTier === 'Relegation').length;
 
     if (activeMasters && activeMasters.status === 'live') {
       return {
@@ -169,22 +175,36 @@ export const HomeView: React.FC<HomeViewProps> = ({
       };
     }
 
+    if (activeRelegations.length > 0) {
+      return {
+        stateLabel: 'Relegation ao vivo',
+        stateTone: 'text-violet-400',
+        timing: `${activeRelegations.length} chaves de acesso · ${relegationLiveMatches > 0 ? `${relegationLiveMatches} ao vivo` : 'em curso'}`,
+        detail: `Top 3 sobe e ganha bônus em caixa · Masters às ${formatBrtTimeOnly(nextMastersTs)}`,
+      };
+    }
+
     if (myDiv && myDivCycle?.nextCycleAt && myDivCycle.nextCycleAt > now && myDivActiveCups.length === 0) {
       return {
         stateLabel: `Div ${myDiv} · Sorteio`,
         stateTone: 'text-amber-400',
         timing: `Ciclo #${myDivCycle.cycleNumber + 1} abre em ${formatCountdown(myDivCycle.nextCycleAt, now)} · ${formatBrtTimeOnly(myDivCycle.nextCycleAt)}`,
-        detail: `Reembaralhamento dos 16 clubes da Divisão ${myDiv} · ${activeCycleCups.length} copas ativas nas outras divisões`,
+        detail: `Reembaralhamento dos 16 clubes da Divisão ${myDiv} · Relegation diário às 19:30 BRT`,
       };
     }
+
+    const nextDailyLabel =
+      nextRelegationTs && nextRelegationTs < nextMastersTs
+        ? `Relegation em ${formatCountdown(nextRelegationTs, now)} (19:30 BRT)`
+        : `Masters em ${formatCountdown(nextMastersTs, now)} (22:00 BRT)`;
 
     if (activeCycleCups.length > 0) {
       const divLabel = myDiv ? `Div ${myDiv} · Ciclo #${cycleNum}` : `Ciclos ativos`;
       return {
         stateLabel: divLabel,
         stateTone: 'text-emerald-400',
-        timing: `${activeCycleCups.length} copas simultâneas · Masters ${formatBrtShort(nextMastersTs)}`,
-        detail: `Cada divisão roda 2×8 em paralelo e sorteia os 16 clubes ao fim · Masters em ${formatCountdown(nextMastersTs, now)}`,
+        timing: `${activeCycleCups.length} copas simultâneas · ${nextDailyLabel}`,
+        detail: `Acesso/Relegation diário 19:30 BRT · Masters 22:00 BRT`,
       };
     }
 
@@ -194,21 +214,22 @@ export const HomeView: React.FC<HomeViewProps> = ({
         stateLabel: 'Intervalo 10 min',
         stateTone: 'text-amber-400',
         timing: `Ciclo #${cycleNum + 1} abre em ${formatCountdown(nextCycleTs, now)} · ${formatBrtTimeOnly(nextCycleTs)}`,
-        detail: `Sorteio das divisões para novas chaves 2×8 · Masters hoje às ${formatBrtTimeOnly(nextMastersTs)}`,
+        detail: `Sorteio das divisões para novas chaves 2×8 · Relegation 19:30 · Masters 22:00 BRT`,
       };
     }
 
     return {
-      stateLabel: 'Masters 22:00 BRT',
+      stateLabel: 'Relegation & Masters',
       stateTone: 'text-amber-400',
-      timing: `Masters em ${formatCountdown(nextMastersTs, now)} · ${formatBrtShort(nextMastersTs)}`,
-      detail: 'Ciclos independentes por divisão (2×8 Suíça 2V/2D + Top 4 MD3)',
+      timing: `${nextDailyLabel} · Masters ${formatBrtShort(nextMastersTs)}`,
+      detail: 'Ciclos independentes por divisão + Acesso diário 19:30 BRT',
     };
   }, [
     world.tournaments,
     world.circuitCycleNumber,
     world.nextCircuitCycleAt,
     world.divisionCycles,
+    world.nextRelegationAt,
     world.nextMastersAt,
     world.liveMatches,
     myTeam,

@@ -31,7 +31,7 @@ export const TournamentsView: React.FC<TournamentsViewProps> = ({
     world.myTeamId && teamsMap[world.myTeamId] ? teamsMap[world.myTeamId].division : 1
   );
   const [selectedCupId, setSelectedCupId] = useState<string | null>(null);
-  const [cupFilter, setCupFilter] = useState<'active' | 'cycle' | 'masters' | 'major' | 'finished'>('active');
+  const [cupFilter, setCupFilter] = useState<'active' | 'cycle' | 'relegation' | 'masters' | 'major' | 'finished'>('active');
   const [feedback, setFeedback] = useState<string | null>(null);
 
   const myTeam = world.myTeamId ? teamsMap[world.myTeamId] : null;
@@ -63,6 +63,7 @@ export const TournamentsView: React.FC<TournamentsViewProps> = ({
             c.tier === 'Premier')
         );
       }
+      if (cupFilter === 'relegation') return c.tier === 'Relegation';
       if (cupFilter === 'masters') return c.tier === 'Masters';
       if (cupFilter === 'major') return c.tier === 'RMR' || c.tier === 'Major';
       return c.status === 'finished';
@@ -192,10 +193,13 @@ export const TournamentsView: React.FC<TournamentsViewProps> = ({
                   {divTeams.map((team, idx) => {
                     const pos = idx + 1;
                     const sg = team.divisionRoundsWon - team.divisionRoundsLost;
-                    const isPromote = pos <= 2 && selectedDiv > 1;
+                    const isPromote = pos <= 3 && selectedDiv > 1;
                     const isChamp = pos === 1 && selectedDiv === 1;
-                    const isRelegate = pos >= 15 && selectedDiv < 5;
+                    const isRelegate = pos >= 14 && selectedDiv < 5;
                     const isMine = team.id === world.myTeamId;
+                    const recentlyPromoted = Boolean(
+                      team.promotedAt && world.serverTime - team.promotedAt < 24 * 60 * 60 * 1000
+                    );
 
                     return (
                       <tr
@@ -217,6 +221,11 @@ export const TournamentsView: React.FC<TournamentsViewProps> = ({
                             <span className="font-semibold text-white">
                               {team.name}
                             </span>
+                            {recentlyPromoted && (
+                              <span className="text-[10px] font-mono font-semibold text-emerald-400">
+                                ↑ SUBIU
+                              </span>
+                            )}
                             {isMine && (
                               <span className="text-[11px] font-mono text-amber-400">
                                 {t('rank.yourTeam')}
@@ -240,7 +249,7 @@ export const TournamentsView: React.FC<TournamentsViewProps> = ({
                           ) : isPromote ? (
                             <span className="text-emerald-400">Acesso Div. {selectedDiv - 1}</span>
                           ) : isRelegate ? (
-                            <span className="text-rose-400">Rebaixamento</span>
+                            <span className="text-rose-400">Relegation 19:30</span>
                           ) : pos <= 3 ? (
                             <span className="text-sky-400">Bônus Top 3</span>
                           ) : (
@@ -323,6 +332,10 @@ export const TournamentsView: React.FC<TournamentsViewProps> = ({
                   2×8 clubes simultâneos em cada divisão (Div 5 Open · Div 4 Contender · Div 3 Brawl · Div 2 Showdown · Div 1 Premier) · Suíça 2V/2D + Top 4 MD3 · Quando os 2 torneios da divisão acabam, há 10 min de intervalo e novo sorteio dos 16 clubes.
                 </div>
                 <div>
+                  <span className="text-violet-400 font-semibold">19:30 BRT (Diário) · Relegation:</span>{' '}
+                  Top 3 do dia vs Bottom 3 da divisão acima (Div 5↔4, 4↔3, 3↔2 e 2↔1) · Suíça 6 clubes 2V/2D · Acesso imediato + Bônus em caixa.
+                </div>
+                <div>
                   <span className="text-amber-400 font-semibold">22:00 BRT (Diário):</span>{' '}
                   ApexCS Masters Top 16 VRS · Suíça 3V/3D + Winner/Lower ($350.000).
                 </div>
@@ -342,6 +355,7 @@ export const TournamentsView: React.FC<TournamentsViewProps> = ({
                 [
                   ['active', t('tour.filterActive')],
                   ['cycle', t('tour.filterCycle')],
+                  ['relegation', 'Relegation'],
                   ['masters', t('tour.filterMasters')],
                   ['major', t('tour.filterMajor')],
                   ['finished', t('tour.filterFinished')],
@@ -427,6 +441,8 @@ export const TournamentsView: React.FC<TournamentsViewProps> = ({
                       {activeCup.divisionFilter ? ` · Divisão ${activeCup.divisionFilter}` : ''} ·{' '}
                       {activeCup.tier === 'RMR'
                         ? `Fase Suíça (${activeCup.winsToQualify ?? 2}V/${activeCup.lossesToEliminate ?? 2}D) · 4 vagas ao Major`
+                        : activeCup.tier === 'Relegation'
+                        ? `Fase Suíça 6 clubes (${activeCup.winsToQualify ?? 2}V garante Div. ${activeCup.relegationUpperDiv ?? 1} / ${activeCup.lossesToEliminate ?? 2}D vai para Div. ${(activeCup.relegationUpperDiv ?? 1) + 1})`
                         : activeCup.swissTable.length > 0 && activeCup.hasDoubleElim
                         ? `Fase Suíça (${activeCup.winsToQualify ?? 3}V/${activeCup.lossesToEliminate ?? 3}D) + Winner & Lower`
                         : activeCup.swissTable.length > 0
@@ -446,6 +462,7 @@ export const TournamentsView: React.FC<TournamentsViewProps> = ({
                     activeCup.tier !== 'Major' &&
                     activeCup.tier !== 'Masters' &&
                     activeCup.tier !== 'RMR' &&
+                    activeCup.tier !== 'Relegation' &&
                     (!activeCup.divisionFilter || !myTeam || myTeam.division === activeCup.divisionFilter) &&
                     !activeCup.participantIds.includes(world.myTeamId) && (
                       <button
