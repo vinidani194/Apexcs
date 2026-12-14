@@ -22,6 +22,8 @@ import {
   WorldSnapshot,
 } from '../../types/game.ts';
 import { authFetch } from '../../lib/firebase.ts';
+import { useI18n } from '../../lib/i18n.tsx';
+import { formatTeamRegionBadge } from '../../lib/regions.ts';
 import { TeamLogo } from '../TeamLogo.tsx';
 import { PlayerModal } from '../PlayerModal.tsx';
 import {
@@ -87,6 +89,7 @@ export const MyTeamView: React.FC<MyTeamViewProps> = ({
   onRefresh,
   onOpenAuth,
 }) => {
+  const { t } = useI18n();
   const myTeam = world.myTeamId ? teamsMap[world.myTeamId] : null;
   const [subTab, setSubTab] = useState<'roster' | 'tactics' | 'hq' | 'academy' | 'finances' | 'store' | 'history'>('roster');
   const [selectedPlayerId, setSelectedPlayerId] = useState<string | null>(null);
@@ -147,16 +150,16 @@ export const MyTeamView: React.FC<MyTeamViewProps> = ({
       <div className="bg-[#121722] border border-slate-800 rounded-lg p-10 text-center max-w-xl mx-auto space-y-4">
         <Shield className="w-8 h-8 text-amber-400 mx-auto" />
         <h1 className="text-3xl font-display font-bold text-white">
-          Nenhuma Organização Vinculada
+          {t('team.noClubTitle')}
         </h1>
         <p className="text-sm text-slate-400">
-          Entre com sua conta Google para fundar sua equipe na Divisão 5 ou acessar sua organização existente para gerenciar elenco, QG, periféricos, táticas e patrocínios.
+          {t('team.noClubBody')}
         </p>
         <button
           onClick={onOpenAuth}
           className="px-5 py-2.5 bg-amber-500 hover:bg-amber-400 text-slate-950 font-semibold text-sm rounded transition-colors cursor-pointer"
         >
-          Continuar com Google
+          {t('auth.continueGoogle')}
         </button>
       </div>
     );
@@ -251,7 +254,7 @@ export const MyTeamView: React.FC<MyTeamViewProps> = ({
                 {myTeam.name} [{myTeam.tag}]
               </h1>
               <div className="text-xs font-mono text-slate-300 mt-0.5">
-                Manager: {myTeam.managerName} · Divisão {myTeam.division} · #{myTeam.vrsRank} VRS · Entrosamento {myTeam.chemistry}%
+                {formatTeamRegionBadge(myTeam.region)} · Manager: {myTeam.managerName} · {t('subbar.division')} {myTeam.division} · #{myTeam.vrsRank} VRS · {t('home.chemistry')} {myTeam.chemistry}%
               </div>
             </div>
           </div>
@@ -284,13 +287,13 @@ export const MyTeamView: React.FC<MyTeamViewProps> = ({
         <div className="flex flex-wrap items-center gap-1 p-1 bg-[#121722] border border-slate-800 rounded-md">
           {(
             [
-              ['roster', 'Elenco (5+2)'],
-              ['tactics', 'Táticas & Staff'],
-              ['hq', 'QG & Edifícios'],
-              ['academy', 'Categoria de Base'],
-              ['finances', 'Finanças & Patrocínios'],
-              ['store', 'Loja do Clube'],
-              ['history', `Histórico & Títulos (${myTeam.titlesWon})`],
+              ['roster', t('team.tabRoster')],
+              ['tactics', t('team.tabTactics')],
+              ['hq', t('team.tabHq')],
+              ['academy', t('team.tabAcademy')],
+              ['finances', t('team.tabFinances')],
+              ['store', t('team.tabStore')],
+              ['history', `${t('team.tabHistory')} (${myTeam.titlesWon})`],
             ] as const
           ).map(([key, label]) => (
             <button

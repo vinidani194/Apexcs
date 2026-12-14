@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { Match, Team, TournamentTier, WorldSnapshot } from '../../types/game.ts';
 import { TeamLogo } from '../TeamLogo.tsx';
+import { useI18n } from '../../lib/i18n.tsx';
 import { Radio, Clock, ChevronRight } from 'lucide-react';
 
 interface LiveViewProps {
@@ -16,6 +17,7 @@ function formatBrtShort(ts: number): string {
 }
 
 export const LiveView: React.FC<LiveViewProps> = ({ world, teamsMap, onOpenMatch }) => {
+  const { t } = useI18n();
   const [statusTab, setStatusTab] = useState<'live' | 'finished' | 'scheduled'>('live');
   const [tierFilter, setTierFilter] = useState<'ALL' | TournamentTier>('ALL');
   const [nowMs, setNowMs] = useState(Date.now());
@@ -52,7 +54,7 @@ export const LiveView: React.FC<LiveViewProps> = ({ world, teamsMap, onOpenMatch
           <div className="flex items-center gap-2 text-slate-400">
             <span className="text-rose-400 font-semibold flex items-center gap-1">
               <Radio className="w-3.5 h-3.5" />
-              AO VIVO
+              {t('home.liveTag')}
             </span>
             <span>·</span>
             <span className="text-slate-200">{m.tournamentName}</span>
@@ -95,10 +97,10 @@ export const LiveView: React.FC<LiveViewProps> = ({ world, teamsMap, onOpenMatch
             </div>
             <div className="text-[11px] font-mono text-slate-400">
               {m.format === 'MD3'
-                ? `Mapas: ${m.mapsWonA} - ${m.mapsWonB}`
+                ? `${t('home.maps')}: ${m.mapsWonA} - ${m.mapsWonB}`
                 : nextSec !== null
-                ? `Próx. round ${nextSec}s`
-                : 'Em andamento'}
+                ? `${t('live.nextRound')} ${nextSec}s`
+                : t('live.inProgress')}
             </div>
           </div>
 
@@ -125,10 +127,10 @@ export const LiveView: React.FC<LiveViewProps> = ({ world, teamsMap, onOpenMatch
           <span className="truncate">
             {latestRound
               ? `R${latestRound.roundNumber}: ${latestRound.summary}`
-              : 'Preparando economia e abertura de mapa...'}
+              : t('live.preparingMap')}
           </span>
           <span className="text-amber-400 font-medium flex items-center gap-1 shrink-0">
-            Ver Detalhes <ChevronRight className="w-3.5 h-3.5" />
+            {t('live.viewDetails')} <ChevronRight className="w-3.5 h-3.5" />
           </span>
         </div>
       </button>
@@ -140,10 +142,10 @@ export const LiveView: React.FC<LiveViewProps> = ({ world, teamsMap, onOpenMatch
       <div className="flex flex-wrap items-end justify-between gap-4">
         <div>
           <h1 className="text-3xl font-display font-bold text-white">
-            Partidas e Placares em Tempo Real
+            {t('live.title')}
           </h1>
           <p className="text-sm text-slate-400 mt-1">
-            Acompanhe o placar atualizado de todos os jogos em andamento (round a round a cada 30s), resultados e próximas rodadas.
+            {t('live.subtitle')}
           </p>
         </div>
 
@@ -151,9 +153,9 @@ export const LiveView: React.FC<LiveViewProps> = ({ world, teamsMap, onOpenMatch
           <div className="flex items-center gap-1 p-1 bg-[#121722] border border-slate-800 rounded-md">
             {(
               [
-                ['live', `Ao Vivo (${liveList.length})`],
-                ['finished', `Finalizadas (${finishedList.length})`],
-                ['scheduled', `Agendadas (${scheduledList.length})`],
+                ['live', `${t('live.tabLive')} (${liveList.length})`],
+                ['finished', `${t('live.tabFinished')} (${finishedList.length})`],
+                ['scheduled', `${t('live.tabScheduled')} (${scheduledList.length})`],
               ] as const
             ).map(([key, label]) => (
               <button
@@ -185,7 +187,7 @@ export const LiveView: React.FC<LiveViewProps> = ({ world, teamsMap, onOpenMatch
                   : 'text-slate-400 hover:text-white'
               }`}
             >
-              {tier === 'ALL' ? 'Todos Campeonatos' : tier}
+              {tier === 'ALL' ? t('live.allTournaments') : tier}
             </button>
           )
         )}
@@ -197,10 +199,10 @@ export const LiveView: React.FC<LiveViewProps> = ({ world, teamsMap, onOpenMatch
             <div className="bg-[#121722] border border-slate-800 rounded-lg p-10 text-center space-y-2">
               <Clock className="w-6 h-6 text-amber-400 mx-auto" />
               <div className="text-base font-semibold text-white">
-                Nenhuma partida ativa neste filtro agora
+                {t('live.emptyTitle')}
               </div>
               <p className="text-xs text-slate-400">
-                Os próximos confrontos entram no servidor automaticamente conforme o relógio de Brasília.
+                {t('live.emptyBody')}
               </p>
             </div>
           ) : (
@@ -215,16 +217,16 @@ export const LiveView: React.FC<LiveViewProps> = ({ world, teamsMap, onOpenMatch
         <div className="bg-[#121722] border border-slate-800 rounded-lg overflow-hidden">
           <div className="px-5 py-4 border-b border-slate-800 flex items-center justify-between">
             <h2 className="text-xl font-display font-bold text-white">
-              Resultados Finalizados
+              {t('live.finishedTitle')}
             </h2>
             <span className="text-xs font-mono text-slate-400">
-              Clique para ver K/D/A, ADR e log de rounds
+              {t('live.finishedHint')}
             </span>
           </div>
           <div className="divide-y divide-slate-800/70">
             {finishedList.length === 0 ? (
               <div className="p-8 text-center text-xs text-slate-400">
-                Nenhuma partida finalizada neste filtro ainda.
+                {t('live.finishedEmpty')}
               </div>
             ) : (
               finishedList.map((m) => {
@@ -281,16 +283,16 @@ export const LiveView: React.FC<LiveViewProps> = ({ world, teamsMap, onOpenMatch
         <div className="bg-[#121722] border border-slate-800 rounded-lg overflow-hidden">
           <div className="px-5 py-4 border-b border-slate-800 flex items-center justify-between">
             <h2 className="text-xl font-display font-bold text-white">
-              Próximos Jogos Agendados
+              {t('live.scheduledTitle')}
             </h2>
             <span className="text-xs font-mono text-slate-400">
-              Horário de Brasília (UTC-3)
+              {t('footer.tz')}
             </span>
           </div>
           <div className="divide-y divide-slate-800/70">
             {scheduledList.length === 0 ? (
               <div className="p-8 text-center text-xs text-slate-400">
-                Nenhuma partida agendada neste filtro.
+                {t('live.scheduledEmpty')}
               </div>
             ) : (
               scheduledList.map((m) => {

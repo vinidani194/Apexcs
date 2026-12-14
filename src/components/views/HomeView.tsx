@@ -1,6 +1,8 @@
 import React, { useMemo, useState } from 'react';
 import { Match, NewsItem, Team, Tournament, WorldSnapshot } from '../../types/game.ts';
 import { TeamLogo } from '../TeamLogo.tsx';
+import { useI18n } from '../../lib/i18n.tsx';
+import { formatTeamRegionBadge } from '../../lib/regions.ts';
 import { ChevronRight } from 'lucide-react';
 
 interface HomeViewProps {
@@ -48,15 +50,6 @@ const MATCH_PRIORITY: Record<string, number> = {
   Scrim: 10,
 };
 
-const NEWS_CATEGORY_LABELS: Record<'ALL' | NewsItem['category'], string> = {
-  ALL: 'Todas',
-  MAJOR: 'Major',
-  ZEBRA: 'Zebras',
-  MERCADO: 'Mercado',
-  RANKING: 'Ranking',
-  TEMPORADA: 'Temporada',
-};
-
 export const HomeView: React.FC<HomeViewProps> = ({
   world,
   teamsMap,
@@ -64,9 +57,19 @@ export const HomeView: React.FC<HomeViewProps> = ({
   onNavigate,
   onOpenAuth,
 }) => {
+  const { t } = useI18n();
   const [newsFilter, setNewsFilter] = useState<'ALL' | NewsItem['category']>('ALL');
   const myTeam = world.myTeamId ? teamsMap[world.myTeamId] : null;
   const now = world.serverTime;
+
+  const newsCategoryLabels: Record<'ALL' | NewsItem['category'], string> = {
+    ALL: t('home.newsAll'),
+    MAJOR: t('home.newsMajor'),
+    ZEBRA: t('home.newsZebra'),
+    MERCADO: t('home.newsMarket'),
+    RANKING: t('home.newsRanking'),
+    TEMPORADA: t('home.newsSeason'),
+  };
 
   const myLiveMatch = myTeam
     ? world.liveMatches.find((m) => m.teamAId === myTeam.id || m.teamBId === myTeam.id) ?? null
@@ -309,11 +312,11 @@ export const HomeView: React.FC<HomeViewProps> = ({
         <div className="px-4 sm:px-5 py-3 border-b border-slate-800/90 flex flex-wrap items-center justify-between gap-2 bg-[#0E131D]">
           <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-slate-300">
             <span className="font-display font-bold text-sm text-white tracking-wide">
-              Circuito ApexCS · Temporada {world.seasonNumber}
+              {t('home.circuitSeason')} {world.seasonNumber}
             </span>
             <span className="text-slate-600" aria-hidden="true">·</span>
             <span className="font-mono tabular-nums text-slate-400">
-              Ciclo fecha em {seasonCountdown}
+              {t('home.cycleClosesIn')} {seasonCountdown}
             </span>
           </div>
           <div className="flex items-center gap-2">
@@ -322,14 +325,14 @@ export const HomeView: React.FC<HomeViewProps> = ({
               onClick={() => onNavigate('tournaments')}
               className="px-3.5 py-2 min-h-[38px] text-xs font-semibold bg-amber-500 hover:bg-amber-400 text-slate-950 rounded transition-colors whitespace-nowrap shrink-0 cursor-pointer"
             >
-              Chaveamento e Torneios
+              {t('home.btnBrackets')}
             </button>
             <button
               type="button"
               onClick={() => onNavigate('live')}
               className="px-3.5 py-2 min-h-[38px] text-xs font-medium bg-[#171E2C] hover:bg-[#1E2738] border border-slate-700/80 text-slate-100 rounded transition-colors whitespace-nowrap shrink-0 cursor-pointer"
             >
-              Ao Vivo ({world.liveMatches.length})
+              {t('home.btnLive')} ({world.liveMatches.length})
             </button>
           </div>
         </div>
@@ -339,7 +342,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
           <div className="px-4 sm:px-5 py-4 space-y-1">
             <div className="flex items-center justify-between gap-2">
               <span className="text-xs font-semibold text-slate-400">
-                1. Circuito Diário & Masters 22h
+                {t('home.card1Title')}
               </span>
               <span className={`text-xs font-mono font-semibold whitespace-nowrap ${dailyCircuitSchedule.stateTone}`}>
                 {dailyCircuitSchedule.stateLabel}
@@ -356,7 +359,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
           <div className="px-4 sm:px-5 py-4 space-y-1">
             <div className="flex items-center justify-between gap-2">
               <span className="text-xs font-semibold text-slate-400">
-                2. Major RMR Play-In
+                {t('home.card2Title')}
               </span>
               <span className={`text-xs font-mono font-semibold whitespace-nowrap ${rmrSchedule.stateTone}`}>
                 {rmrSchedule.stateLabel}
@@ -373,7 +376,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
           <div className="px-4 sm:px-5 py-4 space-y-1">
             <div className="flex items-center justify-between gap-2">
               <span className="text-xs font-semibold text-slate-400">
-                3. ApexCS Major Championship
+                {t('home.card3Title')}
               </span>
               <span className={`text-xs font-mono font-semibold whitespace-nowrap ${majorSchedule.stateTone}`}>
                 {majorSchedule.stateLabel}
@@ -394,13 +397,13 @@ export const HomeView: React.FC<HomeViewProps> = ({
         <div className="flex items-center justify-between gap-3">
           <div className="flex items-center gap-2 text-sm">
             <h1 className="font-display text-xl font-bold text-white tracking-wide">
-              {featuredLiveMatches.length > 0 ? 'Partidas Ao Vivo' : 'Próximos Jogos'}
+              {featuredLiveMatches.length > 0 ? t('home.liveMatches') : t('home.nextMatches')}
             </h1>
             <span className="text-slate-600" aria-hidden="true">·</span>
             <span className="text-xs font-mono tabular-nums text-slate-400">
               {featuredLiveMatches.length > 0
-                ? `${world.liveMatches.length} em andamento`
-                : `${world.upcomingMatches.length} agendados`}
+                ? `${world.liveMatches.length} ${t('home.inProgress')}`
+                : `${world.upcomingMatches.length} ${t('home.scheduled')}`}
             </span>
           </div>
           <button
@@ -408,7 +411,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
             onClick={() => onNavigate('live')}
             className="text-xs font-medium text-amber-400 hover:text-amber-300 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
           >
-            Ver todas as partidas
+            {t('home.viewAllMatches')}
           </button>
         </div>
 
@@ -433,7 +436,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
                 >
                   <div className="flex items-center justify-between gap-2 text-[11px] font-mono text-slate-400 mb-3">
                     <span className="truncate">
-                      <span className="text-rose-400 font-semibold">AO VIVO</span>
+                      <span className="text-rose-400 font-semibold">{t('home.liveTag')}</span>
                       <span className="mx-1.5 text-slate-600">·</span>
                       <span className="text-slate-300">{match.tournamentName}</span>
                     </span>
@@ -477,7 +480,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
                       </div>
                       {match.format === 'MD3' && (
                         <div className="text-[10px] font-mono tabular-nums text-slate-500 mt-0.5">
-                          Mapas {match.mapsWonA}–{match.mapsWonB}
+                          {t('home.maps')} {match.mapsWonA}–{match.mapsWonB}
                         </div>
                       )}
                     </div>
@@ -554,7 +557,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
                   {myTeam.name}
                 </span>
                 <span className="text-xs font-mono text-slate-400">
-                  Divisão {myTeam.division} · #{myTeam.vrsRank} VRS
+                  {formatTeamRegionBadge(myTeam.region)} · {t('subbar.division')} {myTeam.division} · #{myTeam.vrsRank} VRS
                 </span>
               </div>
               <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs font-mono tabular-nums text-slate-400 mt-0.5">
@@ -566,9 +569,11 @@ export const HomeView: React.FC<HomeViewProps> = ({
                   {myTeam.divisionWins}V-{myTeam.divisionLosses}D ({myTeam.divisionPoints} pts)
                 </span>
                 <span>·</span>
-                <span>{myTeam.titlesWon} {myTeam.titlesWon === 1 ? 'título' : 'títulos'}</span>
+                <span>
+                  {myTeam.titlesWon} {myTeam.titlesWon === 1 ? t('home.titleSingular') : t('home.titlePlural')}
+                </span>
                 <span>·</span>
-                <span>Entrosamento {myTeam.chemistry}%</span>
+                <span>{t('home.chemistry')} {myTeam.chemistry}%</span>
               </div>
             </div>
           </div>
@@ -581,7 +586,9 @@ export const HomeView: React.FC<HomeViewProps> = ({
                 className="px-3.5 py-2 min-h-[40px] bg-[#0B0E14] hover:bg-[#171E2C] border border-slate-800 rounded text-xs text-slate-200 transition-colors flex items-center gap-2 whitespace-nowrap cursor-pointer"
               >
                 <span className={myLiveMatch ? 'text-rose-400 font-semibold' : 'text-amber-400 font-mono'}>
-                  {myLiveMatch ? 'Seu jogo ao vivo' : `Próximo: ${formatBrtTimeOnly(myNextMatch!.scheduledAt)}`}
+                  {myLiveMatch
+                    ? t('home.yourLiveMatch')
+                    : `${t('home.nextShort')}: ${formatBrtTimeOnly(myNextMatch!.scheduledAt)}`}
                 </span>
                 <ChevronRight className="w-3.5 h-3.5 text-slate-500" />
               </button>
@@ -591,7 +598,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
               onClick={() => onNavigate('team')}
               className="px-4 py-2 min-h-[40px] bg-amber-500 hover:bg-amber-400 text-slate-950 font-semibold text-xs rounded transition-colors whitespace-nowrap shrink-0 cursor-pointer"
             >
-              Gerenciar Clube
+              {t('home.manageClub')}
             </button>
           </div>
         </section>
@@ -599,10 +606,10 @@ export const HomeView: React.FC<HomeViewProps> = ({
         <section className="bg-[#111621] border border-slate-800 rounded-md px-4 sm:px-5 py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <div className="min-w-0">
             <div className="text-sm font-semibold text-white">
-              Assuma sua própria organização na Divisão 5
+              {t('home.spectatorTitle')}
             </div>
             <div className="text-xs text-slate-400 mt-0.5">
-              Contrate atletas no mercado, defina táticas por mapa e dispute o acesso até a Divisão 1 e o Major.
+              {t('home.spectatorBody')}
             </div>
           </div>
           <button
@@ -610,7 +617,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
             onClick={onOpenAuth}
             className="px-4 py-2.5 min-h-[42px] bg-amber-500 hover:bg-amber-400 text-slate-950 font-semibold text-xs rounded transition-colors whitespace-nowrap shrink-0 cursor-pointer"
           >
-            Entrar com Google
+            {t('auth.signInGoogle')}
           </button>
         </section>
       )}
@@ -623,7 +630,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
           <section className="bg-[#111621] border border-slate-800 rounded-md overflow-hidden">
             <div className="px-4 sm:px-5 py-3.5 border-b border-slate-800 flex flex-wrap items-center justify-between gap-3">
               <h2 className="font-display text-lg font-bold text-white tracking-wide">
-                Últimas da Liga
+                {t('home.latestNews')}
               </h2>
               <div className="flex flex-wrap items-center gap-1 p-1 bg-[#0B0E14] border border-slate-800 rounded">
                 {(['ALL', 'MAJOR', 'ZEBRA', 'MERCADO', 'RANKING', 'TEMPORADA'] as const).map(
@@ -638,7 +645,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
                           : 'text-slate-400 hover:text-white'
                       }`}
                     >
-                      {NEWS_CATEGORY_LABELS[cat]}
+                      {newsCategoryLabels[cat]}
                     </button>
                   )
                 )}
@@ -648,7 +655,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
             <div className="divide-y divide-slate-800/80">
               {filteredNews.length === 0 ? (
                 <div className="p-8 text-center text-xs text-slate-400">
-                  Nenhuma notícia registrada nesta editoria ainda.
+                  {t('home.noNews')}
                 </div>
               ) : (
                 filteredNews.slice(0, 8).map((item, idx) => (
@@ -660,7 +667,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
                   >
                     <div className="flex items-center gap-2 text-[11px] font-mono text-slate-400">
                       <span className="text-amber-400 font-semibold">
-                        {NEWS_CATEGORY_LABELS[item.category] ?? item.category}
+                        {newsCategoryLabels[item.category] ?? item.category}
                       </span>
                       <span aria-hidden="true">·</span>
                       <span className="tabular-nums">{formatBrtShort(item.timestamp)}</span>
@@ -683,7 +690,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
           <section className="bg-[#111621] border border-slate-800 rounded-md overflow-hidden">
             <div className="px-4 sm:px-5 py-3.5 border-b border-slate-800 flex flex-wrap items-center justify-between gap-2">
               <h2 className="font-display text-lg font-bold text-white tracking-wide">
-                Agenda de Confrontos
+                {t('home.agendaTitle')}
               </h2>
               {nextDailyCup && (
                 <button
@@ -691,14 +698,14 @@ export const HomeView: React.FC<HomeViewProps> = ({
                   onClick={() => onNavigate('tournaments')}
                   className="text-xs font-mono text-amber-400 hover:text-amber-300 transition-colors whitespace-nowrap cursor-pointer"
                 >
-                  Próxima copa: {nextDailyCup.name} · {formatBrtTimeOnly(nextDailyCup.scheduledAt)}
+                  {t('home.nextCup')}: {nextDailyCup.name} · {formatBrtTimeOnly(nextDailyCup.scheduledAt)}
                 </button>
               )}
             </div>
 
             {upcomingMatchesPreview.length === 0 ? (
               <div className="p-6 text-center text-xs text-slate-400">
-                Novos confrontos sendo sorteados para a próxima rodada.
+                {t('home.agendaEmpty')}
               </div>
             ) : (
               <div className="divide-y divide-slate-800/80">
@@ -741,14 +748,14 @@ export const HomeView: React.FC<HomeViewProps> = ({
           <section className="bg-[#111621] border border-slate-800 rounded-md overflow-hidden">
             <div className="px-4 py-3.5 border-b border-slate-800 flex items-center justify-between gap-2">
               <h2 className="font-display text-lg font-bold text-white tracking-wide">
-                Ranking Mundial VRS
+                {t('home.vrsRanking')}
               </h2>
               <button
                 type="button"
                 onClick={() => onNavigate('ranking')}
                 className="text-xs text-amber-400 hover:text-amber-300 font-medium whitespace-nowrap cursor-pointer"
               >
-                Ver Top 80
+                {t('home.viewTop80')}
               </button>
             </div>
             <div className="divide-y divide-slate-800/80">
@@ -774,7 +781,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
                       <div className="font-semibold text-slate-100 truncate">{team.name}</div>
                       {team.titlesWon > 0 && (
                         <div className="text-[10px] font-mono text-slate-500">
-                          {team.titlesWon} {team.titlesWon === 1 ? 'título' : 'títulos'}
+                          {team.titlesWon} {team.titlesWon === 1 ? t('home.titleSingular') : t('home.titlePlural')}
                         </div>
                       )}
                     </div>
@@ -802,9 +809,9 @@ export const HomeView: React.FC<HomeViewProps> = ({
               className="w-full px-4 py-3.5 hover:bg-[#161D2B] transition-colors flex items-center justify-between gap-3 text-left cursor-pointer"
             >
               <div>
-                <div className="text-xs text-slate-400">Janela de Transferências</div>
+                <div className="text-xs text-slate-400">{t('home.transferWindow')}</div>
                 <div className="text-sm font-semibold text-white mt-0.5 font-mono tabular-nums">
-                  {world.freeAgents.length + world.transferListed.length} atletas disponíveis
+                  {world.freeAgents.length + world.transferListed.length} {t('home.playersAvailable')}
                 </div>
               </div>
               <ChevronRight className="w-4 h-4 text-slate-500 shrink-0" />
@@ -815,9 +822,9 @@ export const HomeView: React.FC<HomeViewProps> = ({
               className="w-full px-4 py-3.5 hover:bg-[#161D2B] transition-colors flex items-center justify-between gap-3 text-left cursor-pointer"
             >
               <div>
-                <div className="text-xs text-slate-400">Competições em Disputa</div>
+                <div className="text-xs text-slate-400">{t('home.activeCompetitions')}</div>
                 <div className="text-sm font-semibold text-white mt-0.5 font-mono tabular-nums">
-                  {world.tournaments.filter((t) => t.status !== 'finished').length} torneios ativos · 80 clubes
+                  {world.tournaments.filter((tr) => tr.status !== 'finished').length} {t('home.activeTournamentsSummary')}
                 </div>
               </div>
               <ChevronRight className="w-4 h-4 text-slate-500 shrink-0" />
@@ -827,17 +834,17 @@ export const HomeView: React.FC<HomeViewProps> = ({
           {world.hallOfFame[0] && (
             <section className="bg-[#111621] border border-slate-800 rounded-md p-4 space-y-2">
               <div className="text-xs font-mono text-amber-400 font-semibold">
-                Último Ciclo · Temporada {world.hallOfFame[0].seasonNumber}
+                {t('home.lastCycle')} {world.hallOfFame[0].seasonNumber}
               </div>
               <div className="text-base font-display font-bold text-white">
                 {world.hallOfFame[0].div1ChampionName}
                 <span className="text-xs font-sans font-normal text-slate-400 ml-2">
-                  Campeão Div. 1
+                  {t('home.div1Champ')}
                 </span>
               </div>
               {world.hallOfFame[0].majorChampionName && (
                 <div className="text-xs text-slate-300">
-                  Campeão do Major: <span className="text-white font-semibold">{world.hallOfFame[0].majorChampionName}</span>
+                  {t('home.majorChamp')}: <span className="text-white font-semibold">{world.hallOfFame[0].majorChampionName}</span>
                 </div>
               )}
               <div className="text-xs font-mono tabular-nums text-slate-400">

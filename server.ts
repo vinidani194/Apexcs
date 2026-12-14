@@ -4,6 +4,7 @@ import fs from 'fs';
 import path from 'path';
 import type { DecodedIdToken } from 'firebase-admin/auth';
 import { adminAuth } from './src/lib/firebase-admin.ts';
+import { isValidCountryCode } from './src/lib/regions.ts';
 import { worldEngine } from './src/server/engine.ts';
 import { SPONSOR_CATALOG } from './src/server/names.ts';
 import {
@@ -139,13 +140,17 @@ async function startServer() {
   // Protected Manager Actions
   app.post('/api/auth/register-team', requireAuth, (req: AuthRequest, res: Response) => {
     try {
-      const { managerName, teamName, teamTag, primaryColor, emblemStyle } = req.body ?? {};
+      const { managerName, teamName, teamTag, primaryColor, emblemStyle, countryCode } = req.body ?? {};
       if (!managerName || typeof managerName !== 'string' || managerName.trim().length < 2) {
         res.status(400).json({ error: 'Informe um nome de manager válido (mínimo 2 caracteres).' });
         return;
       }
       if (!teamName || typeof teamName !== 'string' || teamName.trim().length < 2) {
         res.status(400).json({ error: 'Informe um nome de time válido (mínimo 2 caracteres).' });
+        return;
+      }
+      if (countryCode !== undefined && !isValidCountryCode(countryCode)) {
+        res.status(400).json({ error: 'País selecionado inválido.' });
         return;
       }
       const team = worldEngine.registerHumanTeam({
@@ -155,6 +160,7 @@ async function startServer() {
         teamTag: typeof teamTag === 'string' ? teamTag : teamName.slice(0, 4),
         primaryColor: typeof primaryColor === 'string' ? primaryColor : '#F59E0B',
         emblemStyle: Number(emblemStyle) || 0,
+        countryCode: typeof countryCode === 'string' ? countryCode.trim().toUpperCase() : undefined,
       });
       res.json({ team });
     } catch (err: unknown) {
@@ -599,7 +605,8 @@ async function startServer() {
         action !== 'trigger_season_rollover' &&
         action !== 'spawn_free_agents' &&
         action !== 'heal_all_world' &&
-        action !== 'publish_news'
+        action !== 'publish_news' &&
+        action !== 'reset_vrs_ranking'
       ) {
         res.status(400).json({ error: 'Ação administrativa inválida.' });
         return;

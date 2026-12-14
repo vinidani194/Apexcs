@@ -101,6 +101,7 @@ export const AdminView: React.FC<AdminViewProps> = ({
   const [newsCat, setNewsCat] = useState<NewsItem['category']>('TEMPORADA');
   const [newsHeadline, setNewsHeadline] = useState('');
   const [newsBody, setNewsBody] = useState('');
+  const [confirmResetVrs, setConfirmResetVrs] = useState(false);
 
   useEffect(() => {
     if (selectedTeam) {
@@ -440,7 +441,7 @@ export const AdminView: React.FC<AdminViewProps> = ({
                 <label className="block text-xs text-slate-400 mb-1">Pontos VRS</label>
                 <input
                   type="number"
-                  min={300}
+                  min={0}
                   max={5000}
                   value={vrsInput}
                   onChange={(e) => setVrsInput(e.target.value)}
@@ -1009,6 +1010,53 @@ export const AdminView: React.FC<AdminViewProps> = ({
                   </span>
                   <span className="font-mono">T{world.seasonNumber} → T{world.seasonNumber + 1}</span>
                 </button>
+
+                {!confirmResetVrs ? (
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => setConfirmResetVrs(true)}
+                    className="w-full py-2.5 px-4 bg-[#0B0E14] hover:bg-amber-950/40 border border-amber-500/40 text-left text-xs text-amber-300 font-semibold rounded flex items-center justify-between cursor-pointer"
+                  >
+                    <span className="flex items-center gap-1.5">
+                      <RefreshCw className="w-3.5 h-3.5" />
+                      Zerar Ranking Mundial VRS
+                    </span>
+                    <span className="font-mono text-amber-400">80 clubes → 0 pts</span>
+                  </button>
+                ) : (
+                  <div className="bg-amber-950/30 border border-amber-500/50 rounded p-3 space-y-2.5">
+                    <div className="text-xs text-amber-200 leading-relaxed">
+                      Confirmar reset do Ranking Mundial VRS? Todos os 80 clubes serão zerados para{' '}
+                      <span className="font-mono font-bold text-white">0 pts</span>.
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={async () => {
+                          await runAdmin(
+                            '/api/admin/world/action',
+                            { action: 'reset_vrs_ranking' },
+                            'Ranking Mundial VRS zerado! Todos os 80 clubes agora têm 0 pts.'
+                          );
+                          setConfirmResetVrs(false);
+                        }}
+                        className="flex-1 py-2 px-3 bg-amber-500 hover:bg-amber-400 text-slate-950 font-semibold text-xs rounded whitespace-nowrap cursor-pointer"
+                      >
+                        Confirmar Reset VRS
+                      </button>
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={() => setConfirmResetVrs(false)}
+                        className="py-2 px-3 bg-[#0B0E14] hover:bg-slate-800 border border-slate-700 text-slate-300 text-xs rounded whitespace-nowrap cursor-pointer"
+                      >
+                        Cancelar
+                      </button>
+                    </div>
+                  </div>
+                )}
               </div>
             </div>
 

@@ -6,8 +6,15 @@ import {
   saveManagerAndClubToFirestore,
   signInWithGoogle,
 } from '../lib/firebase.ts';
+import {
+  getCountriesByRegion,
+  getCountrySpec,
+  REGION_SPECS,
+  RegionId,
+} from '../lib/regions.ts';
+import { LANGUAGE_OPTIONS, useI18n } from '../lib/i18n.tsx';
 import { TeamLogo } from './TeamLogo.tsx';
-import { Shield, AlertTriangle, LogOut } from 'lucide-react';
+import { Shield, AlertTriangle, LogOut, Globe } from 'lucide-react';
 
 interface AuthScreenProps {
   existingUid: string | null;
@@ -37,19 +44,33 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
   onComplete,
   onClose,
 }) => {
+  const { lang, setLang, t } = useI18n();
   const [managerName, setManagerName] = useState(existingDisplayName || '');
   const [teamName, setTeamName] = useState('');
   const [teamTag, setTeamTag] = useState('');
+  const [selectedRegion, setSelectedRegion] = useState<RegionId>('SA');
+  const [countryCode, setCountryCode] = useState<string>('BR');
   const [primaryColor, setPrimaryColor] = useState(COLOR_PRESETS[0]);
   const [emblemStyle, setEmblemStyle] = useState(0);
   const [busy, setBusy] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+
+  const regionCountries = getCountriesByRegion(selectedRegion);
+  const selectedCountry = getCountrySpec(countryCode) ?? regionCountries[0];
 
   useEffect(() => {
     if (existingDisplayName && !managerName) {
       setManagerName(existingDisplayName);
     }
   }, [existingDisplayName, managerName]);
+
+  const handleRegionChange = (nextRegion: RegionId) => {
+    setSelectedRegion(nextRegion);
+    const list = getCountriesByRegion(nextRegion);
+    if (list.length > 0 && !list.some((c) => c.code === countryCode)) {
+      setCountryCode(list[0].code);
+    }
+  };
 
   const createClubOnServerAndFirestore = async (
     uid: string,
@@ -75,6 +96,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
         teamTag: cleanTag,
         primaryColor,
         emblemStyle,
+        countryCode,
       }),
     });
     const data = await res.json();
@@ -210,30 +232,51 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
                 onClick={onClose}
                 className="text-xs text-slate-400 hover:text-white underline whitespace-nowrap shrink-0 cursor-pointer"
               >
-                Voltar ao modo espectador
+                {t('auth.backSpectator')}
               </button>
             )}
           </div>
 
           <div className="relative z-10 space-y-3 mt-12">
             <h2 className="text-3xl font-display font-bold text-white leading-tight text-balance">
-              Assuma o comando da sua própria organização de Counter-Strike
+              {t('auth.heroTitle')}
             </h2>
             <p className="text-xs text-slate-300 leading-relaxed">
-              Entre no ecossistema 24/7 com 80 equipes distribuídas em 5 divisões, mercado de transferências ativo e partidas MR12 processadas em tempo real no servidor.
+              {t('auth.heroBody')}
             </p>
             <div className="pt-2 border-t border-slate-800/80 flex items-center gap-3 text-xs text-slate-400 font-mono">
-              <span>5 Divisões</span>
+              <span>{t('auth.heroDivs')}</span>
               <span>·</span>
               <span>MR12 + OT</span>
               <span>·</span>
-              <span>Horário BRT</span>
+              <span>{t('auth.heroTz')}</span>
             </div>
           </div>
         </div>
 
         {/* Right Content */}
         <div className="lg:col-span-7 p-6 sm:p-8 flex flex-col justify-center space-y-5">
+          {/* Compact Language Switcher inside Auth modal */}
+          <div className="flex items-center justify-end gap-1.5">
+            <Globe className="w-3.5 h-3.5 text-slate-500" />
+            <div className="inline-flex items-center gap-1 p-0.5 bg-[#0B0E14] border border-slate-800 rounded">
+              {LANGUAGE_OPTIONS.map((opt) => (
+                <button
+                  key={opt.code}
+                  type="button"
+                  onClick={() => setLang(opt.code)}
+                  className={`px-2 py-0.5 text-[11px] font-mono rounded transition-colors cursor-pointer ${
+                    lang === opt.code
+                      ? 'bg-amber-500 text-slate-950 font-semibold'
+                      : 'text-slate-400 hover:text-white'
+                  }`}
+                >
+                  {opt.shortLabel}
+                </button>
+              ))}
+            </div>
+          </div>
+
           {errorMsg && (
             <div className="bg-rose-950/50 border border-rose-800/70 rounded p-3 text-xs text-rose-200 flex items-start gap-2">
               <AlertTriangle className="w-4 h-4 text-rose-400 shrink-0 mt-0.5" />
@@ -242,13 +285,13 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
           )}
 
           {!existingUid ? (
-            <div className="space-y-6 py-4">
+            <div className="space-y-6 py-2">
               <div className="space-y-2">
                 <h3 className="text-2xl font-display font-bold text-white">
-                  Entrar ou Criar Organização
+                  {t('auth.entryTitle')}
                 </h3>
                 <p className="text-sm text-slate-400 leading-relaxed">
-                  Acesse rapidamente com sua conta Google. Novos managers são levados direto para a criação do time na Divisão 5; quem já possui equipe entra direto no painel.
+                  {t('auth.entryBody')}
                 </p>
               </div>
 
@@ -264,13 +307,13 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
                     d="M21.35 11.1H12.18v2.98h5.27c-.23 1.47-1.68 4.3-5.27 4.3-3.17 0-5.76-2.63-5.76-5.88s2.59-5.88 5.76-5.88c1.81 0 3.02.77 3.71 1.44l2.53-2.44C16.8 4.1 14.7 3.2 12.18 3.2 7.1 3.2 3 7.35 3 12.5s4.1 9.3 9.18 9.3c5.3 0 8.82-3.73 8.82-8.98 0-.6-.06-1.18-.15-1.72Z"
                   />
                 </svg>
-                <span>{busy ? 'Conectando com Google...' : 'Continuar com Google'}</span>
+                <span>{busy ? t('auth.connectingGoogle') : t('auth.continueGoogle')}</span>
               </button>
 
               <div className="bg-[#0B0E14] border border-slate-800 rounded p-3 text-xs text-slate-400 space-y-1">
-                <div className="text-slate-200 font-medium">Como funciona o acesso:</div>
-                <div>· Primeiro acesso: você escolhe o nome do manager, nome do time, tag e escudo.</div>
-                <div>· Conta já cadastrada: carregamento automático do seu elenco, caixa e partidas.</div>
+                <div className="text-slate-200 font-medium">{t('auth.howItWorks')}</div>
+                <div>{t('auth.howStep1')}</div>
+                <div>{t('auth.howStep2')}</div>
               </div>
             </div>
           ) : (
@@ -278,10 +321,12 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
               <div className="flex flex-wrap items-start justify-between gap-2">
                 <div>
                   <h3 className="text-2xl font-display font-bold text-white">
-                    Crie sua Organização na Divisão 5
+                    {t('auth.createTitle')}
                   </h3>
                   <p className="text-xs text-slate-400 mt-1">
-                    Conectado como <span className="text-slate-200 font-medium">{existingEmail || 'conta Google'}</span>. Defina os dados do seu clube para estrear na liga.
+                    {t('auth.connectedAs')}{' '}
+                    <span className="text-slate-200 font-medium">{existingEmail || 'Google'}</span>.{' '}
+                    {t('auth.defineClub')}
                   </p>
                 </div>
                 <button
@@ -291,14 +336,14 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
                   className="inline-flex items-center gap-1.5 text-xs text-slate-400 hover:text-white whitespace-nowrap shrink-0 cursor-pointer"
                 >
                   <LogOut className="w-3.5 h-3.5" />
-                  <span>Trocar conta</span>
+                  <span>{t('auth.switchAccount')}</span>
                 </button>
               </div>
 
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-2 border-t border-slate-800">
                 <div className="sm:col-span-1">
                   <label className="block text-xs font-medium text-slate-400 mb-1">
-                    Nome do Manager
+                    {t('auth.managerName')}
                   </label>
                   <input
                     type="text"
@@ -312,7 +357,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
                 </div>
                 <div className="sm:col-span-1">
                   <label className="block text-xs font-medium text-slate-400 mb-1">
-                    Nome do Time
+                    {t('auth.teamName')}
                   </label>
                   <input
                     type="text"
@@ -326,7 +371,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
                 </div>
                 <div className="sm:col-span-1">
                   <label className="block text-xs font-medium text-slate-400 mb-1">
-                    Tag (2–5 letras)
+                    {t('auth.teamTag')}
                   </label>
                   <input
                     type="text"
@@ -336,6 +381,42 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
                     placeholder="RIO"
                     className="w-full bg-[#0B0E14] border border-slate-800 rounded px-3 py-2 text-sm font-mono text-white uppercase focus:outline-none focus:border-amber-500"
                   />
+                </div>
+              </div>
+
+              {/* Region & Country Cascading Selectors */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-medium text-slate-400 mb-1">
+                    {t('auth.region')}
+                  </label>
+                  <select
+                    value={selectedRegion}
+                    onChange={(e) => handleRegionChange(e.target.value as RegionId)}
+                    className="w-full bg-[#0B0E14] border border-slate-800 rounded px-3 py-2 text-sm text-white focus:outline-none focus:border-amber-500"
+                  >
+                    {REGION_SPECS.map((reg) => (
+                      <option key={reg.id} value={reg.id}>
+                        {reg.names[lang]}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-slate-400 mb-1">
+                    {t('auth.country')}
+                  </label>
+                  <select
+                    value={countryCode}
+                    onChange={(e) => setCountryCode(e.target.value)}
+                    className="w-full bg-[#0B0E14] border border-slate-800 rounded px-3 py-2 text-sm text-white focus:outline-none focus:border-amber-500"
+                  >
+                    {regionCountries.map((c) => (
+                      <option key={c.code} value={c.code}>
+                        {c.flag} {c.names[lang]} ({c.code})
+                      </option>
+                    ))}
+                  </select>
                 </div>
               </div>
 
@@ -350,10 +431,15 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
                   />
                   <div>
                     <div className="text-sm font-semibold text-white">
-                      {teamName || 'Sua Organização'}
+                      {teamName || t('auth.yourOrg')}{' '}
+                      {selectedCountry && (
+                        <span className="text-xs font-mono text-slate-400 font-normal ml-1">
+                          {selectedCountry.flag} {selectedCountry.code}
+                        </span>
+                      )}
                     </div>
                     <div className="text-xs text-slate-400">
-                      Estreia na Divisão 5 · $185.000 de caixa inicial
+                      {t('auth.debutSummary')}
                     </div>
                   </div>
                 </div>
@@ -364,7 +450,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
                         key={c}
                         type="button"
                         onClick={() => setPrimaryColor(c)}
-                        aria-label={`Selecionar cor ${c}`}
+                        aria-label={`Color ${c}`}
                         className={`w-5 h-5 rounded border transition-transform cursor-pointer ${
                           primaryColor === c ? 'border-white scale-110' : 'border-slate-700'
                         }`}
@@ -377,7 +463,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
                     onClick={() => setEmblemStyle((prev) => (prev + 1) % 6)}
                     className="px-2.5 py-1 text-xs font-medium bg-[#151C28] border border-slate-700 rounded text-slate-200 hover:border-amber-500 whitespace-nowrap shrink-0 cursor-pointer"
                   >
-                    Mudar Escudo
+                    {t('auth.changeCrest')}
                   </button>
                 </div>
               </div>
@@ -388,7 +474,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
                 className="w-full flex items-center justify-center gap-2 py-2.5 px-4 bg-amber-500 hover:bg-amber-400 disabled:opacity-50 text-slate-950 font-semibold text-sm rounded transition-colors whitespace-nowrap shrink-0 cursor-pointer"
               >
                 <Shield className="w-4 h-4" />
-                <span>{busy ? 'Fundando organização...' : 'Fundar Organização e Entrar na Liga'}</span>
+                <span>{busy ? t('auth.creatingClub') : t('auth.submitCreate')}</span>
               </button>
             </form>
           )}

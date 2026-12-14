@@ -1,6 +1,7 @@
 import crypto from 'crypto';
 import fs from 'fs';
 import path from 'path';
+import { normalizeCountryCode } from '../lib/regions.ts';
 import {
   AdminActionLog,
   BracketSlot,
@@ -956,7 +957,13 @@ export class CSWorldEngine {
   }
 
   private recomputeVrsRanks() {
-    const sorted = Object.values(this.world.teams).sort((a, b) => b.vrsPoints - a.vrsPoints);
+    const sorted = Object.values(this.world.teams).sort(
+      (a, b) =>
+        b.vrsPoints - a.vrsPoints ||
+        a.division - b.division ||
+        b.divisionPoints - a.divisionPoints ||
+        a.name.localeCompare(b.name)
+    );
     sorted.forEach((team, idx) => {
       team.vrsRank = idx + 1;
     });
@@ -1736,8 +1743,9 @@ export class CSWorldEngine {
     winner.vrsPoints += deltaWin;
     winner.vrsDelta = deltaWin;
     winner.vrsHistory = [...winner.vrsHistory.slice(-11), winner.vrsPoints];
-    loser.vrsPoints = Math.max(450, loser.vrsPoints + deltaLoss);
-    loser.vrsDelta = deltaLoss;
+    const prevLoserVrs = loser.vrsPoints;
+    loser.vrsPoints = Math.max(0, loser.vrsPoints + deltaLoss);
+    loser.vrsDelta = loser.vrsPoints - prevLoserVrs;
     loser.vrsHistory = [...loser.vrsHistory.slice(-11), loser.vrsPoints];
 
     if (aWon) {
@@ -4066,11 +4074,13 @@ export class CSWorldEngine {
     teamTag: string;
     primaryColor: string;
     emblemStyle: number;
+    countryCode?: string;
   }): Team {
     const existing = Object.values(this.world.teams).find((t) => t.ownerUid === params.ownerUid);
     if (existing) return existing;
 
     const now = Date.now();
+    const countryCode = normalizeCountryCode(params.countryCode, 'BR');
     // Replace the lowest-ranked AI team in Division 5 so Div 5 remains exactly 16 teams
     const div5Bots = Object.values(this.world.teams)
       .filter((t) => t.division === 5 && !t.isHuman)
@@ -4085,7 +4095,7 @@ export class CSWorldEngine {
     if (replacedBot) {
       replacedBot.name = params.teamName.trim().slice(0, 40);
       replacedBot.tag = cleanTag;
-      replacedBot.region = 'BR';
+      replacedBot.region = countryCode;
       replacedBot.primaryColor = params.primaryColor || '#F59E0B';
       replacedBot.secondaryColor = '#0F172A';
       replacedBot.emblemStyle = clamp(params.emblemStyle, 0, 11);
@@ -4122,6 +4132,7 @@ export class CSWorldEngine {
           teamId: replacedBot.id,
           isStarter: true,
         });
+        starter.nationality = countryCode;
         this.world.players[starter.id] = starter;
       });
       for (let b = 0; b < 2; b++) {
@@ -4131,6 +4142,7 @@ export class CSWorldEngine {
           teamId: replacedBot.id,
           isStarter: false,
         });
+        bench.nationality = countryCode;
         this.world.players[bench.id] = bench;
       }
 
@@ -4156,7 +4168,7 @@ export class CSWorldEngine {
       id: teamId,
       name: params.teamName.trim().slice(0, 40),
       tag: cleanTag,
-      region: 'BR',
+      region: countryCode,
       primaryColor: params.primaryColor || '#F59E0B',
       secondaryColor: '#0F172A',
       emblemStyle: clamp(params.emblemStyle, 0, 11),
@@ -4204,10 +4216,12 @@ export class CSWorldEngine {
     this.world.teams[teamId] = newTeam;
     ROLES.forEach((role) => {
       const p = createPlayer({ baseOvr: 67, role, teamId, isStarter: true });
+      p.nationality = countryCode;
       this.world.players[p.id] = p;
     });
     for (let b = 0; b < 2; b++) {
       const p = createPlayer({ baseOvr: 63, role: pick(ROLES), teamId, isStarter: false });
+      p.nationality = countryCode;
       this.world.players[p.id] = p;
     }
     this.recomputeVrsRanks();
@@ -4968,7 +4982,7 @@ export class CSWorldEngine {
     const changes: string[] = [];
 
     if (params.vrsPoints !== undefined && Number.isFinite(Number(params.vrsPoints))) {
-      team.vrsPoints = clamp(Math.round(Number(params.vrsPoints)), 300, 5000);
+      team.vrsPoints = clamp(Math.round(Number(params.vrsPoints)), 0, 5000);
       this.recomputeVrsRanks();
       changes.push(`VRS=${team.vrsPoints} (#${team.vrsRank})`);
     }
@@ -5249,7 +5263,12 @@ export class CSWorldEngine {
 
   public adminWorldAction(
     adminEmail: string,
-    action: 'trigger_season_rollover' | 'spawn_free_agents' | 'heal_all_world' | 'publish_news',
+    action:
+      | 'trigger_season_rollover'
+      | 'spawn_free_agents'
+      | 'heal_all_world'
+      | 'publish_news'
+      | 'reset_vrs_ranking',
     payload?: { headline?: string; body?: string; category?: NewsItem['category'] }
   ) {
     const now = Date.now();
@@ -5257,6 +5276,30 @@ export class CSWorldEngine {
       this.rolloverWeeklySeason(now);
       this.recordAdminLog(adminEmail, 'Virada de Temporada', `Temporada ${this.world.seasonNumber} iniciada via ADM`);
       return { ok: true, seasonNumber: this.world.seasonNumber };
+    }
+
+    if (action === 'reset_vrs_ranking') {
+      const teams = Object.values(this.world.teams);
+      for (const team of teams) {
+        team.vrsPoints = 0;
+        team.vrsDelta = 0;
+        team.vrsHistory = [0];
+      }
+      this.recomputeVrsRanks();
+      this.pushNews(
+        'RANKING',
+        'Ranking Mundial VRS zerado oficialmente para todos os 80 clubes',
+        'Todas as organizações começam zeradas com 0 pontos VRS. A corrida pelas vagas diretas no Masters e no Major recomeça do zero.',
+        [],
+        now
+      );
+      this.recordAdminLog(
+        adminEmail,
+        'Zerar Ranking VRS',
+        `${teams.length} clubes zerados para 0 pts VRS`
+      );
+      this.saveNow();
+      return { ok: true, teamsReset: teams.length };
     }
 
     if (action === 'spawn_free_agents') {

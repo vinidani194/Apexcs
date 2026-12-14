@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { PERIPHERAL_CATALOG, Player, PlayerAuction, PlayerRole, Team, WorldSnapshot } from '../../types/game.ts';
 import { authFetch } from '../../lib/firebase.ts';
+import { useI18n } from '../../lib/i18n.tsx';
 import { PlayerModal } from '../PlayerModal.tsx';
 import { Search, Gavel, Lock, Clock } from 'lucide-react';
 
@@ -23,6 +24,7 @@ export const MarketView: React.FC<MarketViewProps> = ({
   teamsMap,
   onRefresh,
 }) => {
+  const { t } = useI18n();
   const [tab, setTab] = useState<'free' | 'listed' | 'auctions'>('free');
   const [roleFilter, setRoleFilter] = useState<'ALL' | PlayerRole>('ALL');
   const [search, setSearch] = useState('');
@@ -105,10 +107,10 @@ export const MarketView: React.FC<MarketViewProps> = ({
       <div className="flex flex-wrap items-end justify-between gap-4">
         <div>
           <h1 className="text-3xl font-display font-bold text-white">
-            Mercado de Transferências 24/7
+            {t('mkt.title')}
           </h1>
           <p className="text-sm text-slate-400 mt-1">
-            Organizações de IA e managers reais negociam atletas continuamente e disputam estrelas nos leilões ao vivo.
+            {t('mkt.subtitle')}
           </p>
         </div>
 
@@ -121,7 +123,7 @@ export const MarketView: React.FC<MarketViewProps> = ({
                 : 'text-slate-400 hover:text-white'
             }`}
           >
-            Agentes Livres ({world.freeAgents.length})
+            {t('mkt.tabFree')} ({world.freeAgents.length})
           </button>
           <button
             onClick={() => setTab('listed')}
@@ -131,7 +133,7 @@ export const MarketView: React.FC<MarketViewProps> = ({
                 : 'text-slate-400 hover:text-white'
             }`}
           >
-            Listados p/ Venda ({world.transferListed.length})
+            {t('mkt.tabListed')} ({world.transferListed.length})
           </button>
           <button
             onClick={() => setTab('auctions')}
@@ -142,7 +144,7 @@ export const MarketView: React.FC<MarketViewProps> = ({
             }`}
           >
             <Gavel className="w-3.5 h-3.5" />
-            Leilões Ao Vivo ({activeAuctionsCount})
+            {t('mkt.tabAuctions')} ({activeAuctionsCount})
           </button>
         </div>
       </div>
@@ -311,7 +313,7 @@ export const MarketView: React.FC<MarketViewProps> = ({
                 type="text"
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
-                placeholder="Buscar nickname ou nacionalidade..."
+                placeholder={t('mkt.searchPlaceholder')}
                 className="bg-[#121722] border border-slate-800 rounded pl-9 pr-3 py-1.5 text-xs text-white focus:outline-none focus:border-amber-500 w-64"
               />
             </div>
@@ -326,7 +328,7 @@ export const MarketView: React.FC<MarketViewProps> = ({
                       : 'text-slate-400 hover:text-white'
                   }`}
                 >
-                  {r === 'ALL' ? 'Todas Funções' : r}
+                  {r === 'ALL' ? t('mkt.allRoles') : r}
                 </button>
               ))}
             </div>

@@ -8,6 +8,8 @@ import {
   testFirestoreConnection,
 } from './lib/firebase.ts';
 import { Team, WorldSnapshot } from './types/game.ts';
+import { I18nProvider, LANGUAGE_OPTIONS, useI18n } from './lib/i18n.tsx';
+import { formatTeamRegionBadge } from './lib/regions.ts';
 import { ErrorBoundary } from './components/ErrorBoundary.tsx';
 import { AuthScreen } from './components/AuthScreen.tsx';
 import { MatchDetailModal } from './components/MatchDetailModal.tsx';
@@ -34,6 +36,7 @@ import {
 type TabKey = 'home' | 'live' | 'tournaments' | 'ranking' | 'team' | 'market' | 'admin';
 
 function MainApp() {
+  const { lang, setLang, t } = useI18n();
   const [activeTab, setActiveTab] = useState<TabKey>('home');
   const [world, setWorld] = useState<WorldSnapshot | null>(null);
   const [loading, setLoading] = useState(true);
@@ -173,44 +176,44 @@ function MainApp() {
   }[] = [
     {
       key: 'home',
-      label: 'Início',
-      subtitle: 'Notícias, próximo jogo e status da temporada',
+      label: t('nav.home'),
+      subtitle: t('nav.homeSub'),
       group: 'liga',
       icon: Home,
     },
     {
       key: 'live',
-      label: `Ao Vivo (${world?.liveMatches.length ?? 0})`,
-      subtitle: 'Partidas MR12 acontecendo agora no servidor',
+      label: `${t('nav.live')} (${world?.liveMatches.length ?? 0})`,
+      subtitle: t('nav.liveSub'),
       group: 'liga',
       icon: Radio,
-      badgeText: `${world?.liveMatches.length ?? 0} jogos`,
+      badgeText: `${world?.liveMatches.length ?? 0} ${t('nav.games')}`,
     },
     {
       key: 'tournaments',
-      label: 'Torneios',
-      subtitle: 'Divisões, Suíça, Copas, Chaves e Major',
+      label: t('nav.tournaments'),
+      subtitle: t('nav.tournamentsSub'),
       group: 'liga',
       icon: Trophy,
     },
     {
       key: 'ranking',
-      label: 'Ranking',
-      subtitle: 'Classificação VRS Mundial e divisões',
+      label: t('nav.ranking'),
+      subtitle: t('nav.rankingSub'),
       group: 'liga',
       icon: BarChart3,
     },
     {
       key: 'team',
-      label: 'Meu Time',
-      subtitle: 'Elenco, táticas, QG, base, finanças e loja',
+      label: t('nav.team'),
+      subtitle: t('nav.teamSub'),
       group: 'clube',
       icon: Shield,
     },
     {
       key: 'market',
-      label: 'Mercado',
-      subtitle: 'Transferências, leilões e jogadores livres',
+      label: t('nav.market'),
+      subtitle: t('nav.marketSub'),
       group: 'clube',
       icon: ArrowLeftRight,
     },
@@ -218,8 +221,8 @@ function MainApp() {
       ? [
           {
             key: 'admin' as const,
-            label: 'ADM',
-            subtitle: 'Fundos, equipes, partidas e controles globais',
+            label: t('nav.admin'),
+            subtitle: t('nav.adminSub'),
             group: 'admin' as const,
             icon: SlidersHorizontal,
           },
@@ -278,7 +281,7 @@ function MainApp() {
                 className="inline-flex items-center gap-2 px-2.5 py-1.5 bg-[#121722] hover:bg-[#171F2E] border border-slate-800 hover:border-amber-500/60 rounded text-xs font-medium text-slate-300 hover:text-white transition-colors whitespace-nowrap shrink-0 cursor-pointer"
               >
                 <Menu className="w-4 h-4 text-amber-400 shrink-0" />
-                <span>Menu</span>
+                <span>{t('nav.menu')}</span>
               </button>
               {navItems.map((item) => {
                 const active = activeTab === item.key;
@@ -307,9 +310,9 @@ function MainApp() {
             >
               {fbUser
                 ? needsTeamCreation
-                  ? 'Criar Meu Time'
-                  : 'Sair da Conta'
-                : 'Entrar com Google'}
+                  ? t('auth.createMyTeam')
+                  : t('auth.signOut')
+                : t('auth.signInGoogle')}
             </button>
           </div>
         </div>
@@ -333,8 +336,8 @@ function MainApp() {
                 <div className="font-display text-xl font-bold text-white">ApexCS</div>
                 <div className="text-[11px] text-slate-400">
                   {myTeam
-                    ? `[${myTeam.tag}] ${myTeam.name} · Div ${myTeam.division}`
-                    : 'Navegação rápida da liga'}
+                    ? `[${myTeam.tag}] ${myTeam.name} · ${formatTeamRegionBadge(myTeam.region)} · Div ${myTeam.division}`
+                    : t('nav.quickNav')}
                 </div>
               </div>
               <button
@@ -349,9 +352,9 @@ function MainApp() {
 
             <div className="flex-1 overflow-y-auto p-4 space-y-6">
               {[
-                { id: 'liga' as const, title: 'Competição e Liga' },
-                { id: 'clube' as const, title: 'Clube e Mercado' },
-                ...(world?.isAdmin ? [{ id: 'admin' as const, title: 'Administração' }] : []),
+                { id: 'liga' as const, title: t('nav.groupLeague') },
+                { id: 'clube' as const, title: t('nav.groupClub') },
+                ...(world?.isAdmin ? [{ id: 'admin' as const, title: t('nav.groupAdmin') }] : []),
               ].map((section) => {
                 const sectionItems = navItems.filter((item) => item.group === section.id);
                 if (sectionItems.length === 0) return null;
@@ -404,7 +407,27 @@ function MainApp() {
               })}
             </div>
 
-            <div className="p-4 border-t border-slate-800 shrink-0">
+            <div className="p-4 border-t border-slate-800 shrink-0 space-y-3">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs text-slate-400">{t('nav.language')}</span>
+                <div className="flex items-center gap-1 p-0.5 bg-[#0B0E14] border border-slate-800 rounded">
+                  {LANGUAGE_OPTIONS.map((opt) => (
+                    <button
+                      key={opt.code}
+                      type="button"
+                      onClick={() => setLang(opt.code)}
+                      title={opt.nativeLabel}
+                      className={`px-2 py-1 text-[11px] font-mono font-semibold rounded transition-colors cursor-pointer ${
+                        lang === opt.code
+                          ? 'bg-amber-500 text-slate-950'
+                          : 'text-slate-400 hover:text-white'
+                      }`}
+                    >
+                      {opt.shortLabel}
+                    </button>
+                  ))}
+                </div>
+              </div>
               <button
                 type="button"
                 onClick={() => {
@@ -415,16 +438,16 @@ function MainApp() {
               >
                 {fbUser
                   ? needsTeamCreation
-                    ? 'Criar Meu Time'
-                    : 'Sair da Conta'
-                  : 'Entrar com Google'}
+                    ? t('auth.createMyTeam')
+                    : t('auth.signOut')
+                  : t('auth.signInGoogle')}
               </button>
             </div>
           </aside>
         </div>
       )}
 
-      {/* Workspace Sub-toolbar (Brasília UTC-3 Clock & Active Club Summary) */}
+      {/* Workspace Sub-toolbar (Brasília UTC-3 Clock, Active Club Summary & Language Switcher) */}
       <div className="bg-[#10151F] border-b border-slate-800/80">
         <div className="max-w-[1320px] mx-auto px-4 sm:px-6 py-2 flex flex-wrap items-center justify-between gap-3 text-xs font-mono text-slate-400">
           <div className="flex items-center gap-3">
@@ -435,19 +458,40 @@ function MainApp() {
             {world && (
               <>
                 <span>·</span>
-                <span>Temporada {world.seasonNumber}</span>
+                <span>{t('subbar.season')} {world.seasonNumber}</span>
               </>
             )}
           </div>
-          <div>
+          <div className="flex flex-wrap items-center gap-3">
             {myTeam ? (
               <span className="text-slate-200">
-                [{myTeam.tag}] {myTeam.name} · Divisão {myTeam.division} · #{myTeam.vrsRank} VRS ·{' '}
+                {formatTeamRegionBadge(myTeam.region)} [{myTeam.tag}] {myTeam.name} · {t('subbar.division')} {myTeam.division} · #{myTeam.vrsRank} VRS ·{' '}
                 <span className="text-emerald-400">${myTeam.cash.toLocaleString('pt-BR')}</span>
               </span>
             ) : (
-              <span>Circuito Oficial · 80 Clubes em 5 Divisões</span>
+              <span>{t('subbar.circuitSummary')}</span>
             )}
+            <div
+              className="flex items-center gap-0.5 p-0.5 bg-[#0B0E14] border border-slate-800 rounded shrink-0"
+              role="group"
+              aria-label={t('nav.language')}
+            >
+              {LANGUAGE_OPTIONS.map((opt) => (
+                <button
+                  key={opt.code}
+                  type="button"
+                  onClick={() => setLang(opt.code)}
+                  title={opt.nativeLabel}
+                  className={`px-1.5 py-0.5 text-[10px] font-mono font-semibold rounded transition-colors cursor-pointer ${
+                    lang === opt.code
+                      ? 'bg-amber-500 text-slate-950'
+                      : 'text-slate-400 hover:text-white'
+                  }`}
+                >
+                  {opt.shortLabel}
+                </button>
+              ))}
+            </div>
           </div>
         </div>
       </div>
@@ -532,8 +576,8 @@ function MainApp() {
       {/* Quiet Footer */}
       <footer className="border-t border-slate-800/80 bg-[#0B0E14] py-5">
         <div className="max-w-[1320px] mx-auto px-4 sm:px-6 flex flex-wrap items-center justify-between gap-4 text-xs text-slate-500">
-          <span>ApexCS · Circuito Global de Counter-Strike</span>
-          <span>Horário Oficial de Brasília (UTC-3)</span>
+          <span>{t('footer.brand')}</span>
+          <span>{t('footer.tz')}</span>
         </div>
       </footer>
 
@@ -570,7 +614,9 @@ function MainApp() {
 export default function App() {
   return (
     <ErrorBoundary>
-      <MainApp />
+      <I18nProvider>
+        <MainApp />
+      </I18nProvider>
     </ErrorBoundary>
   );
 }

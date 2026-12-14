@@ -3,6 +3,7 @@ import { Match, Team, Tournament, WorldSnapshot } from '../../types/game.ts';
 import { TeamLogo } from '../TeamLogo.tsx';
 import { BracketTree } from '../BracketTree.tsx';
 import { authFetch } from '../../lib/firebase.ts';
+import { useI18n } from '../../lib/i18n.tsx';
 import { Trophy, Calendar, Users } from 'lucide-react';
 
 interface TournamentsViewProps {
@@ -24,6 +25,7 @@ export const TournamentsView: React.FC<TournamentsViewProps> = ({
   onOpenMatch,
   onRefresh,
 }) => {
+  const { t } = useI18n();
   const [subTab, setSubTab] = useState<'divisions' | 'cups' | 'director'>('divisions');
   const [selectedDiv, setSelectedDiv] = useState<number>(
     world.myTeamId && teamsMap[world.myTeamId] ? teamsMap[world.myTeamId].division : 1
@@ -100,10 +102,10 @@ export const TournamentsView: React.FC<TournamentsViewProps> = ({
       <div className="flex flex-wrap items-center justify-between gap-4">
         <div>
           <h1 className="text-3xl font-display font-bold text-white">
-            Campeonatos, Divisões & Major
+            {t('tour.title')}
           </h1>
           <p className="text-sm text-slate-400 mt-1">
-            5 divisões (80 clubes ativos simultaneamente) · Ciclos sincronizados, Masters às 22h BRT, RMR e Major com datas fixas.
+            {t('tour.subtitle')}
           </p>
         </div>
 
@@ -116,7 +118,7 @@ export const TournamentsView: React.FC<TournamentsViewProps> = ({
                 : 'text-slate-400 hover:text-white'
             }`}
           >
-            5 Divisões (Pontos Corridos)
+            {t('tour.tabDivisions')}
           </button>
           <button
             onClick={() => setSubTab('cups')}
@@ -126,7 +128,7 @@ export const TournamentsView: React.FC<TournamentsViewProps> = ({
                 : 'text-slate-400 hover:text-white'
             }`}
           >
-            Copas & Major
+            {t('tour.tabCups')}
           </button>
           <button
             onClick={() => setSubTab('director')}
@@ -136,7 +138,7 @@ export const TournamentsView: React.FC<TournamentsViewProps> = ({
                 : 'text-slate-400 hover:text-white'
             }`}
           >
-            Agenda do Major & Hall da Fama
+            {t('tour.tabCalendar')}
           </button>
         </div>
       </div>
@@ -161,12 +163,12 @@ export const TournamentsView: React.FC<TournamentsViewProps> = ({
                       : 'text-slate-400 hover:text-white'
                   }`}
                 >
-                  Divisão {d}
+                  {t('tour.division')} {d}
                 </button>
               ))}
             </div>
             <div className="text-xs font-mono text-slate-400">
-              Vitória = 3 pts · Top 2 sobem · 2 piores caem · Top 3 ganham bônus VRS
+              {t('tour.divRules')}
             </div>
           </div>
 
@@ -176,14 +178,14 @@ export const TournamentsView: React.FC<TournamentsViewProps> = ({
                 <thead>
                   <tr className="border-b border-slate-800 bg-[#0F141D] text-[11px] font-mono text-slate-400">
                     <th className="py-3 px-4">#</th>
-                    <th className="py-3 px-3">Organização</th>
+                    <th className="py-3 px-3">{t('tour.colOrg')}</th>
                     <th className="py-3 px-3 text-right">J</th>
                     <th className="py-3 px-3 text-right">V</th>
                     <th className="py-3 px-3 text-right">D</th>
                     <th className="py-3 px-3 text-right">SG</th>
                     <th className="py-3 px-3 text-right">VRS</th>
                     <th className="py-3 px-4 text-right">PTS</th>
-                    <th className="py-3 px-4 text-right">Zona</th>
+                    <th className="py-3 px-4 text-right">{t('tour.colZone')}</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-800/70 text-xs font-mono">
@@ -217,7 +219,7 @@ export const TournamentsView: React.FC<TournamentsViewProps> = ({
                             </span>
                             {isMine && (
                               <span className="text-[11px] font-mono text-amber-400">
-                                (Seu Time)
+                                {t('rank.yourTeam')}
                               </span>
                             )}
                           </div>
@@ -313,7 +315,7 @@ export const TournamentsView: React.FC<TournamentsViewProps> = ({
             <div className="bg-[#121722] border border-slate-800 rounded-lg p-4 space-y-2.5">
               <div className="text-xs font-semibold text-amber-400 flex items-center gap-1.5">
                 <Calendar className="w-3.5 h-3.5" />
-                Calendário Oficial do Circuito (BRT · UTC-3)
+                {t('tour.calendarTitle')}
               </div>
               <div className="text-xs font-mono text-slate-300 space-y-1.5 leading-relaxed">
                 <div>
@@ -338,11 +340,11 @@ export const TournamentsView: React.FC<TournamentsViewProps> = ({
             <div className="flex flex-wrap items-center gap-1 p-1 bg-[#121722] border border-slate-800 rounded-md">
               {(
                 [
-                  ['active', 'Ativos'],
-                  ['cycle', 'Ciclo Atual'],
-                  ['masters', 'Masters'],
-                  ['major', 'RMR & Major'],
-                  ['finished', 'Encerrados'],
+                  ['active', t('tour.filterActive')],
+                  ['cycle', t('tour.filterCycle')],
+                  ['masters', t('tour.filterMasters')],
+                  ['major', t('tour.filterMajor')],
+                  ['finished', t('tour.filterFinished')],
                 ] as const
               ).map(([key, label]) => (
                 <button
@@ -450,17 +452,17 @@ export const TournamentsView: React.FC<TournamentsViewProps> = ({
                         onClick={() => handleJoinCup(activeCup.id)}
                         className="px-4 py-2 bg-amber-500 hover:bg-amber-400 text-slate-950 font-semibold text-xs rounded transition-colors whitespace-nowrap shrink-0 cursor-pointer"
                       >
-                        Inscrever Meu Time
+                        {t('tour.joinCup')}
                       </button>
                     )}
                 </div>
 
                 <div className="flex flex-wrap items-center gap-4 text-xs font-mono text-slate-300 border-y border-slate-800 py-3">
-                  <span className="tabular-nums">Premiação: ${activeCup.prizePool.toLocaleString('pt-BR')}</span>
+                  <span className="tabular-nums">{t('tour.prize')}: ${activeCup.prizePool.toLocaleString('pt-BR')}</span>
                   <span>·</span>
-                  <span className="tabular-nums">Equipes: {activeCup.participantIds.length}/{activeCup.maxTeams}</span>
+                  <span className="tabular-nums">{t('tour.teams')}: {activeCup.participantIds.length}/{activeCup.maxTeams}</span>
                   <span>·</span>
-                  <span className="tabular-nums">Início: {formatBrt(activeCup.scheduledAt)}</span>
+                  <span className="tabular-nums">{t('tour.start')}: {formatBrt(activeCup.scheduledAt)}</span>
                 </div>
 
                 {(activeCup.bracketSlots && activeCup.bracketSlots.length > 0) ||
@@ -614,7 +616,7 @@ export const TournamentsView: React.FC<TournamentsViewProps> = ({
             <div className="px-5 py-4 border-b border-slate-800 flex items-center gap-2">
               <Trophy className="w-4 h-4 text-amber-400" />
               <h2 className="text-xl font-display font-bold text-white">
-                Hall da Fama das Temporadas
+                {t('tour.hallOfFame')}
               </h2>
             </div>
             <div className="divide-y divide-slate-800/70">
@@ -622,7 +624,7 @@ export const TournamentsView: React.FC<TournamentsViewProps> = ({
                 <div key={entry.seasonNumber} className="p-5 space-y-2 text-xs">
                   <div className="flex items-center justify-between font-mono">
                     <span className="text-amber-400 font-semibold">
-                      Temporada {entry.seasonNumber}
+                      {t('subbar.season')} {entry.seasonNumber}
                     </span>
                     <span className="text-slate-500">{formatBrt(entry.endedAt)}</span>
                   </div>
