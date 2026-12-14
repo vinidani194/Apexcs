@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import {
+  ACADEMY_SCOUT_BASE_COSTS,
   CLUB_FUNDS_PACKAGES,
   CLUB_STORE_CATALOG,
   CSMap,
@@ -14,6 +15,8 @@ import {
   PERIPHERAL_CATALOG,
   PeripheralSpec,
   PreMatchStance,
+  STAFF_LEVEL_COSTS,
+  TRAINING_BASE_COSTS,
   TRFocus,
   TacticalStyle,
   Team,
@@ -173,9 +176,9 @@ export const MyTeamView: React.FC<MyTeamViewProps> = ({
 
   const hqState = myTeam.hq ?? { bootcamp: 0, warRoom: 0, bioLab: 0, academyHub: 0, mediaHouse: 0 };
   const staffState = myTeam.staff ?? { coachLevel: 0, analystLevel: 0, psychologistLevel: 0 };
-  const bootcampCost = Math.round(14000 * Math.max(0.4, 1 - hqState.bootcamp * 0.15));
-  const scoutStdCost = Math.round(22000 * Math.max(0.5, 1 - hqState.academyHub * 0.1));
-  const scoutEliteCost = Math.round(55000 * Math.max(0.5, 1 - hqState.academyHub * 0.1));
+  const bootcampCost = Math.round(TRAINING_BASE_COSTS.bootcamp * Math.max(0.4, 1 - hqState.bootcamp * 0.15));
+  const scoutStdCost = Math.round(ACADEMY_SCOUT_BASE_COSTS.standard * Math.max(0.5, 1 - hqState.academyHub * 0.1));
+  const scoutEliteCost = Math.round(ACADEMY_SCOUT_BASE_COSTS.elite * Math.max(0.5, 1 - hqState.academyHub * 0.1));
 
   const selectedPlayer = selectedPlayerId
     ? world.myPlayers.find((p) => p.id === selectedPlayerId) ?? null
@@ -215,8 +218,9 @@ export const MyTeamView: React.FC<MyTeamViewProps> = ({
   };
 
   const parsedCustomFunds = Math.max(100_000, Math.round(Number(customFundsInput.replace(/[^0-9]/g, '')) || 0));
+  const selectedFundsPkg = CLUB_FUNDS_PACKAGES.find((p) => p.amountUsd === selectedFundsAmount) ?? null;
   const effectiveFundsRequest = selectedFundsAmount === -1 ? parsedCustomFunds : selectedFundsAmount;
-  const fundsRequestMessage = `Olá! Solicito envio de fundos para minha equipe no ApexCS Manager: Clube ${myTeam.name} [${myTeam.tag}] · Manager: ${myTeam.managerName} · Valor desejado: $${effectiveFundsRequest.toLocaleString('pt-BR')}.`;
+  const fundsRequestMessage = `Olá! Quero adicionar fundos para minha equipe no ApexCS Manager: Clube ${myTeam.name} [${myTeam.tag}] · Manager: ${myTeam.managerName} · Valor desejado: $${effectiveFundsRequest.toLocaleString('pt-BR')}${selectedFundsPkg ? ` (${selectedFundsPkg.priceBrl})` : ' (valor personalizado)'}.`;
 
   const handleCopyFundsMessage = async () => {
     try {
@@ -589,7 +593,7 @@ export const MyTeamView: React.FC<MyTeamViewProps> = ({
                   className="px-4 py-2 bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs font-semibold rounded transition-colors flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
                 >
                   <Dumbbell className="w-3.5 h-3.5" />
-                  Treino ($3.500)
+                  Treino (${TRAINING_BASE_COSTS.standard.toLocaleString('pt-BR')})
                 </button>
                 <button
                   disabled={busy}
@@ -650,7 +654,7 @@ export const MyTeamView: React.FC<MyTeamViewProps> = ({
             <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
               {STAFF_ROLES.map((sr) => {
                 const lvl = staffState[sr.key] ?? 0;
-                const cost = (lvl + 1) * 28000;
+                const cost = STAFF_LEVEL_COSTS[lvl] ?? STAFF_LEVEL_COSTS[2];
                 const isMax = lvl >= 3;
                 return (
                   <div
@@ -938,7 +942,7 @@ export const MyTeamView: React.FC<MyTeamViewProps> = ({
                   Compra de Fundos para a Equipe
                 </h2>
                 <p className="text-xs text-slate-400 mt-1">
-                  Escolha um pacote de injeção financeira (5M, 10M, 25M) ou informe o valor sob medida de acordo com a necessidade do seu clube.
+                  Escolha um pacote de injeção financeira (5M, 10M, 20M) ou informe o valor personalizado de acordo com a necessidade do seu clube.
                 </p>
               </div>
               <span className="text-xs font-mono text-emerald-400 tabular-nums">
@@ -960,7 +964,10 @@ export const MyTeamView: React.FC<MyTeamViewProps> = ({
                         : 'bg-[#0B0E14] border-slate-800 hover:border-slate-700 text-slate-200'
                     }`}
                   >
-                    <div className="text-[11px] font-mono text-amber-400">{pkg.highlight}</div>
+                    <div className="flex items-center justify-between gap-2 text-[11px] font-mono">
+                      <span className="text-amber-400">{pkg.highlight}</span>
+                      <span className="text-emerald-400 font-bold tabular-nums">{pkg.priceBrl}</span>
+                    </div>
                     <div className="text-lg font-display font-bold font-mono tabular-nums text-white">
                       {pkg.label}
                     </div>
@@ -979,7 +986,10 @@ export const MyTeamView: React.FC<MyTeamViewProps> = ({
                     : 'bg-[#0B0E14] border-slate-800 hover:border-slate-700'
                 }`}
               >
-                <div className="text-[11px] font-mono text-amber-400">Valor Sob Medida</div>
+                <div className="flex items-center justify-between gap-2 text-[11px] font-mono">
+                  <span className="text-amber-400">Valor Sob Medida</span>
+                  <span className="text-slate-400">A combinar</span>
+                </div>
                 <input
                   type="number"
                   min={100000}
@@ -1001,22 +1011,24 @@ export const MyTeamView: React.FC<MyTeamViewProps> = ({
 
             <div className="bg-[#0B0E14] border border-amber-500/40 rounded-lg p-5 space-y-4">
               <div className="flex flex-wrap items-center justify-between gap-4">
-                <div className="space-y-1">
+                <div className="space-y-1.5">
                   <div className="text-xs font-mono text-amber-400">
                     INSTRUÇÃO OFICIAL DE ENVIO · PACOTE SELECIONADO: ${effectiveFundsRequest.toLocaleString('pt-BR')}
+                    {selectedFundsPkg ? ` (${selectedFundsPkg.priceBrl})` : ''}
                   </div>
-                  <p className="text-base font-semibold text-white">
-                    para enviar fundos para a equipe mande mensagem para o link
+                  <p className="text-sm sm:text-base font-semibold text-white leading-relaxed">
+                    Para adicionar fundos para a equipe chame pelo link{' '}
+                    <a
+                      href={FUNDS_TRANSFER_URL}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1 font-mono text-amber-400 hover:text-amber-300 underline break-all"
+                    >
+                      {FUNDS_TRANSFER_URL}
+                      <ExternalLink className="w-3.5 h-3.5 shrink-0" />
+                    </a>{' '}
+                    informando o valor que deseja.
                   </p>
-                  <a
-                    href={FUNDS_TRANSFER_URL}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="inline-flex items-center gap-1.5 text-sm font-mono text-amber-400 hover:text-amber-300 underline break-all"
-                  >
-                    {FUNDS_TRANSFER_URL}
-                    <ExternalLink className="w-3.5 h-3.5 shrink-0" />
-                  </a>
                 </div>
 
                 <div className="flex flex-wrap items-center gap-2">
@@ -1043,7 +1055,7 @@ export const MyTeamView: React.FC<MyTeamViewProps> = ({
                     rel="noopener noreferrer"
                     className="px-4 py-2 bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs font-semibold rounded transition-colors flex items-center gap-1.5 whitespace-nowrap shrink-0"
                   >
-                    Abrir Link de Contato
+                    Chamar no WhatsApp
                     <ExternalLink className="w-3.5 h-3.5" />
                   </a>
                 </div>

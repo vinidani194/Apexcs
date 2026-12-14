@@ -3,10 +3,13 @@ import fs from 'fs';
 import path from 'path';
 import { normalizeCountryCode } from '../lib/regions.ts';
 import {
+  ACADEMY_SCOUT_BASE_COSTS,
   AdminActionLog,
   BracketSlot,
   BuyType,
   CLUB_STORE_CATALOG,
+  STAFF_LEVEL_COSTS,
+  TRAINING_BASE_COSTS,
   CSMap,
   CTFocus,
   ClubStoreItemId,
@@ -3705,7 +3708,7 @@ export class CSWorldEngine {
         const roles: (keyof TeamStaff)[] = ['coachLevel', 'analystLevel', 'psychologistLevel'];
         const roleKey = pick(roles);
         if (actor.staff[roleKey] < 3) {
-          const cost = (actor.staff[roleKey] + 1) * 28000;
+          const cost = STAFF_LEVEL_COSTS[actor.staff[roleKey]] ?? STAFF_LEVEL_COSTS[2];
           if (actor.cash >= cost * 1.8) {
             actor.cash -= cost;
             actor.staff[roleKey] += 1;
@@ -4354,7 +4357,7 @@ export class CSWorldEngine {
       throw new Error(`Equipe descansando da sessão anterior. Aguarde ${waitSec}s.`);
     }
     const bootcampLvl = team.hq?.bootcamp ?? 0;
-    const rawCost = mode === 'bootcamp' ? 14000 : 3500;
+    const rawCost = mode === 'bootcamp' ? TRAINING_BASE_COSTS.bootcamp : TRAINING_BASE_COSTS.standard;
     const discount = mode === 'bootcamp' ? Math.max(0.4, 1 - bootcampLvl * 0.15) : 1;
     const cost = Math.round(rawCost * discount);
     if (team.cash < cost) throw new Error('Saldo insuficiente para custear esta sessão.');
@@ -4479,7 +4482,7 @@ export class CSWorldEngine {
   public scoutAcademy(ownerUid: string, tier: 'standard' | 'elite') {
     const team = this.getHumanTeam(ownerUid);
     const acadLvl = team.hq?.academyHub ?? 0;
-    const rawCost = tier === 'elite' ? 55000 : 22000;
+    const rawCost = tier === 'elite' ? ACADEMY_SCOUT_BASE_COSTS.elite : ACADEMY_SCOUT_BASE_COSTS.standard;
     const cost = Math.round(rawCost * Math.max(0.5, 1 - acadLvl * 0.1));
     if (team.cash < cost) throw new Error('Caixa insuficiente para o programa de olheiros.');
     team.cash -= cost;
@@ -4609,7 +4612,7 @@ export class CSWorldEngine {
     if (currentLevel >= 3) {
       throw new Error('Este cargo da comissão técnica já está no nível máximo (Nível 3).');
     }
-    const cost = (currentLevel + 1) * 28000;
+    const cost = STAFF_LEVEL_COSTS[currentLevel] ?? STAFF_LEVEL_COSTS[2];
     if (team.cash < cost) {
       throw new Error(`Saldo insuficiente. Contratação custa $${cost.toLocaleString('pt-BR')}.`);
     }

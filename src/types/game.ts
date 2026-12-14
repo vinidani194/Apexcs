@@ -121,32 +121,32 @@ export const GEAR_RARITY_LABELS: Record<GearTier, GearRarity> = {
 export const PERIPHERAL_CATALOG: PeripheralSpec[] = [
   // Mouse
   { id: 'mouse_t1', slot: 'mouse', tier: 0, rarity: 'Base', name: 'Mouse Óptico Padrão', price: 0, bonuses: {}, bonusSummary: 'Equipamento base' },
-  { id: 'mouse_n1', slot: 'mouse', tier: 1, rarity: 'Normal', name: 'Mouse Precision 1K', price: 3200, bonuses: { aim: 1, reflex: 1 }, bonusSummary: '+1 Mira · +1 Reflexo', crateOnly: true },
-  { id: 'mouse_t2', slot: 'mouse', tier: 2, rarity: 'Incomum', name: 'Pro Wireless 4K', price: 6500, bonuses: { aim: 2, reflex: 1 }, bonusSummary: '+2 Mira · +1 Reflexo' },
-  { id: 'mouse_t3', slot: 'mouse', tier: 3, rarity: 'Raro', name: 'Apex Carbon Superlight 8K', price: 18500, bonuses: { aim: 4, reflex: 3 }, bonusSummary: '+4 Mira · +3 Reflexo' },
-  { id: 'mouse_t4', slot: 'mouse', tier: 4, rarity: 'Épico', name: 'Magnesium Pro Major 8K', price: 42000, bonuses: { aim: 6, reflex: 4, clutch: 2 }, bonusSummary: '+6 Mira · +4 Reflexo · +2 Clutch', crateOnly: true },
-  { id: 'mouse_t5', slot: 'mouse', tier: 5, rarity: 'Lendário', name: 'Valkyrie Titanium 16K Signature', price: 95000, bonuses: { aim: 8, reflex: 6, clutch: 4 }, bonusSummary: '+8 Mira · +6 Reflexo · +4 Clutch', crateOnly: true },
+  { id: 'mouse_n1', slot: 'mouse', tier: 1, rarity: 'Normal', name: 'Mouse Precision 1K', price: 20000, bonuses: { aim: 1, reflex: 1 }, bonusSummary: '+1 Mira · +1 Reflexo', crateOnly: true },
+  { id: 'mouse_t2', slot: 'mouse', tier: 2, rarity: 'Incomum', name: 'Pro Wireless 4K', price: 68000, bonuses: { aim: 2, reflex: 1 }, bonusSummary: '+2 Mira · +1 Reflexo' },
+  { id: 'mouse_t3', slot: 'mouse', tier: 3, rarity: 'Raro', name: 'Apex Carbon Superlight 8K', price: 210000, bonuses: { aim: 4, reflex: 3 }, bonusSummary: '+4 Mira · +3 Reflexo' },
+  { id: 'mouse_t4', slot: 'mouse', tier: 4, rarity: 'Épico', name: 'Magnesium Pro Major 8K', price: 510000, bonuses: { aim: 6, reflex: 4, clutch: 2 }, bonusSummary: '+6 Mira · +4 Reflexo · +2 Clutch', crateOnly: true },
+  { id: 'mouse_t5', slot: 'mouse', tier: 5, rarity: 'Lendário', name: 'Valkyrie Titanium 16K Signature', price: 1250000, bonuses: { aim: 8, reflex: 6, clutch: 4 }, bonusSummary: '+8 Mira · +6 Reflexo · +4 Clutch', crateOnly: true },
   // Keyboard
   { id: 'kb_t1', slot: 'keyboard', tier: 0, rarity: 'Base', name: 'Teclado Mecânico Base', price: 0, bonuses: {}, bonusSummary: 'Equipamento base' },
-  { id: 'kb_n1', slot: 'keyboard', tier: 1, rarity: 'Normal', name: 'Teclado Switch Linear Pro', price: 2800, bonuses: { reflex: 1, utility: 1 }, bonusSummary: '+1 Reflexo · +1 Util.', crateOnly: true },
-  { id: 'kb_t2', slot: 'keyboard', tier: 2, rarity: 'Incomum', name: 'Optical Rapid Trigger', price: 5500, bonuses: { reflex: 2, utility: 1 }, bonusSummary: '+2 Reflexo · +1 Util.' },
-  { id: 'kb_t3', slot: 'keyboard', tier: 3, rarity: 'Raro', name: 'Hall-Effect 0.1mm Pro', price: 16000, bonuses: { reflex: 4, aim: 2, utility: 2 }, bonusSummary: '+4 Reflexo · +2 Mira · +2 Util.' },
-  { id: 'kb_t4', slot: 'keyboard', tier: 4, rarity: 'Épico', name: 'Magnetic Zero-Delay 0.05mm', price: 38000, bonuses: { reflex: 6, aim: 3, utility: 3 }, bonusSummary: '+6 Reflexo · +3 Mira · +3 Util.', crateOnly: true },
-  { id: 'kb_t5', slot: 'keyboard', tier: 5, rarity: 'Lendário', name: 'Quantum Hall-Effect Legend', price: 88000, bonuses: { reflex: 8, aim: 5, utility: 5 }, bonusSummary: '+8 Reflexo · +5 Mira · +5 Util.', crateOnly: true },
+  { id: 'kb_n1', slot: 'keyboard', tier: 1, rarity: 'Normal', name: 'Teclado Switch Linear Pro', price: 19000, bonuses: { reflex: 1, utility: 1 }, bonusSummary: '+1 Reflexo · +1 Util.', crateOnly: true },
+  { id: 'kb_t2', slot: 'keyboard', tier: 2, rarity: 'Incomum', name: 'Optical Rapid Trigger', price: 64000, bonuses: { reflex: 2, utility: 1 }, bonusSummary: '+2 Reflexo · +1 Util.' },
+  { id: 'kb_t3', slot: 'keyboard', tier: 3, rarity: 'Raro', name: 'Hall-Effect 0.1mm Pro', price: 198000, bonuses: { reflex: 4, aim: 2, utility: 2 }, bonusSummary: '+4 Reflexo · +2 Mira · +2 Util.' },
+  { id: 'kb_t4', slot: 'keyboard', tier: 4, rarity: 'Épico', name: 'Magnetic Zero-Delay 0.05mm', price: 495000, bonuses: { reflex: 6, aim: 3, utility: 3 }, bonusSummary: '+6 Reflexo · +3 Mira · +3 Util.', crateOnly: true },
+  { id: 'kb_t5', slot: 'keyboard', tier: 5, rarity: 'Lendário', name: 'Quantum Hall-Effect Legend', price: 1180000, bonuses: { reflex: 8, aim: 5, utility: 5 }, bonusSummary: '+8 Reflexo · +5 Mira · +5 Util.', crateOnly: true },
   // Headset
   { id: 'hs_t1', slot: 'headset', tier: 0, rarity: 'Base', name: 'Headset Estéreo Base', price: 0, bonuses: {}, bonusSummary: 'Equipamento base' },
-  { id: 'hs_n1', slot: 'headset', tier: 1, rarity: 'Normal', name: 'Headset Studio Surround', price: 2600, bonuses: { gameSense: 1, clutch: 1 }, bonusSummary: '+1 Noção · +1 Clutch', crateOnly: true },
-  { id: 'hs_t2', slot: 'headset', tier: 2, rarity: 'Incomum', name: 'Spatial LAN 7.1', price: 5000, bonuses: { gameSense: 2, clutch: 2 }, bonusSummary: '+2 Noção · +2 Clutch' },
-  { id: 'hs_t3', slot: 'headset', tier: 3, rarity: 'Raro', name: 'Acoustic Arena Isolation', price: 15000, bonuses: { gameSense: 4, clutch: 4 }, bonusSummary: '+4 Noção · +4 Clutch' },
-  { id: 'hs_t4', slot: 'headset', tier: 4, rarity: 'Épico', name: 'Planar Stage ANC Pro', price: 36000, bonuses: { gameSense: 6, clutch: 5, utility: 2 }, bonusSummary: '+6 Noção · +5 Clutch · +2 Util.', crateOnly: true },
-  { id: 'hs_t5', slot: 'headset', tier: 5, rarity: 'Lendário', name: 'Sovereign LAN IEM Master', price: 85000, bonuses: { gameSense: 8, clutch: 7, utility: 4 }, bonusSummary: '+8 Noção · +7 Clutch · +4 Util.', crateOnly: true },
+  { id: 'hs_n1', slot: 'headset', tier: 1, rarity: 'Normal', name: 'Headset Studio Surround', price: 18000, bonuses: { gameSense: 1, clutch: 1 }, bonusSummary: '+1 Noção · +1 Clutch', crateOnly: true },
+  { id: 'hs_t2', slot: 'headset', tier: 2, rarity: 'Incomum', name: 'Spatial LAN 7.1', price: 62000, bonuses: { gameSense: 2, clutch: 2 }, bonusSummary: '+2 Noção · +2 Clutch' },
+  { id: 'hs_t3', slot: 'headset', tier: 3, rarity: 'Raro', name: 'Acoustic Arena Isolation', price: 190000, bonuses: { gameSense: 4, clutch: 4 }, bonusSummary: '+4 Noção · +4 Clutch' },
+  { id: 'hs_t4', slot: 'headset', tier: 4, rarity: 'Épico', name: 'Planar Stage ANC Pro', price: 480000, bonuses: { gameSense: 6, clutch: 5, utility: 2 }, bonusSummary: '+6 Noção · +5 Clutch · +2 Util.', crateOnly: true },
+  { id: 'hs_t5', slot: 'headset', tier: 5, rarity: 'Lendário', name: 'Sovereign LAN IEM Master', price: 1150000, bonuses: { gameSense: 8, clutch: 7, utility: 4 }, bonusSummary: '+8 Noção · +7 Clutch · +4 Util.', crateOnly: true },
   // Monitor
   { id: 'mon_t1', slot: 'monitor', tier: 0, rarity: 'Base', name: 'Monitor 144Hz Base', price: 0, bonuses: {}, bonusSummary: 'Equipamento base' },
-  { id: 'mon_n1', slot: 'monitor', tier: 1, rarity: 'Normal', name: 'Monitor 180Hz Fast IPS', price: 3500, bonuses: { aim: 1, gameSense: 1 }, bonusSummary: '+1 Mira · +1 Noção', crateOnly: true },
-  { id: 'mon_t2', slot: 'monitor', tier: 2, rarity: 'Incomum', name: '240Hz DyAc Competitivo', price: 7500, bonuses: { aim: 2, gameSense: 1 }, bonusSummary: '+2 Mira · +1 Noção' },
-  { id: 'mon_t3', slot: 'monitor', tier: 3, rarity: 'Raro', name: '540Hz Major Esports TN', price: 21000, bonuses: { aim: 4, reflex: 3, gameSense: 2 }, bonusSummary: '+4 Mira · +3 Reflexo · +2 Noção' },
-  { id: 'mon_t4', slot: 'monitor', tier: 4, rarity: 'Épico', name: '600Hz OLED Zero-Blur LAN', price: 46000, bonuses: { aim: 6, reflex: 5, gameSense: 3 }, bonusSummary: '+6 Mira · +5 Reflexo · +3 Noção', crateOnly: true },
-  { id: 'mon_t5', slot: 'monitor', tier: 5, rarity: 'Lendário', name: '720Hz Apex Micro-OLED Legend', price: 105000, bonuses: { aim: 8, reflex: 7, gameSense: 5 }, bonusSummary: '+8 Mira · +7 Reflexo · +5 Noção', crateOnly: true },
+  { id: 'mon_n1', slot: 'monitor', tier: 1, rarity: 'Normal', name: 'Monitor 180Hz Fast IPS', price: 22000, bonuses: { aim: 1, gameSense: 1 }, bonusSummary: '+1 Mira · +1 Noção', crateOnly: true },
+  { id: 'mon_t2', slot: 'monitor', tier: 2, rarity: 'Incomum', name: '240Hz DyAc Competitivo', price: 78000, bonuses: { aim: 2, gameSense: 1 }, bonusSummary: '+2 Mira · +1 Noção' },
+  { id: 'mon_t3', slot: 'monitor', tier: 3, rarity: 'Raro', name: '540Hz Major Esports TN', price: 240000, bonuses: { aim: 4, reflex: 3, gameSense: 2 }, bonusSummary: '+4 Mira · +3 Reflexo · +2 Noção' },
+  { id: 'mon_t4', slot: 'monitor', tier: 4, rarity: 'Épico', name: '600Hz OLED Zero-Blur LAN', price: 560000, bonuses: { aim: 6, reflex: 5, gameSense: 3 }, bonusSummary: '+6 Mira · +5 Reflexo · +3 Noção', crateOnly: true },
+  { id: 'mon_t5', slot: 'monitor', tier: 5, rarity: 'Lendário', name: '720Hz Apex Micro-OLED Legend', price: 1350000, bonuses: { aim: 8, reflex: 7, gameSense: 5 }, bonusSummary: '+8 Mira · +7 Reflexo · +5 Noção', crateOnly: true },
 ];
 
 export const GEAR_CRATE_CATALOG: GearCrateSpec[] = [
@@ -156,7 +156,7 @@ export const GEAR_CRATE_CATALOG: GearCrateSpec[] = [
     rarity: 'Normal',
     name: 'Caixa de Equipamento Normal',
     description: 'Caixa de entrada para equipar a line inicial com chance de drops Incomuns e Raros.',
-    price: 5500,
+    price: 35000,
     odds: { 1: 62, 2: 28, 3: 8, 4: 2, 5: 0 },
   },
   {
@@ -165,7 +165,7 @@ export const GEAR_CRATE_CATALOG: GearCrateSpec[] = [
     rarity: 'Incomum',
     name: 'Caixa de Equipamento Incomum',
     description: 'Focada em periféricos competitivos Pro com chance real de itens Raros, Épicos e até Lendário.',
-    price: 13500,
+    price: 90000,
     odds: { 1: 15, 2: 55, 3: 22, 4: 7, 5: 1 },
   },
   {
@@ -174,7 +174,7 @@ export const GEAR_CRATE_CATALOG: GearCrateSpec[] = [
     rarity: 'Raro',
     name: 'Caixa de Equipamento Raro',
     description: 'Hardware padrão LAN Elite com alta probabilidade de Raros e Épicos exclusivos de caixa.',
-    price: 30000,
+    price: 240000,
     odds: { 1: 0, 2: 20, 3: 52, 4: 22, 5: 6 },
   },
   {
@@ -183,7 +183,7 @@ export const GEAR_CRATE_CATALOG: GearCrateSpec[] = [
     rarity: 'Épico',
     name: 'Caixa de Equipamento Épico',
     description: 'Edição Major Stage: entrega garantida de Raro para cima com foco em peças Épicas e Lendárias.',
-    price: 68000,
+    price: 580000,
     odds: { 1: 0, 2: 0, 3: 22, 4: 56, 5: 22 },
   },
   {
@@ -192,7 +192,7 @@ export const GEAR_CRATE_CATALOG: GearCrateSpec[] = [
     rarity: 'Lendário',
     name: 'Caixa de Equipamento Lendário',
     description: 'Cofre Hall of Fame: apenas periféricos Épicos e Lendários Signature de altíssimo impacto.',
-    price: 150000,
+    price: 1350000,
     odds: { 1: 0, 2: 0, 3: 0, 4: 35, 5: 65 },
   },
 ];
@@ -268,8 +268,8 @@ export const HQ_BUILDINGS_CATALOG: HQBuildingSpec[] = [
     name: 'Centro de Treinamento',
     subtitle: 'Cabines LAN e servidor de treino dedicado',
     maxLevel: 5,
-    baseCost: 28000,
-    costMultiplier: 1.65,
+    baseCost: 95000,
+    costMultiplier: 2.35,
     effectPerLevel: '+1 ponto extra em treinos e -15% custo de Bootcamp',
   },
   {
@@ -277,8 +277,8 @@ export const HQ_BUILDINGS_CATALOG: HQBuildingSpec[] = [
     name: 'Sala de Análise & Tática',
     subtitle: 'Estação de demo review e anti-strat ao vivo',
     maxLevel: 5,
-    baseCost: 32000,
-    costMultiplier: 1.65,
+    baseCost: 110000,
+    costMultiplier: 2.35,
     effectPerLevel: '+1.5% bônus tático por nível e +Maestria de Mapa após jogos',
   },
   {
@@ -286,8 +286,8 @@ export const HQ_BUILDINGS_CATALOG: HQBuildingSpec[] = [
     name: 'Bio-Lab & Psicologia',
     subtitle: 'Fisioterapia, ergonomia e foco mental',
     maxLevel: 5,
-    baseCost: 24000,
-    costMultiplier: 1.6,
+    baseCost: 85000,
+    costMultiplier: 2.3,
     effectPerLevel: '-15% fadiga acumulada por partida e cura acelerada de lesões',
   },
   {
@@ -295,8 +295,8 @@ export const HQ_BUILDINGS_CATALOG: HQBuildingSpec[] = [
     name: 'Campus da Base',
     subtitle: 'Alojamento e estrutura para jovens talentos',
     maxLevel: 5,
-    baseCost: 26000,
-    costMultiplier: 1.6,
+    baseCost: 90000,
+    costMultiplier: 2.3,
     effectPerLevel: '+2 OVR base nos prospectos da base e -10% custo de olheiros',
   },
   {
@@ -304,11 +304,23 @@ export const HQ_BUILDINGS_CATALOG: HQBuildingSpec[] = [
     name: 'Complexo Comercial & Estúdio',
     subtitle: 'Arena de mídia, conteúdo e receita de marca',
     maxLevel: 5,
-    baseCost: 35000,
-    costMultiplier: 1.7,
+    baseCost: 120000,
+    costMultiplier: 2.4,
     effectPerLevel: '+$3.500 receita passiva por partida e +10% bônus de patrocínio',
   },
 ];
+
+export const STAFF_LEVEL_COSTS = [120000, 480000, 1450000] as const;
+
+export const TRAINING_BASE_COSTS = {
+  standard: 8000,
+  bootcamp: 45000,
+} as const;
+
+export const ACADEMY_SCOUT_BASE_COSTS = {
+  standard: 65000,
+  elite: 240000,
+} as const;
 
 export type TeamHQ = Record<HQBuildingKey, number>;
 
@@ -334,7 +346,7 @@ export const CLUB_STORE_CATALOG: ClubStoreItem[] = [
     category: 'Química & Sinergia',
     description: 'Retiro tático e sessões de comunicação fora do servidor para alinhar chamadas da line.',
     effectSummary: '+8% Entrosamento do clube · +6% Moral em todo o elenco',
-    price: 24000,
+    price: 180000,
   },
   {
     id: 'full_recovery',
@@ -342,7 +354,7 @@ export const CLUB_STORE_CATALOG: ClubStoreItem[] = [
     category: 'Saúde & Recuperação',
     description: 'Recuperação física imediata com tratamento especializado para fadiga acumulada e lesões.',
     effectSummary: '-45% Fadiga em todos os atletas · Cura todas as lesões · +8% Moral',
-    price: 19500,
+    price: 95000,
   },
   {
     id: 'map_boot_pack',
@@ -350,7 +362,7 @@ export const CLUB_STORE_CATALOG: ClubStoreItem[] = [
     category: 'Map Pool',
     description: 'Pacote completo de utilitários, pixels e protocolos táticos para os mapas prioritários.',
     effectSummary: '+4 Maestria no Mapa de Treino · +3 Maestria no Pick #1 (máx. 99)',
-    price: 27000,
+    price: 320000,
   },
   {
     id: 'attribute_camp',
@@ -358,23 +370,24 @@ export const CLUB_STORE_CATALOG: ClubStoreItem[] = [
     category: 'Performance',
     description: 'Treinamento particular com coach de mira e leitura sem gerar fadiga ou cooldown de treino.',
     effectSummary: '+1 Mira, +1 Noção de Jogo e +1 Utilitários em todos os 5 titulares',
-    price: 42000,
+    price: 1450000,
   },
 ];
 
-export const FUNDS_TRANSFER_URL = 'https://diplomacia.com.tr/player/42793';
+export const FUNDS_TRANSFER_URL = 'https://wa.me/5511966274965?s=t';
 
 export interface FundsPackageOption {
   id: string;
   label: string;
   amountUsd: number;
+  priceBrl: string;
   highlight: string;
 }
 
 export const CLUB_FUNDS_PACKAGES: FundsPackageOption[] = [
-  { id: 'funds_5m', label: '$5.000.000 (5M)', amountUsd: 5_000_000, highlight: 'Impulso Inicial' },
-  { id: 'funds_10m', label: '$10.000.000 (10M)', amountUsd: 10_000_000, highlight: 'Mais Procurado' },
-  { id: 'funds_25m', label: '$25.000.000 (25M)', amountUsd: 25_000_000, highlight: 'Elenco Tier-1' },
+  { id: 'funds_5m', label: '$5.000.000 (5M)', amountUsd: 5_000_000, priceBrl: 'R$ 10,00', highlight: 'Impulso Inicial' },
+  { id: 'funds_10m', label: '$10.000.000 (10M)', amountUsd: 10_000_000, priceBrl: 'R$ 15,00', highlight: 'Mais Procurado' },
+  { id: 'funds_20m', label: '$20.000.000 (20M)', amountUsd: 20_000_000, priceBrl: 'R$ 25,00', highlight: 'Elenco Tier-1' },
 ];
 
 export interface TeamStaff {
