@@ -219,6 +219,14 @@ export const BracketTree: React.FC<BracketTreeProps> = ({
     slots.filter((s) => s.bracketType === 'lower' && s.roundIndex === rIdx)
   );
 
+  const swissQualifiedTarget = Math.max(1, Math.floor((tournament.maxTeams || swissSorted.length || 16) / 2));
+  const isTop4SingleElim = !hasDoubleElim && winnerCols[0].length === 2 && winnerCols[1].length === 0;
+  const playoffsTabLabel = hasDoubleElim
+    ? 'Chaveamento Playoffs (Winner & Lower)'
+    : isTop4SingleElim
+    ? 'Playoffs Top 4 (Semifinais e Final)'
+    : 'Chaveamento Playoffs';
+
   return (
     <div className="space-y-5">
       {/* Sub-navigation when tournament has BOTH Swiss Stage + Playoffs Bracket */}
@@ -228,7 +236,7 @@ export const BracketTree: React.FC<BracketTreeProps> = ({
             <button
               type="button"
               onClick={() => setSection('swiss')}
-              className={`px-3.5 py-1.5 text-xs font-semibold rounded transition-colors whitespace-nowrap shrink-0 ${
+              className={`px-3.5 py-1.5 text-xs font-semibold rounded transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                 section === 'swiss'
                   ? 'bg-amber-500 text-slate-950'
                   : 'text-slate-400 hover:text-white'
@@ -239,13 +247,13 @@ export const BracketTree: React.FC<BracketTreeProps> = ({
             <button
               type="button"
               onClick={() => setSection('bracket')}
-              className={`px-3.5 py-1.5 text-xs font-semibold rounded transition-colors whitespace-nowrap shrink-0 ${
+              className={`px-3.5 py-1.5 text-xs font-semibold rounded transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                 section === 'bracket'
                   ? 'bg-amber-500 text-slate-950'
                   : 'text-slate-400 hover:text-white'
               }`}
             >
-              Chaveamento Playoffs (Winner & Lower)
+              {playoffsTabLabel}
             </button>
           </div>
           <span className="text-xs font-mono text-slate-400">
@@ -262,7 +270,7 @@ export const BracketTree: React.FC<BracketTreeProps> = ({
             <div className="bg-[#0B0E14] border border-emerald-500/30 rounded p-3">
               <div className="text-emerald-400 font-semibold">CLASSIFICADOS ({winsTarget}V)</div>
               <div className="text-xl font-bold text-white mt-0.5 tabular-nums">
-                {swissSorted.filter((s) => s.qualified).length} / 8
+                {swissSorted.filter((s) => s.qualified).length} / {swissQualifiedTarget}
               </div>
             </div>
             <div className="bg-[#0B0E14] border border-slate-800 rounded p-3">
@@ -274,7 +282,7 @@ export const BracketTree: React.FC<BracketTreeProps> = ({
             <div className="bg-[#0B0E14] border border-rose-500/30 rounded p-3">
               <div className="text-rose-400 font-semibold">ELIMINADOS ({lossesTarget}D)</div>
               <div className="text-xl font-bold text-white mt-0.5 tabular-nums">
-                {swissSorted.filter((s) => s.eliminated).length} / 8
+                {swissSorted.filter((s) => s.eliminated).length} / {swissQualifiedTarget}
               </div>
             </div>
           </div>
@@ -325,7 +333,9 @@ export const BracketTree: React.FC<BracketTreeProps> = ({
                       </td>
                       <td className="py-2 px-3 text-right">
                         {row.qualified ? (
-                          <span className="text-emerald-400 font-semibold">Classificado Playoffs</span>
+                          <span className="text-emerald-400 font-semibold">
+                            {tournament.tier === 'RMR' ? 'Classificado ao Major' : 'Classificado Playoffs'}
+                          </span>
                         ) : row.eliminated ? (
                           <span className="text-rose-400">Eliminado</span>
                         ) : (
@@ -406,7 +416,11 @@ export const BracketTree: React.FC<BracketTreeProps> = ({
           <div className="space-y-3">
             <div className="flex items-center justify-between">
               <h3 className="text-sm font-semibold text-emerald-400 uppercase tracking-wider font-mono">
-                {hasDoubleElim ? 'Chave Winner (Upper Bracket)' : 'Chave Eliminatória'}
+                {hasDoubleElim
+                  ? 'Chave Winner (Upper Bracket)'
+                  : isTop4SingleElim
+                  ? 'Playoffs Top 4 (MD3)'
+                  : 'Chave Eliminatória'}
               </h3>
               {tournament.winnerId && teamsMap[tournament.winnerId] && (
                 <div className="flex items-center gap-1.5 text-xs font-mono text-amber-400 font-semibold">
@@ -416,54 +430,15 @@ export const BracketTree: React.FC<BracketTreeProps> = ({
               )}
             </div>
 
-            <div className="overflow-x-auto pb-2">
-              <div className="min-w-[720px] grid grid-cols-4 gap-4 items-stretch">
-                {/* Col 0: Quarterfinals */}
-                <div className="space-y-3 flex flex-col justify-around">
-                  <div className="text-[11px] font-mono text-slate-400 border-b border-slate-800 pb-1">
-                    {hasDoubleElim ? 'Quartas Winner' : 'Quartas de Final'}
-                  </div>
-                  <div className="space-y-3 flex-1 flex flex-col justify-around">
-                    {winnerCols[0].map((sl) => (
-                      <SlotNode
-                        key={sl.slotId}
-                        slot={sl}
-                        teamsMap={teamsMap}
-                        matchesMap={matchesMap}
-                        myTeamId={myTeamId}
-                        onOpenMatch={onOpenMatch}
-                      />
-                    ))}
-                  </div>
-                </div>
-
-                {/* Col 1: Semifinals */}
-                <div className="space-y-3 flex flex-col justify-around">
-                  <div className="text-[11px] font-mono text-slate-400 border-b border-slate-800 pb-1">
-                    {hasDoubleElim ? 'Semis Winner' : 'Semifinais'}
-                  </div>
-                  <div className="space-y-6 flex-1 flex flex-col justify-around">
-                    {winnerCols[1].map((sl) => (
-                      <SlotNode
-                        key={sl.slotId}
-                        slot={sl}
-                        teamsMap={teamsMap}
-                        matchesMap={matchesMap}
-                        myTeamId={myTeamId}
-                        onOpenMatch={onOpenMatch}
-                      />
-                    ))}
-                  </div>
-                </div>
-
-                {/* Col 2: Winner Final (or empty bridge for Single Elim) */}
-                {hasDoubleElim ? (
+            {isTop4SingleElim ? (
+              <div className="overflow-x-auto pb-2">
+                <div className="min-w-[520px] grid grid-cols-2 gap-6 items-stretch">
                   <div className="space-y-3 flex flex-col justify-around">
                     <div className="text-[11px] font-mono text-slate-400 border-b border-slate-800 pb-1">
-                      Final Winner
+                      Semifinais (MD3)
                     </div>
-                    <div className="flex-1 flex flex-col justify-center">
-                      {winnerCols[2].map((sl) => (
+                    <div className="space-y-4 flex-1 flex flex-col justify-around">
+                      {winnerCols[0].map((sl) => (
                         <SlotNode
                           key={sl.slotId}
                           slot={sl}
@@ -475,27 +450,111 @@ export const BracketTree: React.FC<BracketTreeProps> = ({
                       ))}
                     </div>
                   </div>
-                ) : null}
 
-                {/* Col Final: Grand Final */}
-                <div className="space-y-3 flex flex-col justify-around">
-                  <div className="text-[11px] font-mono text-amber-400 border-b border-amber-500/30 pb-1">
-                    Grande Final
-                  </div>
-                  <div className="flex-1 flex flex-col justify-center">
-                    {grandFinalSlot && (
-                      <SlotNode
-                        slot={grandFinalSlot}
-                        teamsMap={teamsMap}
-                        matchesMap={matchesMap}
-                        myTeamId={myTeamId}
-                        onOpenMatch={onOpenMatch}
-                      />
-                    )}
+                  <div className="space-y-3 flex flex-col justify-around">
+                    <div className="text-[11px] font-mono text-amber-400 border-b border-amber-500/30 pb-1">
+                      Grande Final (MD3)
+                    </div>
+                    <div className="flex-1 flex flex-col justify-center">
+                      {grandFinalSlot && (
+                        <SlotNode
+                          slot={grandFinalSlot}
+                          teamsMap={teamsMap}
+                          matchesMap={matchesMap}
+                          myTeamId={myTeamId}
+                          onOpenMatch={onOpenMatch}
+                        />
+                      )}
+                    </div>
                   </div>
                 </div>
               </div>
-            </div>
+            ) : (
+              <div className="overflow-x-auto pb-2">
+                <div
+                  className={`min-w-[720px] grid ${
+                    hasDoubleElim ? 'grid-cols-4' : 'grid-cols-3'
+                  } gap-4 items-stretch`}
+                >
+                  {/* Col 0: Quarterfinals */}
+                  <div className="space-y-3 flex flex-col justify-around">
+                    <div className="text-[11px] font-mono text-slate-400 border-b border-slate-800 pb-1">
+                      {hasDoubleElim ? 'Quartas Winner' : 'Quartas de Final'}
+                    </div>
+                    <div className="space-y-3 flex-1 flex flex-col justify-around">
+                      {winnerCols[0].map((sl) => (
+                        <SlotNode
+                          key={sl.slotId}
+                          slot={sl}
+                          teamsMap={teamsMap}
+                          matchesMap={matchesMap}
+                          myTeamId={myTeamId}
+                          onOpenMatch={onOpenMatch}
+                        />
+                      ))}
+                    </div>
+                  </div>
+
+                  {/* Col 1: Semifinals */}
+                  <div className="space-y-3 flex flex-col justify-around">
+                    <div className="text-[11px] font-mono text-slate-400 border-b border-slate-800 pb-1">
+                      {hasDoubleElim ? 'Semis Winner' : 'Semifinais'}
+                    </div>
+                    <div className="space-y-6 flex-1 flex flex-col justify-around">
+                      {winnerCols[1].map((sl) => (
+                        <SlotNode
+                          key={sl.slotId}
+                          slot={sl}
+                          teamsMap={teamsMap}
+                          matchesMap={matchesMap}
+                          myTeamId={myTeamId}
+                          onOpenMatch={onOpenMatch}
+                        />
+                      ))}
+                    </div>
+                  </div>
+
+                  {/* Col 2: Winner Final (for Double Elim) */}
+                  {hasDoubleElim ? (
+                    <div className="space-y-3 flex flex-col justify-around">
+                      <div className="text-[11px] font-mono text-slate-400 border-b border-slate-800 pb-1">
+                        Final Winner
+                      </div>
+                      <div className="flex-1 flex flex-col justify-center">
+                        {winnerCols[2].map((sl) => (
+                          <SlotNode
+                            key={sl.slotId}
+                            slot={sl}
+                            teamsMap={teamsMap}
+                            matchesMap={matchesMap}
+                            myTeamId={myTeamId}
+                            onOpenMatch={onOpenMatch}
+                          />
+                        ))}
+                      </div>
+                    </div>
+                  ) : null}
+
+                  {/* Col Final: Grand Final */}
+                  <div className="space-y-3 flex flex-col justify-around">
+                    <div className="text-[11px] font-mono text-amber-400 border-b border-amber-500/30 pb-1">
+                      Grande Final
+                    </div>
+                    <div className="flex-1 flex flex-col justify-center">
+                      {grandFinalSlot && (
+                        <SlotNode
+                          slot={grandFinalSlot}
+                          teamsMap={teamsMap}
+                          matchesMap={matchesMap}
+                          myTeamId={myTeamId}
+                          onOpenMatch={onOpenMatch}
+                        />
+                      )}
+                    </div>
+                  </div>
+                </div>
+              </div>
+            )}
           </div>
 
           {/* LOWER BRACKET */}

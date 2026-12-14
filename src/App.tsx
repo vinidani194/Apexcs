@@ -446,7 +446,7 @@ function MainApp() {
                 <span className="text-emerald-400">${myTeam.cash.toLocaleString('pt-BR')}</span>
               </span>
             ) : (
-              <span>Modo Espectador · Servidor Persistente 24/7</span>
+              <span>Circuito Oficial · 80 Clubes em 5 Divisões</span>
             )}
           </div>
         </div>
@@ -532,8 +532,8 @@ function MainApp() {
       {/* Quiet Footer */}
       <footer className="border-t border-slate-800/80 bg-[#0B0E14] py-5">
         <div className="max-w-[1320px] mx-auto px-4 sm:px-6 flex flex-wrap items-center justify-between gap-4 text-xs text-slate-500">
-          <span>ApexCS Manager — Liga Global 24/7</span>
-          <span>Motor MR12 Autônomo · Horário Oficial de Brasília (UTC-3)</span>
+          <span>ApexCS · Circuito Global de Counter-Strike</span>
+          <span>Horário Oficial de Brasília (UTC-3)</span>
         </div>
       </footer>
 

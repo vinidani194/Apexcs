@@ -174,7 +174,7 @@ export const LiveView: React.FC<LiveViewProps> = ({ world, teamsMap, onOpenMatch
 
       {/* Tier Filter */}
       <div className="flex flex-wrap items-center gap-1 p-1 bg-[#121722] border border-slate-800 rounded-md w-fit">
-        {(['ALL', 'Divisão', 'Open', 'Brawl', 'Showdown', 'Masters', 'RMR', 'Major', 'Scrim'] as const).map(
+        {(['ALL', 'Divisão', 'Open', 'Contender', 'Brawl', 'Showdown', 'Premier', 'Masters', 'RMR', 'Major', 'Scrim'] as const).map(
           (tier) => (
             <button
               key={tier}

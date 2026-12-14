@@ -550,8 +550,10 @@ export interface Match {
 
 export type TournamentTier =
   | 'Open'
+  | 'Contender'
   | 'Brawl'
   | 'Showdown'
+  | 'Premier'
   | 'Masters'
   | 'RMR'
   | 'Major'
@@ -595,7 +597,8 @@ export interface Tournament {
   format: TournamentFormat;
   matchFormat: 'MD1' | 'MD3';
   status: 'upcoming' | 'live' | 'finished';
-  divisionFilter?: number; // 1..5 for Division league
+  divisionFilter?: number; // 1..5 for Division league or division circuit tournament
+  cycleNumber?: number; // Synchronized circuit cycle index
   maxTeams: number;
   prizePool: number;
   scheduledAt: number;
@@ -655,7 +658,8 @@ export interface PlayerAuction {
 
 export interface MajorDirectorState {
   status: 'evaluating' | 'rmr_live' | 'scheduled' | 'live' | 'completed';
-  scheduledAt: number | null;
+  rmrScheduledAt?: number | null; // Fixed BRT kickoff for RMR Play-In (Day 5 at 20:00 BRT)
+  scheduledAt: number | null; // Fixed BRT kickoff for Major Championship (Day 6 at 20:00 BRT)
   tournamentId: string | null;
   rmrTournamentId?: string | null;
   stabilityScore: number; // 0..100
@@ -679,6 +683,9 @@ export interface WorldSnapshot {
   seasonStartedAt: number;
   seasonEndsAt: number;
   roundDurationMs: number;
+  circuitCycleNumber?: number;
+  nextCircuitCycleAt?: number | null;
+  nextMastersAt?: number;
   majorDirector: MajorDirectorState;
   teams: Team[];
   freeAgents: Player[];

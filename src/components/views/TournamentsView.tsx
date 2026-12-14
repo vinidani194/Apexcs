@@ -3,7 +3,7 @@ import { Match, Team, Tournament, WorldSnapshot } from '../../types/game.ts';
 import { TeamLogo } from '../TeamLogo.tsx';
 import { BracketTree } from '../BracketTree.tsx';
 import { authFetch } from '../../lib/firebase.ts';
-import { Trophy, Calendar, Users, Cpu } from 'lucide-react';
+import { Trophy, Calendar, Users } from 'lucide-react';
 
 interface TournamentsViewProps {
   world: WorldSnapshot;
@@ -29,7 +29,10 @@ export const TournamentsView: React.FC<TournamentsViewProps> = ({
     world.myTeamId && teamsMap[world.myTeamId] ? teamsMap[world.myTeamId].division : 1
   );
   const [selectedCupId, setSelectedCupId] = useState<string | null>(null);
+  const [cupFilter, setCupFilter] = useState<'active' | 'cycle' | 'masters' | 'major' | 'finished'>('active');
   const [feedback, setFeedback] = useState<string | null>(null);
+
+  const myTeam = world.myTeamId ? teamsMap[world.myTeamId] : null;
 
   const divTeams = world.teams
     .filter((t) => t.division === selectedDiv)
@@ -44,7 +47,27 @@ export const TournamentsView: React.FC<TournamentsViewProps> = ({
     (t) => t.tier === 'Divisão' && t.divisionFilter === selectedDiv && t.status !== 'finished'
   );
 
-  const cups = world.tournaments.filter((t) => t.tier !== 'Divisão');
+  const allCups = world.tournaments.filter((t) => t.tier !== 'Divisão');
+  const cups = useMemo(() => {
+    const filtered = allCups.filter((c) => {
+      if (cupFilter === 'active') return c.status !== 'finished';
+      if (cupFilter === 'cycle') {
+        return (
+          c.status !== 'finished' &&
+          (c.tier === 'Open' ||
+            c.tier === 'Contender' ||
+            c.tier === 'Brawl' ||
+            c.tier === 'Showdown' ||
+            c.tier === 'Premier')
+        );
+      }
+      if (cupFilter === 'masters') return c.tier === 'Masters';
+      if (cupFilter === 'major') return c.tier === 'RMR' || c.tier === 'Major';
+      return c.status === 'finished';
+    });
+    return filtered.length > 0 ? filtered : allCups;
+  }, [allCups, cupFilter]);
+
   const activeCup: Tournament | undefined =
     cups.find((c) => c.id === selectedCupId) ?? cups[0];
 
@@ -80,14 +103,14 @@ export const TournamentsView: React.FC<TournamentsViewProps> = ({
             Campeonatos, Divisões & Major
           </h1>
           <p className="text-sm text-slate-400 mt-1">
-            Pontos corridos em 5 divisões (16 times cada) · Copas fixas e contínuas 24/7 no Horário de Brasília.
+            5 divisões (80 clubes ativos simultaneamente) · Ciclos sincronizados, Masters às 22h BRT, RMR e Major com datas fixas.
           </p>
         </div>
 
         <div className="flex items-center gap-1 p-1 bg-[#121722] border border-slate-800 rounded-md">
           <button
             onClick={() => setSubTab('divisions')}
-            className={`px-3.5 py-1.5 text-xs font-semibold rounded transition-colors whitespace-nowrap shrink-0 ${
+            className={`px-3.5 py-1.5 text-xs font-semibold rounded transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
               subTab === 'divisions'
                 ? 'bg-amber-500 text-slate-950'
                 : 'text-slate-400 hover:text-white'
@@ -97,23 +120,23 @@ export const TournamentsView: React.FC<TournamentsViewProps> = ({
           </button>
           <button
             onClick={() => setSubTab('cups')}
-            className={`px-3.5 py-1.5 text-xs font-semibold rounded transition-colors whitespace-nowrap shrink-0 ${
+            className={`px-3.5 py-1.5 text-xs font-semibold rounded transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
               subTab === 'cups'
                 ? 'bg-amber-500 text-slate-950'
                 : 'text-slate-400 hover:text-white'
             }`}
           >
-            Copas Diárias & Major
+            Copas & Major
           </button>
           <button
             onClick={() => setSubTab('director')}
-            className={`px-3.5 py-1.5 text-xs font-semibold rounded transition-colors whitespace-nowrap shrink-0 ${
+            className={`px-3.5 py-1.5 text-xs font-semibold rounded transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
               subTab === 'director'
                 ? 'bg-amber-500 text-slate-950'
                 : 'text-slate-400 hover:text-white'
             }`}
           >
-            IA Diretora & Hall da Fama
+            Agenda do Major & Hall da Fama
           </button>
         </div>
       </div>
@@ -287,66 +310,125 @@ export const TournamentsView: React.FC<TournamentsViewProps> = ({
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
           {/* Left: Cup List + Fixed BRT Schedule */}
           <div className="lg:col-span-4 space-y-4">
-            <div className="bg-[#121722] border border-slate-800 rounded-lg p-4 space-y-2">
+            <div className="bg-[#121722] border border-slate-800 rounded-lg p-4 space-y-2.5">
               <div className="text-xs font-semibold text-amber-400 flex items-center gap-1.5">
                 <Calendar className="w-3.5 h-3.5" />
-                Grade Fixa Diária (Horário de Brasília - UTC-3)
+                Calendário Oficial do Circuito (BRT · UTC-3)
               </div>
-              <div className="text-xs font-mono text-slate-300 space-y-1">
-                <div>02:00 BRT · Open Sprint (Eliminatória Simples)</div>
-                <div>09:00 BRT · Open Morning (Div 3–5)</div>
-                <div>14:00 BRT · Brawl Series (Chave Winner & Lower)</div>
-                <div>19:00 BRT · Showdown (Suíça 3V/3D + Winner & Lower)</div>
-                <div>22:00 BRT · Masters Top 16 (Suíça 3V/3D + Winner & Lower)</div>
+              <div className="text-xs font-mono text-slate-300 space-y-1.5 leading-relaxed">
+                <div>
+                  <span className="text-emerald-400 font-semibold">Ciclos 24/7 (Ciclo #{world.circuitCycleNumber ?? 1}):</span>{' '}
+                  2×8 clubes por divisão (Div 5 Open · Div 4 Contender · Div 3 Brawl · Div 2 Showdown · Div 1 Premier) · Suíça 2V/2D + Top 4 MD3 · 10 min entre ciclos.
+                </div>
+                <div>
+                  <span className="text-amber-400 font-semibold">22:00 BRT (Diário):</span>{' '}
+                  ApexCS Masters Top 16 VRS · Suíça 3V/3D + Winner/Lower ($350.000).
+                </div>
+                <div>
+                  <span className="text-sky-400 font-semibold">Dia 5 · 20:00 BRT:</span>{' '}
+                  Major RMR Play-In · Suíça 8 clubes 2V/2D (4 vagas).
+                </div>
+                <div>
+                  <span className="text-rose-400 font-semibold">Dia 6 · 20:00 BRT:</span>{' '}
+                  ApexCS Major Championship · 16 clubes ($1.000.000).
+                </div>
               </div>
             </div>
 
-            <div className="bg-[#121722] border border-slate-800 rounded-lg divide-y divide-slate-800/70">
-              {cups.map((c) => (
+            <div className="flex flex-wrap items-center gap-1 p-1 bg-[#121722] border border-slate-800 rounded-md">
+              {(
+                [
+                  ['active', 'Ativos'],
+                  ['cycle', 'Ciclo Atual'],
+                  ['masters', 'Masters'],
+                  ['major', 'RMR & Major'],
+                  ['finished', 'Encerrados'],
+                ] as const
+              ).map(([key, label]) => (
                 <button
-                  key={c.id}
-                  onClick={() => setSelectedCupId(c.id)}
-                  className={`w-full text-left p-4 hover:bg-slate-800/30 transition-colors space-y-1 cursor-pointer ${
-                    activeCup?.id === c.id ? 'bg-[#18202E]' : ''
+                  key={key}
+                  type="button"
+                  onClick={() => setCupFilter(key)}
+                  className={`px-2.5 py-1 text-[11px] font-semibold rounded transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                    cupFilter === key
+                      ? 'bg-[#1E293B] text-amber-400 border border-amber-500/40'
+                      : 'text-slate-400 hover:text-white'
                   }`}
                 >
-                  <div className="flex items-center justify-between text-xs font-mono">
-                    <span
-                      className={
-                        c.status === 'live'
-                          ? 'text-rose-400 font-semibold'
-                          : c.status === 'upcoming'
-                          ? 'text-amber-400'
-                          : 'text-slate-500'
-                      }
-                    >
-                      {c.status === 'live'
-                        ? 'AO VIVO'
-                        : c.status === 'upcoming'
-                        ? 'INSCRIÇÕES / EM BREVE'
-                        : 'ENCERRADO'}
-                    </span>
-                    <span className="text-slate-400">${c.prizePool.toLocaleString('pt-BR')}</span>
-                  </div>
-                  <div className="text-sm font-semibold text-white">{c.name}</div>
-                  <div className="text-[11px] font-mono text-slate-400">
-                    {c.tier} · {c.hasDoubleElim ? 'Winner & Lower' : c.format} · {formatBrt(c.scheduledAt)}
-                  </div>
+                  {label}
                 </button>
               ))}
             </div>
+
+            <div className="bg-[#121722] border border-slate-800 rounded-lg divide-y divide-slate-800/70 max-h-[580px] overflow-y-auto">
+              {cups.map((c) => {
+                const isMyCup = Boolean(world.myTeamId && c.participantIds.includes(world.myTeamId));
+                return (
+                  <button
+                    key={c.id}
+                    onClick={() => setSelectedCupId(c.id)}
+                    className={`w-full text-left p-4 hover:bg-slate-800/30 transition-colors space-y-1 cursor-pointer ${
+                      activeCup?.id === c.id ? 'bg-[#18202E]' : ''
+                    }`}
+                  >
+                    <div className="flex items-center justify-between text-xs font-mono">
+                      <span
+                        className={
+                          c.status === 'live'
+                            ? 'text-rose-400 font-semibold'
+                            : c.status === 'upcoming'
+                            ? 'text-amber-400'
+                            : 'text-slate-500'
+                        }
+                      >
+                        {c.status === 'live'
+                          ? 'AO VIVO'
+                          : c.status === 'upcoming'
+                          ? 'EM BREVE'
+                          : 'ENCERRADO'}
+                        {c.cycleNumber ? ` · C${c.cycleNumber}` : ''}
+                      </span>
+                      <span className="text-slate-400 tabular-nums">${c.prizePool.toLocaleString('pt-BR')}</span>
+                    </div>
+                    <div className="text-sm font-semibold text-white flex items-center justify-between gap-2">
+                      <span className="truncate">{c.name}</span>
+                      {isMyCup && (
+                        <span className="text-[10px] font-mono text-amber-400 shrink-0">SEU CLUBE</span>
+                      )}
+                    </div>
+                    <div className="text-[11px] font-mono text-slate-400">
+                      {c.tier}
+                      {c.divisionFilter ? ` (Div ${c.divisionFilter})` : ''} ·{' '}
+                      {c.tier === 'RMR'
+                        ? 'Suíça 2V/2D'
+                        : c.hasDoubleElim
+                        ? 'Suíça + Winner/Lower'
+                        : c.swissTable.length > 0
+                        ? 'Suíça 2V/2D + Top 4 MD3'
+                        : c.format}{' '}
+                      · {formatBrt(c.scheduledAt)}
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
           </div>
 
-          {/* Right: Active Cup Details (Swiss 3V/3D + Classic Winner/Lower Bracket Tree) */}
+          {/* Right: Active Cup Details (Swiss + Playoffs Bracket Tree) */}
           <div className="lg:col-span-8">
             {activeCup ? (
               <div className="bg-[#121722] border border-slate-800 rounded-lg p-6 space-y-5">
                 <div className="flex flex-wrap items-start justify-between gap-4">
                   <div className="space-y-1">
                     <div className="text-xs font-mono text-amber-400">
-                      {activeCup.tier} ·{' '}
-                      {activeCup.swissTable.length > 0
+                      {activeCup.tier}
+                      {activeCup.divisionFilter ? ` · Divisão ${activeCup.divisionFilter}` : ''} ·{' '}
+                      {activeCup.tier === 'RMR'
+                        ? `Fase Suíça (${activeCup.winsToQualify ?? 2}V/${activeCup.lossesToEliminate ?? 2}D) · 4 vagas ao Major`
+                        : activeCup.swissTable.length > 0 && activeCup.hasDoubleElim
                         ? `Fase Suíça (${activeCup.winsToQualify ?? 3}V/${activeCup.lossesToEliminate ?? 3}D) + Winner & Lower`
+                        : activeCup.swissTable.length > 0
+                        ? `Fase Suíça (${activeCup.winsToQualify ?? 2}V/${activeCup.lossesToEliminate ?? 2}D) + Playoffs Top 4 MD3`
                         : activeCup.hasDoubleElim
                         ? 'Chaveamento Duplo (Winner & Lower)'
                         : 'Eliminatória Simples'}{' '}
@@ -361,10 +443,12 @@ export const TournamentsView: React.FC<TournamentsViewProps> = ({
                     activeCup.status === 'upcoming' &&
                     activeCup.tier !== 'Major' &&
                     activeCup.tier !== 'Masters' &&
+                    activeCup.tier !== 'RMR' &&
+                    (!activeCup.divisionFilter || !myTeam || myTeam.division === activeCup.divisionFilter) &&
                     !activeCup.participantIds.includes(world.myTeamId) && (
                       <button
                         onClick={() => handleJoinCup(activeCup.id)}
-                        className="px-4 py-2 bg-amber-500 hover:bg-amber-400 text-slate-950 font-semibold text-xs rounded transition-colors whitespace-nowrap shrink-0"
+                        className="px-4 py-2 bg-amber-500 hover:bg-amber-400 text-slate-950 font-semibold text-xs rounded transition-colors whitespace-nowrap shrink-0 cursor-pointer"
                       >
                         Inscrever Meu Time
                       </button>
@@ -372,11 +456,11 @@ export const TournamentsView: React.FC<TournamentsViewProps> = ({
                 </div>
 
                 <div className="flex flex-wrap items-center gap-4 text-xs font-mono text-slate-300 border-y border-slate-800 py-3">
-                  <span>Premiação: ${activeCup.prizePool.toLocaleString('pt-BR')}</span>
+                  <span className="tabular-nums">Premiação: ${activeCup.prizePool.toLocaleString('pt-BR')}</span>
                   <span>·</span>
-                  <span>Equipes: {activeCup.participantIds.length}/{activeCup.maxTeams}</span>
+                  <span className="tabular-nums">Equipes: {activeCup.participantIds.length}/{activeCup.maxTeams}</span>
                   <span>·</span>
-                  <span>Início: {formatBrt(activeCup.scheduledAt)}</span>
+                  <span className="tabular-nums">Início: {formatBrt(activeCup.scheduledAt)}</span>
                 </div>
 
                 {(activeCup.bracketSlots && activeCup.bracketSlots.length > 0) ||
@@ -479,27 +563,47 @@ export const TournamentsView: React.FC<TournamentsViewProps> = ({
               />
               <div>
                 <div className="text-xs font-mono text-amber-400 flex items-center gap-1.5">
-                  <Cpu className="w-3.5 h-3.5" />
-                  IA Diretora de Eventos
+                  <Calendar className="w-3.5 h-3.5" />
+                  Calendário Oficial da Temporada {world.seasonNumber}
                 </div>
                 <h2 className="text-2xl font-display font-bold text-white">
-                  Agendamento Autônomo do Major
+                  RMR Play-In & Major Championship
                 </h2>
               </div>
             </div>
             <p className="text-xs text-slate-300 leading-relaxed">
               {world.majorDirector.rationale}
             </p>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 font-mono text-xs bg-[#0B0E14] border border-slate-800 rounded p-3.5">
+              <div>
+                <div className="text-slate-500">MAJOR RMR PLAY-IN</div>
+                <div className="text-sm font-bold text-amber-400 mt-0.5 tabular-nums">
+                  {world.majorDirector.rmrScheduledAt
+                    ? formatBrt(world.majorDirector.rmrScheduledAt)
+                    : 'Dia 5 às 20:00 BRT'}
+                </div>
+                <div className="text-[11px] text-slate-400 mt-0.5">Suíça 8 clubes (2V/2D) · 4 vagas</div>
+              </div>
+              <div>
+                <div className="text-slate-500">MAJOR CHAMPIONSHIP</div>
+                <div className="text-sm font-bold text-white mt-0.5 tabular-nums">
+                  {world.majorDirector.scheduledAt
+                    ? formatBrt(world.majorDirector.scheduledAt)
+                    : 'Dia 6 às 20:00 BRT'}
+                </div>
+                <div className="text-[11px] text-slate-400 mt-0.5">16 clubes · $1.000.000</div>
+              </div>
+            </div>
             <div className="grid grid-cols-2 gap-3 font-mono text-xs bg-[#0B0E14] border border-slate-800 rounded p-3">
               <div>
                 <div className="text-slate-500">ESTABILIDADE VRS</div>
-                <div className="text-lg font-bold text-emerald-400">
+                <div className="text-lg font-bold text-emerald-400 tabular-nums">
                   {world.majorDirector.stabilityScore}%
                 </div>
               </div>
               <div>
                 <div className="text-slate-500">TEMPORADA</div>
-                <div className="text-lg font-bold text-white">
+                <div className="text-lg font-bold text-white tabular-nums">
                   {world.majorDirector.seasonProgressPct}%
                 </div>
               </div>

@@ -1,7 +1,7 @@
-import React, { useState } from 'react';
-import { Match, NewsItem, Team, WorldSnapshot } from '../../types/game.ts';
+import React, { useMemo, useState } from 'react';
+import { Match, NewsItem, Team, Tournament, WorldSnapshot } from '../../types/game.ts';
 import { TeamLogo } from '../TeamLogo.tsx';
-import { Calendar, Newspaper, Radio, Trophy, ChevronRight } from 'lucide-react';
+import { ChevronRight } from 'lucide-react';
 
 interface HomeViewProps {
   world: WorldSnapshot;
@@ -19,14 +19,43 @@ function formatCountdown(targetMs: number, nowMs: number): string {
   const secs = Math.floor((diff % 60000) / 1000);
   const pad = (n: number) => String(n).padStart(2, '0');
   if (days > 0) return `${days}d ${pad(hours)}h ${pad(mins)}m`;
-  return `${pad(hours)}:${pad(mins)}:${pad(secs)}`;
+  if (hours > 0) return `${pad(hours)}h ${pad(mins)}m`;
+  return `${pad(mins)}m ${pad(secs)}s`;
 }
 
 function formatBrtShort(ts: number): string {
   const d = new Date(ts - 3 * 3600 * 1000);
   const pad = (n: number) => String(n).padStart(2, '0');
-  return `${pad(d.getUTCDate())}/${pad(d.getUTCMonth() + 1)} ${pad(d.getUTCHours())}:${pad(d.getUTCMinutes())} BRT`;
+  return `${pad(d.getUTCDate())}/${pad(d.getUTCMonth() + 1)} às ${pad(d.getUTCHours())}:${pad(d.getUTCMinutes())} BRT`;
 }
+
+function formatBrtTimeOnly(ts: number): string {
+  const d = new Date(ts - 3 * 3600 * 1000);
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return `${pad(d.getUTCHours())}:${pad(d.getUTCMinutes())} BRT`;
+}
+
+const MATCH_PRIORITY: Record<string, number> = {
+  Major: 100,
+  RMR: 90,
+  Masters: 85,
+  Premier: 75,
+  Showdown: 70,
+  Brawl: 60,
+  Contender: 55,
+  Open: 50,
+  'Divisão': 40,
+  Scrim: 10,
+};
+
+const NEWS_CATEGORY_LABELS: Record<'ALL' | NewsItem['category'], string> = {
+  ALL: 'Todas',
+  MAJOR: 'Major',
+  ZEBRA: 'Zebras',
+  MERCADO: 'Mercado',
+  RANKING: 'Ranking',
+  TEMPORADA: 'Temporada',
+};
 
 export const HomeView: React.FC<HomeViewProps> = ({
   world,
@@ -37,363 +66,720 @@ export const HomeView: React.FC<HomeViewProps> = ({
 }) => {
   const [newsFilter, setNewsFilter] = useState<'ALL' | NewsItem['category']>('ALL');
   const myTeam = world.myTeamId ? teamsMap[world.myTeamId] : null;
+  const now = world.serverTime;
 
   const myLiveMatch = myTeam
-    ? world.liveMatches.find((m) => m.teamAId === myTeam.id || m.teamBId === myTeam.id)
+    ? world.liveMatches.find((m) => m.teamAId === myTeam.id || m.teamBId === myTeam.id) ?? null
     : null;
-  const myNextMatch: Match | undefined = myTeam
-    ? world.upcomingMatches.find((m) => m.teamAId === myTeam.id || m.teamBId === myTeam.id)
-    : world.upcomingMatches[0];
+  const myNextMatch: Match | null = myTeam
+    ? world.upcomingMatches.find((m) => m.teamAId === myTeam.id || m.teamBId === myTeam.id) ?? null
+    : null;
 
-  const featuredMatch = myLiveMatch ?? world.liveMatches[0] ?? myNextMatch;
+  // Sort live matches by importance (user's club first, then Major/RMR/Masters/Div 1)
+  const prioritizedLiveMatches = useMemo(() => {
+    return [...world.liveMatches].sort((a, b) => {
+      if (myTeam) {
+        const aMine = a.teamAId === myTeam.id || a.teamBId === myTeam.id ? 1 : 0;
+        const bMine = b.teamAId === myTeam.id || b.teamBId === myTeam.id ? 1 : 0;
+        if (aMine !== bMine) return bMine - aMine;
+      }
+      const pA = MATCH_PRIORITY[a.tournamentTier] ?? 20;
+      const pB = MATCH_PRIORITY[b.tournamentTier] ?? 20;
+      if (pA !== pB) return pB - pA;
+      const rankA = Math.min(teamsMap[a.teamAId]?.vrsRank ?? 99, teamsMap[a.teamBId]?.vrsRank ?? 99);
+      const rankB = Math.min(teamsMap[b.teamAId]?.vrsRank ?? 99, teamsMap[b.teamBId]?.vrsRank ?? 99);
+      return rankA - rankB;
+    });
+  }, [world.liveMatches, myTeam, teamsMap]);
+
+  const featuredLiveMatches = prioritizedLiveMatches.slice(0, 4);
+  const upcomingMatchesPreview = useMemo(() => {
+    return [...world.upcomingMatches]
+      .sort((a, b) => a.scheduledAt - b.scheduledAt)
+      .slice(0, 5);
+  }, [world.upcomingMatches]);
+
+  // Active / upcoming non-division cup for schedule context
+  const nextDailyCup: Tournament | null = useMemo(() => {
+    const cups = world.tournaments
+      .filter((t) => t.tier !== 'Divisão' && t.tier !== 'RMR' && t.tier !== 'Major' && t.status !== 'finished')
+      .sort((a, b) => a.scheduledAt - b.scheduledAt);
+    return cups[0] ?? null;
+  }, [world.tournaments]);
+
+  const majorDir = world.majorDirector;
+  const rmrTour = useMemo(
+    () =>
+      world.tournaments.find(
+        (t) =>
+          (majorDir.rmrTournamentId && t.id === majorDir.rmrTournamentId) ||
+          (t.tier === 'RMR' && t.status !== 'finished')
+      ) ?? null,
+    [world.tournaments, majorDir.rmrTournamentId]
+  );
+  const majorTour = useMemo(
+    () =>
+      world.tournaments.find(
+        (t) =>
+          (majorDir.tournamentId && t.id === majorDir.tournamentId) ||
+          (t.tier === 'Major' && t.status !== 'finished')
+      ) ??
+      world.tournaments.find((t) => t.id === majorDir.tournamentId) ??
+      null,
+    [world.tournaments, majorDir.tournamentId]
+  );
+
+  const seasonCountdown = formatCountdown(world.seasonEndsAt, now);
+
+  // 1. Synchronized Division Cycle + Daily Masters 22:00 BRT
+  const dailyCircuitSchedule = useMemo(() => {
+    const activeMasters = world.tournaments.find(
+      (t) => t.tier === 'Masters' && t.status !== 'finished'
+    );
+    const activeCycleCups = world.tournaments.filter(
+      (t) =>
+        t.status !== 'finished' &&
+        (t.tier === 'Open' ||
+          t.tier === 'Contender' ||
+          t.tier === 'Brawl' ||
+          t.tier === 'Showdown' ||
+          t.tier === 'Premier')
+    );
+    const cycleNum = world.circuitCycleNumber ?? 1;
+    const nextMastersTs = world.nextMastersAt ?? now;
+    const mastersLiveMatches = world.liveMatches.filter((m) => m.tournamentTier === 'Masters').length;
+
+    if (activeMasters && activeMasters.status === 'live') {
+      return {
+        stateLabel: 'Masters ao vivo',
+        stateTone: 'text-rose-400',
+        timing: `${activeMasters.name} · ${mastersLiveMatches > 0 ? `${mastersLiveMatches} ao vivo` : 'em curso'}`,
+        detail:
+          activeCycleCups.length > 0
+            ? `Ciclo #${cycleNum} em andamento (${activeCycleCups.length} copas simultâneas)`
+            : `Top 16 VRS · Suíça 3V/3D + Winner/Lower · $350.000`,
+      };
+    }
+
+    if (activeCycleCups.length > 0) {
+      return {
+        stateLabel: `Ciclo #${cycleNum} ativo`,
+        stateTone: 'text-emerald-400',
+        timing: `${activeCycleCups.length} copas simultâneas · Masters ${formatBrtShort(nextMastersTs)}`,
+        detail: `Todas as 5 divisões jogam juntas · Próximo Masters em ${formatCountdown(nextMastersTs, now)}`,
+      };
+    }
+
+    const nextCycleTs = world.nextCircuitCycleAt;
+    if (nextCycleTs && nextCycleTs > now) {
+      return {
+        stateLabel: 'Intervalo 10 min',
+        stateTone: 'text-amber-400',
+        timing: `Ciclo #${cycleNum + 1} abre em ${formatCountdown(nextCycleTs, now)} · ${formatBrtTimeOnly(nextCycleTs)}`,
+        detail: `Reembaralhamento das 5 divisões · Masters hoje às ${formatBrtTimeOnly(nextMastersTs)}`,
+      };
+    }
+
+    return {
+      stateLabel: 'Masters 22:00 BRT',
+      stateTone: 'text-amber-400',
+      timing: `Masters em ${formatCountdown(nextMastersTs, now)} · ${formatBrtShort(nextMastersTs)}`,
+      detail: 'Ciclos contínuos das 5 divisões (Suíça 2V/2D + Top 4 MD3)',
+    };
+  }, [
+    world.tournaments,
+    world.circuitCycleNumber,
+    world.nextCircuitCycleAt,
+    world.nextMastersAt,
+    world.liveMatches,
+    now,
+  ]);
+
+  // 2. Major RMR Play-In (Fixed Day 5 at 20:00 BRT, 8-team Swiss 2W/2L)
+  const rmrSchedule = useMemo(() => {
+    const fixedRmrTs = rmrTour?.scheduledAt ?? majorDir.rmrScheduledAt ?? null;
+
+    if (majorDir.status === 'evaluating') {
+      const hasFutureWindow = typeof fixedRmrTs === 'number' && fixedRmrTs > now + 15_000;
+      return {
+        stateLabel: 'Agendado',
+        stateTone: 'text-amber-400',
+        timing: hasFutureWindow
+          ? `${formatBrtShort(fixedRmrTs)} · em ${formatCountdown(fixedRmrTs, now)}`
+          : 'Abertura da Fase Suíça em instantes',
+        detail: 'Fase Suíça 8 clubes (2V classifica / 2D elimina) · 4 vagas · $160.000',
+      };
+    }
+
+    if (majorDir.status === 'rmr_live') {
+      const startsInFuture = rmrTour && rmrTour.scheduledAt > now + 15_000 && rmrTour.status === 'upcoming';
+      const rmrLiveCount = world.liveMatches.filter((m) => m.tournamentTier === 'RMR').length;
+      const qualifiedCount = rmrTour?.swissTable.filter((r) => r.qualified).length ?? 0;
+      return {
+        stateLabel: startsInFuture ? 'Convocado' : 'Ao vivo',
+        stateTone: startsInFuture ? 'text-amber-400' : 'text-rose-400',
+        timing: startsInFuture
+          ? `Inicia em ${formatCountdown(rmrTour.scheduledAt, now)} · ${formatBrtTimeOnly(rmrTour.scheduledAt)}`
+          : rmrLiveCount > 0
+          ? `${rmrLiveCount} ${rmrLiveCount === 1 ? 'jogo ao vivo' : 'jogos ao vivo'} · ${qualifiedCount}/4 vagas definidas`
+          : `Rodada ${rmrTour?.swissRound ?? 1} em andamento · ${qualifiedCount}/4 classificados`,
+        detail: 'Fase Suíça 8 clubes (2V/2D) · decisivos em MD3',
+      };
+    }
+
+    return {
+      stateLabel: 'Encerrado',
+      stateTone: 'text-emerald-400',
+      timing: `Classificatória da Temporada ${world.seasonNumber} concluída`,
+      detail: '4 classificados confirmados junto ao Top 12 VRS',
+    };
+  }, [majorDir.status, majorDir.rmrScheduledAt, rmrTour, world.seasonNumber, world.liveMatches, now]);
+
+  // 3. ApexCS Major Championship (Fixed Day 6 at 20:00 BRT, 16 teams, $1.000.000)
+  const majorSchedule = useMemo(() => {
+    const fixedMajorTs = majorTour?.scheduledAt ?? majorDir.scheduledAt ?? null;
+    const hasFutureMajor = typeof fixedMajorTs === 'number' && fixedMajorTs > now + 15_000;
+
+    if (majorDir.status === 'evaluating') {
+      return {
+        stateLabel: 'Agendado',
+        stateTone: 'text-slate-300',
+        timing: hasFutureMajor
+          ? `${formatBrtShort(fixedMajorTs)} · em ${formatCountdown(fixedMajorTs, now)}`
+          : 'Inicia no Dia 6 às 20:00 BRT',
+        detail: '16 clubes · Suíça 3V/3D + Playoffs LAN · Premiação $1.000.000',
+      };
+    }
+
+    if (majorDir.status === 'rmr_live') {
+      return {
+        stateLabel: 'Aguardando RMR',
+        stateTone: 'text-amber-400',
+        timing: hasFutureMajor
+          ? `${formatBrtShort(fixedMajorTs)} · em ${formatCountdown(fixedMajorTs, now)}`
+          : 'Começa logo após as 4 vagas do RMR Play-In',
+        detail: '12 convidados VRS + 4 vagas do RMR · Premiação $1.000.000',
+      };
+    }
+
+    if (majorDir.status === 'scheduled') {
+      return {
+        stateLabel: 'Confirmado',
+        stateTone: 'text-amber-400',
+        timing: hasFutureMajor
+          ? `${formatBrtShort(fixedMajorTs)} · em ${formatCountdown(fixedMajorTs, now)}`
+          : 'Abertura das partidas da Fase Suíça em instantes',
+        detail: '16 clubes definidos · Roster Lock ativo · $1.000.000',
+      };
+    }
+
+    if (majorDir.status === 'live') {
+      const majorLiveCount = world.liveMatches.filter((m) => m.tournamentTier === 'Major').length;
+      return {
+        stateLabel: 'Ao vivo',
+        stateTone: 'text-rose-400',
+        timing:
+          majorLiveCount > 0
+            ? `${majorLiveCount} ${majorLiveCount === 1 ? 'partida em andamento' : 'partidas em andamento'} no palco principal`
+            : 'Campeonato em andamento · confira o chaveamento',
+        detail: '16 clubes disputando o troféu e $1.000.000 em premiação',
+      };
+    }
+
+    const champName = majorTour?.winnerId ? teamsMap[majorTour.winnerId]?.name : null;
+    return {
+      stateLabel: 'Concluído',
+      stateTone: 'text-emerald-400',
+      timing: champName
+        ? `Campeão: ${champName} · Próximo ciclo em ${seasonCountdown}`
+        : `Encerrado · Próximo RMR e Major na Temporada ${world.seasonNumber + 1}`,
+      detail: `Nova temporada semanal abre em ${formatBrtShort(world.seasonEndsAt)}`,
+    };
+  }, [majorDir.status, majorDir.scheduledAt, majorTour, teamsMap, world.liveMatches, world.seasonNumber, world.seasonEndsAt, seasonCountdown, now]);
+
   const filteredNews =
     newsFilter === 'ALL'
       ? world.news
       : world.news.filter((n) => n.category === newsFilter);
 
-  const majorDir = world.majorDirector;
-  const seasonCountdown = formatCountdown(world.seasonEndsAt, world.serverTime);
-  const majorCountdown = majorDir.scheduledAt
-    ? formatCountdown(majorDir.scheduledAt, world.serverTime)
-    : null;
-
   return (
-    <div className="space-y-8">
-      {/* Hero Split: Arena Major Director Spotlight + My Next Match / Season Card */}
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-stretch">
-        {/* Left: Major Director Hero */}
-        <div className="lg:col-span-7 relative rounded-lg border border-slate-800 overflow-hidden bg-[#121722] min-h-[290px] flex flex-col justify-between p-6">
-          <img
-            src="/src/assets/images/arena_major_stage_1797115622729.jpg"
-            alt="Palco do ApexCS Major Championship"
-            referrerPolicy="no-referrer"
-            className="absolute inset-0 w-full h-full object-cover opacity-45"
-          />
-          <div className="absolute inset-0 bg-gradient-to-t from-[#0B0E14] via-[#0B0E14]/75 to-[#0B0E14]/35" />
-
-          <div className="relative z-10 flex flex-wrap items-center justify-between gap-2 text-xs font-mono text-slate-300">
-            <span>
-              Temporada {world.seasonNumber} · Ciclo Semanal (7 dias)
+    <div className="space-y-6">
+      {/* 1. Official Broadcast Banner: RMR & Major Schedule (Compact, Crisp, Zero Clutter) */}
+      <section className="bg-[#111621] border border-slate-800 rounded-md overflow-hidden">
+        <div className="px-4 sm:px-5 py-3 border-b border-slate-800/90 flex flex-wrap items-center justify-between gap-2 bg-[#0E131D]">
+          <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-slate-300">
+            <span className="font-display font-bold text-sm text-white tracking-wide">
+              Circuito ApexCS · Temporada {world.seasonNumber}
             </span>
-            <span className="text-amber-400 font-semibold">
-              Reinício em {seasonCountdown}
+            <span className="text-slate-600" aria-hidden="true">·</span>
+            <span className="font-mono tabular-nums text-slate-400">
+              Ciclo fecha em {seasonCountdown}
             </span>
           </div>
-
-          <div className="relative z-10 space-y-3 max-w-2xl mt-8">
-            <h1 className="text-3xl sm:text-4xl font-display font-bold text-white leading-tight text-balance">
-              {majorDir.status === 'rmr_live'
-                ? `Major RMR Play-In em Curso — ${majorCountdown ?? 'Ao Vivo'}`
-                : majorDir.status === 'scheduled'
-                ? `Major Championship Convocado — ${majorCountdown}`
-                : majorDir.status === 'live'
-                ? 'ApexCS Major Championship em Andamento'
-                : majorDir.status === 'completed'
-                ? 'Major da Temporada Concluído'
-                : 'IA Diretora Monitorando Janela do Major'}
-            </h1>
-            <p className="text-sm text-slate-300 leading-relaxed">
-              {majorDir.rationale}
-            </p>
-            <div className="pt-2 flex flex-wrap items-center gap-4 text-xs font-mono text-slate-300">
-              <span>Estabilidade Top 16: {majorDir.stabilityScore}%</span>
-              <span>·</span>
-              <span>Progresso da Temporada: {majorDir.seasonProgressPct}%</span>
-              <span>·</span>
-              <span>80 Clubes Ativos</span>
-            </div>
-            <div className="pt-2 flex flex-wrap items-center gap-3">
-              <button
-                onClick={() => onNavigate('tournaments')}
-                className="px-4 py-2 text-xs font-semibold bg-amber-500 hover:bg-amber-400 text-slate-950 rounded transition-colors whitespace-nowrap"
-              >
-                Ver Torneios e Major
-              </button>
-              <button
-                onClick={() => onNavigate('live')}
-                className="px-4 py-2 text-xs font-semibold bg-[#18202E] hover:bg-[#1E293B] border border-slate-700 text-white rounded transition-colors whitespace-nowrap"
-              >
-                Partidas Ao Vivo ({world.liveMatches.length})
-              </button>
-            </div>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => onNavigate('tournaments')}
+              className="px-3.5 py-2 min-h-[38px] text-xs font-semibold bg-amber-500 hover:bg-amber-400 text-slate-950 rounded transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              Chaveamento e Torneios
+            </button>
+            <button
+              type="button"
+              onClick={() => onNavigate('live')}
+              className="px-3.5 py-2 min-h-[38px] text-xs font-medium bg-[#171E2C] hover:bg-[#1E2738] border border-slate-700/80 text-slate-100 rounded transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              Ao Vivo ({world.liveMatches.length})
+            </button>
           </div>
         </div>
 
-        {/* Right: Club Status & Next Match */}
-        <div className="lg:col-span-5 bg-[#121722] border border-slate-800 rounded-lg p-6 flex flex-col justify-between space-y-5">
-          {myTeam ? (
-            <>
-              <div className="flex items-center justify-between gap-3">
-                <div className="flex items-center gap-3">
-                  <TeamLogo
-                    tag={myTeam.tag}
-                    primaryColor={myTeam.primaryColor}
-                    secondaryColor={myTeam.secondaryColor}
-                    emblemStyle={myTeam.emblemStyle}
-                    size={46}
-                  />
-                  <div>
-                    <div className="text-xl font-display font-bold text-white">
-                      {myTeam.name}
-                    </div>
-                    <div className="text-xs font-mono text-slate-400">
-                      Divisão {myTeam.division} · #{myTeam.vrsRank} VRS ({myTeam.vrsPoints} pts)
-                    </div>
-                  </div>
-                </div>
-                <div className="text-right font-mono">
-                  <div className="text-sm font-bold text-emerald-400">
-                    ${myTeam.cash.toLocaleString('pt-BR')}
-                  </div>
-                  <div className="text-[11px] text-slate-400">
-                    {myTeam.divisionPoints} pts na liga
-                  </div>
-                </div>
-              </div>
+        {/* 3-Column Official BRT Schedule Strip: Daily Cycle + Masters, Fixed RMR, Fixed Major */}
+        <div className="grid grid-cols-1 lg:grid-cols-3 divide-y lg:divide-y-0 lg:divide-x divide-slate-800">
+          <div className="px-4 sm:px-5 py-4 space-y-1">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-xs font-semibold text-slate-400">
+                1. Circuito Diário & Masters 22h
+              </span>
+              <span className={`text-xs font-mono font-semibold whitespace-nowrap ${dailyCircuitSchedule.stateTone}`}>
+                {dailyCircuitSchedule.stateLabel}
+              </span>
+            </div>
+            <div className="text-sm font-semibold text-white leading-snug font-mono tabular-nums">
+              {dailyCircuitSchedule.timing}
+            </div>
+            <div className="text-xs text-slate-400 leading-relaxed">
+              {dailyCircuitSchedule.detail}
+            </div>
+          </div>
 
-              <div className="border-t border-slate-800 pt-4 space-y-3">
-                <div className="flex items-center justify-between text-xs text-slate-400">
-                  <span className="font-semibold text-slate-200 flex items-center gap-1.5">
-                    {myLiveMatch ? (
-                      <>
-                        <Radio className="w-3.5 h-3.5 text-rose-400" />
-                        Seu Time Está no Servidor Agora
-                      </>
-                    ) : (
-                      <>
-                        <Calendar className="w-3.5 h-3.5 text-amber-400" />
-                        Próximo Confronto Agendado
-                      </>
-                    )}
-                  </span>
-                  {featuredMatch && (
-                    <span className="font-mono text-[11px]">
-                      {featuredMatch.status === 'live'
-                        ? 'AO VIVO'
-                        : formatBrtShort(featuredMatch.scheduledAt)}
+          <div className="px-4 sm:px-5 py-4 space-y-1">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-xs font-semibold text-slate-400">
+                2. Major RMR Play-In
+              </span>
+              <span className={`text-xs font-mono font-semibold whitespace-nowrap ${rmrSchedule.stateTone}`}>
+                {rmrSchedule.stateLabel}
+              </span>
+            </div>
+            <div className="text-sm font-semibold text-white leading-snug font-mono tabular-nums">
+              {rmrSchedule.timing}
+            </div>
+            <div className="text-xs text-slate-400 leading-relaxed">
+              {rmrSchedule.detail}
+            </div>
+          </div>
+
+          <div className="px-4 sm:px-5 py-4 space-y-1">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-xs font-semibold text-slate-400">
+                3. ApexCS Major Championship
+              </span>
+              <span className={`text-xs font-mono font-semibold whitespace-nowrap ${majorSchedule.stateTone}`}>
+                {majorSchedule.stateLabel}
+              </span>
+            </div>
+            <div className="text-sm font-semibold text-white leading-snug font-mono tabular-nums">
+              {majorSchedule.timing}
+            </div>
+            <div className="text-xs text-slate-400 leading-relaxed">
+              {majorSchedule.detail}
+            </div>
+          </div>
+        </div>
+      </section>
+
+      {/* 2. Live Matches Scoreboard (First-fold esports action, HLTV-style) */}
+      <section className="space-y-3">
+        <div className="flex items-center justify-between gap-3">
+          <div className="flex items-center gap-2 text-sm">
+            <h1 className="font-display text-xl font-bold text-white tracking-wide">
+              {featuredLiveMatches.length > 0 ? 'Partidas Ao Vivo' : 'Próximos Jogos'}
+            </h1>
+            <span className="text-slate-600" aria-hidden="true">·</span>
+            <span className="text-xs font-mono tabular-nums text-slate-400">
+              {featuredLiveMatches.length > 0
+                ? `${world.liveMatches.length} em andamento`
+                : `${world.upcomingMatches.length} agendados`}
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={() => onNavigate('live')}
+            className="text-xs font-medium text-amber-400 hover:text-amber-300 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+          >
+            Ver todas as partidas
+          </button>
+        </div>
+
+        {featuredLiveMatches.length > 0 ? (
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+            {featuredLiveMatches.map((match) => {
+              const teamA = teamsMap[match.teamAId];
+              const teamB = teamsMap[match.teamBId];
+              const activeMap = match.maps[match.currentMapIndex] ?? match.maps[0];
+              const scoreA = activeMap?.scoreA ?? 0;
+              const scoreB = activeMap?.scoreB ?? 0;
+              const isMyMatch = myTeam && (match.teamAId === myTeam.id || match.teamBId === myTeam.id);
+
+              return (
+                <button
+                  key={match.id}
+                  type="button"
+                  onClick={() => onOpenMatch(match.id)}
+                  className={`w-full text-left bg-[#111621] hover:bg-[#161D2B] border rounded-md p-4 transition-colors cursor-pointer ${
+                    isMyMatch ? 'border-amber-500/50' : 'border-slate-800'
+                  }`}
+                >
+                  <div className="flex items-center justify-between gap-2 text-[11px] font-mono text-slate-400 mb-3">
+                    <span className="truncate">
+                      <span className="text-rose-400 font-semibold">AO VIVO</span>
+                      <span className="mx-1.5 text-slate-600">·</span>
+                      <span className="text-slate-300">{match.tournamentName}</span>
                     </span>
-                  )}
-                </div>
+                    <span className="whitespace-nowrap shrink-0 text-slate-400">
+                      {activeMap?.mapName ?? 'TBD'} · {match.format}
+                    </span>
+                  </div>
 
-                {featuredMatch ? (
-                  <button
-                    onClick={() => onOpenMatch(featuredMatch.id)}
-                    className="w-full text-left bg-[#0B0E14] hover:bg-[#161E2B] border border-slate-800 rounded p-3.5 transition-colors flex items-center justify-between gap-3"
-                  >
-                    <div className="space-y-1">
-                      <div className="text-xs font-mono text-amber-400">
-                        {featuredMatch.tournamentName} · {featuredMatch.stageLabel}
+                  <div className="grid grid-cols-[1fr_auto_1fr] items-center gap-3">
+                    {/* Team A */}
+                    <div className="flex items-center gap-2.5 min-w-0">
+                      {teamA && (
+                        <TeamLogo
+                          tag={teamA.tag}
+                          primaryColor={teamA.primaryColor}
+                          secondaryColor={teamA.secondaryColor}
+                          emblemStyle={teamA.emblemStyle}
+                          size={30}
+                        />
+                      )}
+                      <div className="min-w-0">
+                        <div className="text-sm font-semibold text-white truncate">
+                          {teamA?.name ?? 'TBD'}
+                        </div>
+                        <div className="text-[11px] font-mono text-slate-500">
+                          {teamA ? `#${teamA.vrsRank} VRS` : ''}
+                        </div>
                       </div>
-                      <div className="text-sm font-semibold text-white">
-                        {teamsMap[featuredMatch.teamAId]?.tag} vs{' '}
-                        {teamsMap[featuredMatch.teamBId]?.tag}
+                    </div>
+
+                    {/* Score Center */}
+                    <div className="text-center px-2">
+                      <div className="font-mono tabular-nums text-xl font-bold tracking-tight text-white">
+                        <span className={scoreA > scoreB ? 'text-amber-400' : 'text-white'}>
+                          {scoreA}
+                        </span>
+                        <span className="mx-1.5 text-slate-600">:</span>
+                        <span className={scoreB > scoreA ? 'text-amber-400' : 'text-white'}>
+                          {scoreB}
+                        </span>
                       </div>
-                      {featuredMatch.status === 'live' && (
-                        <div className="text-xs font-mono text-emerald-400">
-                          {featuredMatch.maps[featuredMatch.currentMapIndex]?.mapName}:{' '}
-                          {featuredMatch.maps[featuredMatch.currentMapIndex]?.scoreA} -{' '}
-                          {featuredMatch.maps[featuredMatch.currentMapIndex]?.scoreB}
+                      {match.format === 'MD3' && (
+                        <div className="text-[10px] font-mono tabular-nums text-slate-500 mt-0.5">
+                          Mapas {match.mapsWonA}–{match.mapsWonB}
                         </div>
                       )}
                     </div>
-                    <ChevronRight className="w-4 h-4 text-slate-400 shrink-0" />
-                  </button>
-                ) : (
-                  <div className="text-xs text-slate-400 bg-[#0B0E14] border border-slate-800 rounded p-3">
-                    Aguardando sorteio de próxima rodada na Divisão {myTeam.division}.
-                  </div>
-                )}
-              </div>
 
-              <div className="grid grid-cols-3 gap-2 pt-2 border-t border-slate-800 text-center font-mono">
-                <div>
-                  <div className="text-[11px] text-slate-500">ENTROSAMENTO</div>
-                  <div className="text-sm font-semibold text-white">{myTeam.chemistry}%</div>
-                </div>
-                <div>
-                  <div className="text-[11px] text-slate-500">FOCO MAPA</div>
-                  <div className="text-sm font-semibold text-amber-400">{myTeam.tactics.mapFocus}</div>
-                </div>
-                <div>
-                  <div className="text-[11px] text-slate-500">CAMPANHA</div>
-                  <div className="text-sm font-semibold text-white">
-                    {myTeam.divisionWins}V-{myTeam.divisionLosses}D
+                    {/* Team B */}
+                    <div className="flex items-center justify-end gap-2.5 min-w-0 text-right">
+                      <div className="min-w-0">
+                        <div className="text-sm font-semibold text-white truncate">
+                          {teamB?.name ?? 'TBD'}
+                        </div>
+                        <div className="text-[11px] font-mono text-slate-500">
+                          {teamB ? `#${teamB.vrsRank} VRS` : ''}
+                        </div>
+                      </div>
+                      {teamB && (
+                        <TeamLogo
+                          tag={teamB.tag}
+                          primaryColor={teamB.primaryColor}
+                          secondaryColor={teamB.secondaryColor}
+                          emblemStyle={teamB.emblemStyle}
+                          size={30}
+                        />
+                      )}
+                    </div>
                   </div>
-                </div>
-              </div>
-            </>
-          ) : (
-            <div className="flex flex-col justify-between h-full space-y-5">
-              <div className="space-y-2">
-                <div className="text-xs font-mono text-amber-400">
-                  Modo Espectador Global
-                </div>
-                <h2 className="text-2xl font-display font-bold text-white">
-                  Crie sua Organização de Counter-Strike
-                </h2>
-                <p className="text-xs text-slate-300 leading-relaxed">
-                  Você está acompanhando o servidor persistente ao vivo. Registre sua conta de manager para fundar um clube na Divisão 5, contratar jogadores no mercado 24/7 e disputar o acesso até a Divisão 1 e o Major.
-                </p>
-              </div>
-              {featuredMatch && (
+                </button>
+              );
+            })}
+          </div>
+        ) : (
+          <div className="bg-[#111621] border border-slate-800 rounded-md divide-y divide-slate-800/80">
+            {upcomingMatchesPreview.slice(0, 4).map((match) => {
+              const teamA = teamsMap[match.teamAId];
+              const teamB = teamsMap[match.teamBId];
+              return (
                 <button
-                  onClick={() => onOpenMatch(featuredMatch.id)}
-                  className="w-full text-left bg-[#0B0E14] hover:bg-[#161E2B] border border-slate-800 rounded p-3.5 transition-colors flex items-center justify-between gap-3"
+                  key={match.id}
+                  type="button"
+                  onClick={() => onOpenMatch(match.id)}
+                  className="w-full px-4 py-3 hover:bg-[#161D2B] transition-colors flex items-center justify-between gap-3 text-left cursor-pointer"
                 >
-                  <div>
-                    <div className="text-[11px] font-mono text-rose-400">
-                      Destaque Ao Vivo · {featuredMatch.tournamentName}
+                  <div className="min-w-0">
+                    <div className="text-xs font-mono text-slate-400 truncate">
+                      {match.tournamentName} · {match.format}
                     </div>
-                    <div className="text-sm font-semibold text-white mt-0.5">
-                      {teamsMap[featuredMatch.teamAId]?.name} vs{' '}
-                      {teamsMap[featuredMatch.teamBId]?.name}
+                    <div className="text-sm font-semibold text-white mt-0.5 truncate">
+                      {teamA?.name ?? 'TBD'} vs {teamB?.name ?? 'TBD'}
                     </div>
                   </div>
-                  <span className="font-mono text-sm font-bold text-amber-400">
-                    {featuredMatch.maps[featuredMatch.currentMapIndex]?.scoreA ?? 0}:
-                    {featuredMatch.maps[featuredMatch.currentMapIndex]?.scoreB ?? 0}
+                  <span className="text-xs font-mono tabular-nums text-amber-400 whitespace-nowrap shrink-0">
+                    {formatBrtTimeOnly(match.scheduledAt)}
                   </span>
                 </button>
-              )}
+              );
+            })}
+          </div>
+        )}
+      </section>
+
+      {/* 3. Manager Club Strip OR Compact Spectator Join Bar (No giant duplicate promo card) */}
+      {myTeam ? (
+        <section className="bg-[#111621] border border-slate-800 rounded-md p-4 sm:px-5 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+          <div className="flex items-center gap-3.5 min-w-0">
+            <TeamLogo
+              tag={myTeam.tag}
+              primaryColor={myTeam.primaryColor}
+              secondaryColor={myTeam.secondaryColor}
+              emblemStyle={myTeam.emblemStyle}
+              size={42}
+            />
+            <div className="min-w-0">
+              <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                <span className="font-display text-lg font-bold text-white truncate">
+                  {myTeam.name}
+                </span>
+                <span className="text-xs font-mono text-slate-400">
+                  Divisão {myTeam.division} · #{myTeam.vrsRank} VRS
+                </span>
+              </div>
+              <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs font-mono tabular-nums text-slate-400 mt-0.5">
+                <span className="text-emerald-400 font-semibold">
+                  ${myTeam.cash.toLocaleString('pt-BR')}
+                </span>
+                <span>·</span>
+                <span>
+                  {myTeam.divisionWins}V-{myTeam.divisionLosses}D ({myTeam.divisionPoints} pts)
+                </span>
+                <span>·</span>
+                <span>{myTeam.titlesWon} {myTeam.titlesWon === 1 ? 'título' : 'títulos'}</span>
+                <span>·</span>
+                <span>Entrosamento {myTeam.chemistry}%</span>
+              </div>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+            {(myLiveMatch || myNextMatch) && (
               <button
-                onClick={onOpenAuth}
-                className="w-full py-2.5 px-4 bg-amber-500 hover:bg-amber-400 text-slate-950 font-semibold text-sm rounded transition-colors cursor-pointer"
+                type="button"
+                onClick={() => onOpenMatch((myLiveMatch ?? myNextMatch)!.id)}
+                className="px-3.5 py-2 min-h-[40px] bg-[#0B0E14] hover:bg-[#171E2C] border border-slate-800 rounded text-xs text-slate-200 transition-colors flex items-center gap-2 whitespace-nowrap cursor-pointer"
               >
-                Continuar com Google
+                <span className={myLiveMatch ? 'text-rose-400 font-semibold' : 'text-amber-400 font-mono'}>
+                  {myLiveMatch ? 'Seu jogo ao vivo' : `Próximo: ${formatBrtTimeOnly(myNextMatch!.scheduledAt)}`}
+                </span>
+                <ChevronRight className="w-3.5 h-3.5 text-slate-500" />
               </button>
+            )}
+            <button
+              type="button"
+              onClick={() => onNavigate('team')}
+              className="px-4 py-2 min-h-[40px] bg-amber-500 hover:bg-amber-400 text-slate-950 font-semibold text-xs rounded transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              Gerenciar Clube
+            </button>
+          </div>
+        </section>
+      ) : (
+        <section className="bg-[#111621] border border-slate-800 rounded-md px-4 sm:px-5 py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="min-w-0">
+            <div className="text-sm font-semibold text-white">
+              Assuma sua própria organização na Divisão 5
             </div>
-          )}
-        </div>
-      </div>
+            <div className="text-xs text-slate-400 mt-0.5">
+              Contrate atletas no mercado, defina táticas por mapa e dispute o acesso até a Divisão 1 e o Major.
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={onOpenAuth}
+            className="px-4 py-2.5 min-h-[42px] bg-amber-500 hover:bg-amber-400 text-slate-950 font-semibold text-xs rounded transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+          >
+            Entrar com Google
+          </button>
+        </section>
+      )}
 
-      {/* 4-Column Season Telemetry Strip */}
-      <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
-        <div className="bg-[#121722] border border-slate-800 rounded-lg p-4">
-          <div className="text-xs text-slate-400">Partidas Ao Vivo</div>
-          <div className="text-2xl font-display font-bold text-white mt-1 font-mono">
-            {world.liveMatches.length}
-          </div>
-          <div className="text-[11px] text-slate-500 font-mono mt-1">
-            Motor MR12 no servidor
-          </div>
-        </div>
-        <div className="bg-[#121722] border border-slate-800 rounded-lg p-4">
-          <div className="text-xs text-slate-400">Líder Mundial VRS</div>
-          <div className="text-2xl font-display font-bold text-amber-400 mt-1 truncate">
-            {world.teams[0]?.name ?? '—'}
-          </div>
-          <div className="text-[11px] text-slate-500 font-mono mt-1">
-            {world.teams[0]?.vrsPoints ?? 0} pontos VRS
-          </div>
-        </div>
-        <div className="bg-[#121722] border border-slate-800 rounded-lg p-4">
-          <div className="text-xs text-slate-400">Atletas no Mercado</div>
-          <div className="text-2xl font-display font-bold text-white mt-1 font-mono">
-            {world.freeAgents.length + world.transferListed.length}
-          </div>
-          <div className="text-[11px] text-slate-500 font-mono mt-1">
-            Negociações abertas 24/7
-          </div>
-        </div>
-        <div className="bg-[#121722] border border-slate-800 rounded-lg p-4">
-          <div className="text-xs text-slate-400">Torneios Ativos</div>
-          <div className="text-2xl font-display font-bold text-white mt-1 font-mono">
-            {world.tournaments.filter((t) => t.status !== 'finished').length}
-          </div>
-          <div className="text-[11px] text-slate-500 font-mono mt-1">
-            Divisões e Copas diárias
-          </div>
-        </div>
-      </div>
-
-      {/* Jornal Dinâmico + Top 5 VRS Sidebar */}
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
-        <div className="lg:col-span-8 bg-[#121722] border border-slate-800 rounded-lg overflow-hidden">
-          <div className="px-5 py-4 border-b border-slate-800 flex flex-wrap items-center justify-between gap-3">
-            <div className="flex items-center gap-2">
-              <Newspaper className="w-4 h-4 text-amber-400" />
-              <h2 className="text-xl font-display font-bold text-white">
-                Jornal Dinâmico
+      {/* 4. Main Editorial Grid: Newsroom + Agenda (Left 8) | Ranking VRS + Hall of Fame (Right 4) */}
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+        {/* Left Column: News & Schedule */}
+        <div className="lg:col-span-8 space-y-6">
+          {/* Newsroom */}
+          <section className="bg-[#111621] border border-slate-800 rounded-md overflow-hidden">
+            <div className="px-4 sm:px-5 py-3.5 border-b border-slate-800 flex flex-wrap items-center justify-between gap-3">
+              <h2 className="font-display text-lg font-bold text-white tracking-wide">
+                Últimas da Liga
               </h2>
+              <div className="flex flex-wrap items-center gap-1 p-1 bg-[#0B0E14] border border-slate-800 rounded">
+                {(['ALL', 'MAJOR', 'ZEBRA', 'MERCADO', 'RANKING', 'TEMPORADA'] as const).map(
+                  (cat) => (
+                    <button
+                      key={cat}
+                      type="button"
+                      onClick={() => setNewsFilter(cat)}
+                      className={`px-2.5 py-1.5 text-[11px] font-medium rounded transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                        newsFilter === cat
+                          ? 'bg-amber-500 text-slate-950 font-semibold'
+                          : 'text-slate-400 hover:text-white'
+                      }`}
+                    >
+                      {NEWS_CATEGORY_LABELS[cat]}
+                    </button>
+                  )
+                )}
+              </div>
             </div>
-            <div className="flex flex-wrap items-center gap-1 p-1 bg-[#0B0E14] border border-slate-800 rounded-md">
-              {(['ALL', 'MAJOR', 'ZEBRA', 'MERCADO', 'RANKING', 'TEMPORADA'] as const).map(
-                (cat) => (
-                  <button
-                    key={cat}
-                    onClick={() => setNewsFilter(cat)}
-                    className={`px-2.5 py-1 text-[11px] font-medium rounded transition-colors whitespace-nowrap shrink-0 ${
-                      newsFilter === cat
-                        ? 'bg-amber-500 text-slate-950 font-semibold'
-                        : 'text-slate-400 hover:text-white'
+
+            <div className="divide-y divide-slate-800/80">
+              {filteredNews.length === 0 ? (
+                <div className="p-8 text-center text-xs text-slate-400">
+                  Nenhuma notícia registrada nesta editoria ainda.
+                </div>
+              ) : (
+                filteredNews.slice(0, 8).map((item, idx) => (
+                  <article
+                    key={item.id}
+                    className={`px-4 sm:px-5 py-4 hover:bg-slate-800/20 transition-colors space-y-1 ${
+                      idx === 0 ? 'bg-[#141B28]/60' : ''
                     }`}
                   >
-                    {cat === 'ALL' ? 'Todas' : cat}
-                  </button>
-                )
+                    <div className="flex items-center gap-2 text-[11px] font-mono text-slate-400">
+                      <span className="text-amber-400 font-semibold">
+                        {NEWS_CATEGORY_LABELS[item.category] ?? item.category}
+                      </span>
+                      <span aria-hidden="true">·</span>
+                      <span className="tabular-nums">{formatBrtShort(item.timestamp)}</span>
+                    </div>
+                    <h3
+                      className={`font-semibold text-white leading-snug ${
+                        idx === 0 ? 'text-base sm:text-lg' : 'text-sm sm:text-[15px]'
+                      }`}
+                    >
+                      {item.headline}
+                    </h3>
+                    <p className="text-xs text-slate-400 leading-relaxed">{item.body}</p>
+                  </article>
+                ))
               )}
             </div>
-          </div>
+          </section>
 
-          <div className="divide-y divide-slate-800/70">
-            {filteredNews.length === 0 ? (
-              <div className="p-8 text-center text-xs text-slate-400">
-                Nenhuma manchete registrada nesta categoria ainda.
+          {/* Upcoming Matches Agenda */}
+          <section className="bg-[#111621] border border-slate-800 rounded-md overflow-hidden">
+            <div className="px-4 sm:px-5 py-3.5 border-b border-slate-800 flex flex-wrap items-center justify-between gap-2">
+              <h2 className="font-display text-lg font-bold text-white tracking-wide">
+                Agenda de Confrontos
+              </h2>
+              {nextDailyCup && (
+                <button
+                  type="button"
+                  onClick={() => onNavigate('tournaments')}
+                  className="text-xs font-mono text-amber-400 hover:text-amber-300 transition-colors whitespace-nowrap cursor-pointer"
+                >
+                  Próxima copa: {nextDailyCup.name} · {formatBrtTimeOnly(nextDailyCup.scheduledAt)}
+                </button>
+              )}
+            </div>
+
+            {upcomingMatchesPreview.length === 0 ? (
+              <div className="p-6 text-center text-xs text-slate-400">
+                Novos confrontos sendo sorteados para a próxima rodada.
               </div>
             ) : (
-              filteredNews.slice(0, 10).map((item) => (
-                <article key={item.id} className="p-5 hover:bg-slate-800/20 transition-colors space-y-1.5">
-                  <div className="flex items-center gap-2 text-[11px] font-mono text-slate-400">
-                    <span className="text-amber-400 font-semibold">{item.category}</span>
-                    <span>·</span>
-                    <span>{formatBrtShort(item.timestamp)}</span>
-                  </div>
-                  <h3 className="text-base font-semibold text-white leading-snug">
-                    {item.headline}
-                  </h3>
-                  <p className="text-xs text-slate-400 leading-relaxed">{item.body}</p>
-                </article>
-              ))
+              <div className="divide-y divide-slate-800/80">
+                {upcomingMatchesPreview.map((match) => {
+                  const teamA = teamsMap[match.teamAId];
+                  const teamB = teamsMap[match.teamBId];
+                  return (
+                    <button
+                      key={match.id}
+                      type="button"
+                      onClick={() => onOpenMatch(match.id)}
+                      className="w-full px-4 sm:px-5 py-3 hover:bg-[#161D2B] transition-colors flex items-center justify-between gap-3 text-left cursor-pointer"
+                    >
+                      <div className="flex items-center gap-3 min-w-0">
+                        <span className="font-mono tabular-nums text-xs text-slate-400 w-16 shrink-0">
+                          {formatBrtTimeOnly(match.scheduledAt).replace(' BRT', '')}
+                        </span>
+                        <div className="min-w-0">
+                          <div className="text-sm font-medium text-slate-100 truncate">
+                            {teamA?.name ?? 'TBD'}{' '}
+                            <span className="text-slate-500 text-xs mx-1">vs</span>{' '}
+                            {teamB?.name ?? 'TBD'}
+                          </div>
+                          <div className="text-[11px] font-mono text-slate-500 truncate">
+                            {match.tournamentName} · {match.stageLabel} · {match.format}
+                          </div>
+                        </div>
+                      </div>
+                      <ChevronRight className="w-4 h-4 text-slate-600 shrink-0" />
+                    </button>
+                  );
+                })}
+              </div>
             )}
-          </div>
+          </section>
         </div>
 
-        {/* Right: Top 5 Mundial & Hall da Fama Quick Card */}
+        {/* Right Sidebar: Top 8 VRS + Latest Champions */}
         <div className="lg:col-span-4 space-y-6">
-          <div className="bg-[#121722] border border-slate-800 rounded-lg overflow-hidden">
-            <div className="px-5 py-4 border-b border-slate-800 flex items-center justify-between">
-              <h2 className="text-xl font-display font-bold text-white">
-                Top 8 Ranking VRS
+          <section className="bg-[#111621] border border-slate-800 rounded-md overflow-hidden">
+            <div className="px-4 py-3.5 border-b border-slate-800 flex items-center justify-between gap-2">
+              <h2 className="font-display text-lg font-bold text-white tracking-wide">
+                Ranking Mundial VRS
               </h2>
               <button
+                type="button"
                 onClick={() => onNavigate('ranking')}
-                className="text-xs text-amber-400 hover:text-amber-300 font-medium"
+                className="text-xs text-amber-400 hover:text-amber-300 font-medium whitespace-nowrap cursor-pointer"
               >
-                Ver todos
+                Ver Top 80
               </button>
             </div>
-            <div className="divide-y divide-slate-800/70">
+            <div className="divide-y divide-slate-800/80">
               {world.teams.slice(0, 8).map((team) => (
-                <div
+                <button
                   key={team.id}
-                  className="px-4 py-2.5 flex items-center justify-between gap-3 text-xs"
+                  type="button"
+                  onClick={() => onNavigate('ranking')}
+                  className="w-full px-4 py-2.5 hover:bg-[#161D2B] transition-colors flex items-center justify-between gap-3 text-xs text-left cursor-pointer"
                 >
                   <div className="flex items-center gap-2.5 min-w-0">
-                    <span className="font-mono text-slate-500 w-5 text-right">
-                      #{team.vrsRank}
+                    <span className="font-mono tabular-nums text-slate-500 w-5 text-right shrink-0">
+                      {team.vrsRank}
                     </span>
                     <TeamLogo
                       tag={team.tag}
                       primaryColor={team.primaryColor}
                       secondaryColor={team.secondaryColor}
                       emblemStyle={team.emblemStyle}
-                      size={26}
+                      size={24}
                     />
-                    <span className="font-semibold text-slate-100 truncate">
-                      {team.name}
-                    </span>
+                    <div className="min-w-0">
+                      <div className="font-semibold text-slate-100 truncate">{team.name}</div>
+                      {team.titlesWon > 0 && (
+                        <div className="text-[10px] font-mono text-slate-500">
+                          {team.titlesWon} {team.titlesWon === 1 ? 'título' : 'títulos'}
+                        </div>
+                      )}
+                    </div>
                   </div>
-                  <div className="font-mono text-right shrink-0">
+                  <div className="font-mono tabular-nums text-right shrink-0">
                     <span className="text-white font-semibold">{team.vrsPoints}</span>
                     <span
                       className={`ml-2 text-[11px] ${
@@ -403,31 +789,61 @@ export const HomeView: React.FC<HomeViewProps> = ({
                       {team.vrsDelta >= 0 ? `+${team.vrsDelta}` : team.vrsDelta}
                     </span>
                   </div>
-                </div>
+                </button>
               ))}
             </div>
-          </div>
+          </section>
+
+          {/* Compact Market & Circuit Summary */}
+          <section className="bg-[#111621] border border-slate-800 rounded-md divide-y divide-slate-800/80">
+            <button
+              type="button"
+              onClick={() => onNavigate('market')}
+              className="w-full px-4 py-3.5 hover:bg-[#161D2B] transition-colors flex items-center justify-between gap-3 text-left cursor-pointer"
+            >
+              <div>
+                <div className="text-xs text-slate-400">Janela de Transferências</div>
+                <div className="text-sm font-semibold text-white mt-0.5 font-mono tabular-nums">
+                  {world.freeAgents.length + world.transferListed.length} atletas disponíveis
+                </div>
+              </div>
+              <ChevronRight className="w-4 h-4 text-slate-500 shrink-0" />
+            </button>
+            <button
+              type="button"
+              onClick={() => onNavigate('tournaments')}
+              className="w-full px-4 py-3.5 hover:bg-[#161D2B] transition-colors flex items-center justify-between gap-3 text-left cursor-pointer"
+            >
+              <div>
+                <div className="text-xs text-slate-400">Competições em Disputa</div>
+                <div className="text-sm font-semibold text-white mt-0.5 font-mono tabular-nums">
+                  {world.tournaments.filter((t) => t.status !== 'finished').length} torneios ativos · 80 clubes
+                </div>
+              </div>
+              <ChevronRight className="w-4 h-4 text-slate-500 shrink-0" />
+            </button>
+          </section>
 
           {world.hallOfFame[0] && (
-            <div className="bg-[#121722] border border-slate-800 rounded-lg p-5 space-y-3">
-              <div className="flex items-center gap-2 text-amber-400">
-                <Trophy className="w-4 h-4" />
-                <span className="text-xs font-mono font-semibold">
-                  Último Campeão Eternizado (Temp. {world.hallOfFame[0].seasonNumber})
-                </span>
+            <section className="bg-[#111621] border border-slate-800 rounded-md p-4 space-y-2">
+              <div className="text-xs font-mono text-amber-400 font-semibold">
+                Último Ciclo · Temporada {world.hallOfFame[0].seasonNumber}
               </div>
-              <div className="text-lg font-display font-bold text-white">
-                {world.hallOfFame[0].div1ChampionName} (Div. 1)
+              <div className="text-base font-display font-bold text-white">
+                {world.hallOfFame[0].div1ChampionName}
+                <span className="text-xs font-sans font-normal text-slate-400 ml-2">
+                  Campeão Div. 1
+                </span>
               </div>
               {world.hallOfFame[0].majorChampionName && (
                 <div className="text-xs text-slate-300">
-                  Major Champion: {world.hallOfFame[0].majorChampionName}
+                  Campeão do Major: <span className="text-white font-semibold">{world.hallOfFame[0].majorChampionName}</span>
                 </div>
               )}
-              <div className="text-xs font-mono text-slate-400">
+              <div className="text-xs font-mono tabular-nums text-slate-400">
                 MVP: {world.hallOfFame[0].mvpNickname} [{world.hallOfFame[0].mvpTeamTag}] · Rating {world.hallOfFame[0].mvpRating}
               </div>
-            </div>
+            </section>
           )}
         </div>
       </div>

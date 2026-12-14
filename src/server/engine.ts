@@ -72,7 +72,9 @@ interface PersistentWorld {
   lastTickAt: number;
   lastMarketTickAt: number;
   lastScheduleCheckAt: number;
-  lastDailyCupDateKey: Record<string, string>; // e.g. '09:00' -> '2026-12-12'
+  lastDailyCupDateKey: Record<string, string>; // e.g. '22:Masters' -> '2026-12-12'
+  circuitCycleNumber?: number;
+  nextCircuitCycleAt?: number | null;
   seasonNumber: number;
   seasonStartedAt: number;
   seasonEndsAt: number;
@@ -85,6 +87,101 @@ interface PersistentWorld {
   news: NewsItem[];
   hallOfFame: HallOfFameEntry[];
   adminLogs?: AdminActionLog[];
+}
+
+const DIVISION_CIRCUIT_CONFIG: Record<
+  number,
+  {
+    tier: 'Open' | 'Contender' | 'Brawl' | 'Showdown' | 'Premier';
+    prizePool: number;
+    cities: string[];
+    description: string;
+  }
+> = {
+  5: {
+    tier: 'Open',
+    prizePool: 35000,
+    cities: ['São Paulo', 'Buenos Aires', 'Santiago', 'Bogotá', 'Lima', 'Montevidéu', 'Curitiba', 'Rosário', 'Assunção', 'Quito'],
+    description: 'Etapa sincronizada da Divisão 5: Fase Suíça de 8 clubes (2V classifica / 2D elimina) + Semifinais e Grande Final MD3.',
+  },
+  4: {
+    tier: 'Contender',
+    prizePool: 55000,
+    cities: ['Lisboa', 'Madri', 'Paris', 'Milão', 'Porto', 'Amsterdã', 'Bruxelas', 'Valência', 'Lyon', 'Turim'],
+    description: 'Etapa sincronizada da Divisão 4: Fase Suíça de 8 clubes (2V/2D) + Playoffs Top 4 em MD3 valendo caixa e VRS.',
+  },
+  3: {
+    tier: 'Brawl',
+    prizePool: 80000,
+    cities: ['Varsóvia', 'Praga', 'Bucareste', 'Budapeste', 'Cracóvia', 'Sofia', 'Zagreb', 'Tallin', 'Riga', 'Vilnius'],
+    description: 'Etapa sincronizada da Divisão 3: Fase Suíça de 8 clubes (2V/2D) + Semifinais e Final MD3.',
+  },
+  2: {
+    tier: 'Showdown',
+    prizePool: 135000,
+    cities: ['Belgrado', 'Berlim', 'Viena', 'Hamburgo', 'Zurique', 'Munique', 'Copenhague', 'Oslo', 'Helsinque', 'Atenas'],
+    description: 'Etapa sincronizada da Divisão 2: Fase Suíça de 8 clubes (2V/2D) + Playoffs Top 4 em MD3 rumo à elite e ao RMR.',
+  },
+  1: {
+    tier: 'Premier',
+    prizePool: 190000,
+    cities: ['Estocolmo', 'Dallas', 'Sydney', 'Colônia', 'Londres', 'Seul', 'Tóquio', 'Toronto', 'Melbourne', 'Frankfurt'],
+    description: 'Circuito contínuo da Divisão 1 (Tier-1): Fase Suíça de 8 clubes (2V/2D) + Playoffs Top 4 MD3 entre a elite mundial.',
+  },
+};
+
+function getBrtDayAtHour(baseMs: number, addDays: number, hourBrt: number): number {
+  const shifted = new Date(baseMs + BRT_OFFSET_MS);
+  const utcAtHour = Date.UTC(
+    shifted.getUTCFullYear(),
+    shifted.getUTCMonth(),
+    shifted.getUTCDate() + addDays,
+    hourBrt,
+    0,
+    0,
+    0
+  );
+  return utcAtHour - BRT_OFFSET_MS;
+}
+
+function computeSeasonMajorDates(seasonStartedAt: number, seasonEndsAt: number, now: number) {
+  // Day 5 of the 7-day season at 20:00 BRT -> RMR Play-In
+  // Day 6 of the 7-day season at 20:00 BRT -> Major Championship
+  let rmrAt = getBrtDayAtHour(seasonStartedAt, 5, 20);
+  let majorAt = getBrtDayAtHour(seasonStartedAt, 6, 20);
+  // Ensure RMR is before Major and Major is before season end with margin
+  if (majorAt >= seasonEndsAt - 4 * 60 * 60 * 1000) {
+    majorAt = getBrtDayAtHour(seasonEndsAt, -1, 20);
+    rmrAt = getBrtDayAtHour(seasonEndsAt, -2, 20);
+  }
+  if (rmrAt < now + 15 * 60 * 1000 && seasonEndsAt - now > 30 * 60 * 60 * 1000) {
+    rmrAt = getBrtDayAtHour(now, 1, 20);
+    majorAt = getBrtDayAtHour(now, 2, 20);
+  }
+  return { rmrScheduledAt: rmrAt, majorScheduledAt: majorAt };
+}
+
+function getNextMastersTimestamp(now: number): number {
+  const today22 = getBrtDayAtHour(now, 0, 22);
+  return now < today22 ? today22 : getBrtDayAtHour(now, 1, 22);
+}
+
+function getInterRoundDelayMs(tier: TournamentTier, isPlayoffs: boolean): number {
+  if (tier === 'Major') return isPlayoffs ? 8 * 60 * 1000 : 5 * 60 * 1000;
+  if (tier === 'RMR') return 5 * 60 * 1000;
+  if (tier === 'Masters') return isPlayoffs ? 6 * 60 * 1000 : 4 * 60 * 1000;
+  return isPlayoffs ? 5 * 60 * 1000 : 3 * 60 * 1000;
+}
+
+function shuffleFisherYates<T>(items: T[]): T[] {
+  const arr = [...items];
+  for (let i = arr.length - 1; i > 0; i--) {
+    const j = crypto.randomInt(0, i + 1);
+    const tmp = arr[i];
+    arr[i] = arr[j];
+    arr[j] = tmp;
+  }
+  return arr;
 }
 
 const PRE_MATCH_STANCES: PreMatchStance[] = [
@@ -345,6 +442,16 @@ export class CSWorldEngine {
             parsed.version = 4;
             this.world = parsed;
             this.upgradeWorldToV4(Date.now());
+          }
+          if ((parsed.version ?? 4) < 5) {
+            parsed.version = 5;
+            this.world = parsed;
+            this.upgradeWorldToV5(Date.now());
+          }
+          if ((parsed.version ?? 5) < 6) {
+            parsed.version = 6;
+            this.world = parsed;
+            this.upgradeWorldToV6(Date.now());
             this.saveNow(this.world);
             return this.world;
           }
@@ -373,6 +480,72 @@ export class CSWorldEngine {
     }
     // Backfill Season 0 histories for AI teams so historical titles & placements are visible immediately
     this.seedPriorSeasonHistories(this.world.teams, now);
+  }
+
+  private upgradeWorldToV5(now: number) {
+    const { rmrScheduledAt, majorScheduledAt } = computeSeasonMajorDates(
+      this.world.seasonStartedAt,
+      this.world.seasonEndsAt,
+      now
+    );
+
+    if (this.world.majorDirector.status === 'evaluating') {
+      this.world.majorDirector.rmrScheduledAt = rmrScheduledAt;
+      this.world.majorDirector.scheduledAt = majorScheduledAt;
+      this.world.majorDirector.rationale = `RMR Play-In agendado para ${getBrtParts(rmrScheduledAt).label} e Major Championship para ${getBrtParts(majorScheduledAt).label}.`;
+    } else {
+      this.world.majorDirector.rmrScheduledAt =
+        this.world.majorDirector.rmrScheduledAt ?? rmrScheduledAt;
+      if (!this.world.majorDirector.scheduledAt || this.world.majorDirector.status === 'rmr_live') {
+        this.world.majorDirector.scheduledAt = majorScheduledAt;
+      }
+    }
+
+    // Retire legacy non-cycle upcoming Open/Brawl/Showdown cups cleanly so synchronized 5-division Cycle #1 starts cleanly
+    for (const tour of Object.values(this.world.tournaments)) {
+      if (
+        (tour.tier === 'Open' || tour.tier === 'Brawl' || tour.tier === 'Showdown') &&
+        !tour.cycleNumber &&
+        tour.status === 'upcoming'
+      ) {
+        tour.status = 'finished';
+        tour.finishedAt = now;
+      }
+    }
+
+    this.world.circuitCycleNumber = Math.max(1, this.world.circuitCycleNumber ?? 1);
+    this.world.nextCircuitCycleAt = null;
+
+    const hasCycleTour = Object.values(this.world.tournaments).some(
+      (t) => t.cycleNumber === this.world.circuitCycleNumber && t.status !== 'finished'
+    );
+    if (!hasCycleTour) {
+      this.spawnDivisionCircuitCycle(now, true);
+    }
+  }
+
+  private upgradeWorldToV6(now: number) {
+    // Retire any legacy V4 Open/Brawl/Showdown cups without divisionFilter/cycleNumber so only clean synchronized cycles run
+    const retiredTourIds = new Set<string>();
+    for (const tour of Object.values(this.world.tournaments)) {
+      if (
+        (tour.tier === 'Open' || tour.tier === 'Brawl' || tour.tier === 'Showdown') &&
+        !tour.cycleNumber &&
+        !tour.divisionFilter &&
+        tour.status !== 'finished'
+      ) {
+        tour.status = 'finished';
+        tour.finishedAt = now;
+        retiredTourIds.add(tour.id);
+      }
+    }
+    if (retiredTourIds.size > 0) {
+      for (const m of Object.values(this.world.matches)) {
+        if (retiredTourIds.has(m.tournamentId) && m.status !== 'finished') {
+          delete this.world.matches[m.id];
+        }
+      }
+    }
   }
 
   private seedPriorSeasonHistories(teams: Record<string, Team>, now: number) {
@@ -667,27 +840,34 @@ export class CSWorldEngine {
 
     const seasonStartedAt = now - 20 * 60 * 60 * 1000; // 20h into season 1 so season feels alive immediately
     const seasonEndsAt = seasonStartedAt + SEASON_DURATION_MS;
+    const { rmrScheduledAt, majorScheduledAt } = computeSeasonMajorDates(
+      seasonStartedAt,
+      seasonEndsAt,
+      now
+    );
 
     this.seedPriorSeasonHistories(teams, now);
 
     const world: PersistentWorld = {
-      version: 4,
+      version: 6,
       lastTickAt: now,
       lastMarketTickAt: now,
       lastScheduleCheckAt: now,
       lastDailyCupDateKey: {},
+      circuitCycleNumber: 1,
+      nextCircuitCycleAt: null,
       seasonNumber: 1,
       seasonStartedAt,
       seasonEndsAt,
       majorDirector: {
         status: 'evaluating',
-        scheduledAt: null,
+        rmrScheduledAt,
+        scheduledAt: majorScheduledAt,
         tournamentId: null,
         rmrTournamentId: null,
-        stabilityScore: 71,
+        stabilityScore: 76,
         seasonProgressPct: 12,
-        rationale:
-          'IA Diretora monitorando estabilidade do Top 16 VRS e janela competitiva antes de abrir o Major RMR Play-In da Temporada 1.',
+        rationale: `Major RMR Play-In marcado para ${getBrtParts(rmrScheduledAt).label} e ApexCS Major Championship para ${getBrtParts(majorScheduledAt).label}.`,
         invitedTeamIds: [],
       },
       teams,
@@ -729,27 +909,24 @@ export class CSWorldEngine {
       this.createDivisionLeague(div, now);
     }
 
-    // Seed initial rolling Open + Brawl (Double Elim) + Showdown (16 Swiss + Double Elim) + Masters
-    this.spawnOpenOrBrawlCup('Open', now - 8 * 60 * 1000, true);
-    this.spawnOpenOrBrawlCup('Brawl', now - 3 * 60 * 1000, true);
-    this.spawnShowdownOrMasters('Showdown', now - 4 * 60 * 1000, true);
-    this.spawnShowdownOrMasters('Masters', now + 22 * 60 * 1000, false);
+    // Launch Synchronized Circuit Cycle #1 across all 5 divisions (10 simultaneous 8-team Swiss + Playoffs tournaments = all 80 clubs playing)
+    this.spawnDivisionCircuitCycle(now, true);
     this.ensureLiveAuctions(now);
 
-    // Seed 4 live matches in progress so user immediately sees ticking MR12 matches
+    // Seed live matches in progress so user immediately sees ticking MR12 matches
     this.seedInitialLiveMatches(now);
 
     // Initial News Headlines
     this.pushNews(
       'TEMPORADA',
-      'Temporada 1 da Liga Global 24/7 em andamento nas 5 Divisões',
-      '80 organizações disputam pontos corridos em busca do acesso e de vagas nos torneios de elite do Ranking Mundial VRS.',
+      'Temporada 1 em andamento nas 5 Divisões com Ciclo #1 aberto',
+      'Os 80 clubes disputam as etapas sincronizadas de Open, Contender, Brawl, Showdown e Premier, além do Masters diário às 22:00 BRT.',
       []
     );
     this.pushNews(
       'MAJOR',
-      'IA Diretora inicia monitoramento de estabilidade para o Major',
-      'O algoritmo diretor analisa a convergência do Top 16 e a agenda de Masters para definir autonomamente a abertura das classificatórias do Major.',
+      `Calendário oficial definido: RMR em ${getBrtParts(rmrScheduledAt).label} e Major em ${getBrtParts(majorScheduledAt).label}`,
+      'O Top 12 VRS avança direto ao Major Championship ($1.000.000), enquanto 8 desafiantes disputam a Fase Suíça do RMR Play-In pelas 4 últimas vagas.',
       Object.values(this.world.teams)
         .filter((t) => t.vrsRank <= 4)
         .map((t) => t.id)
@@ -1540,11 +1717,13 @@ export class CSWorldEngine {
     // Dynamic VRS / HLTV Ranking Calculation (with Rivalry +35% bonus)
     const tierWeight: Record<TournamentTier, number> = {
       Open: 0.75,
-      Brawl: 0.9,
+      Contender: 0.85,
+      Brawl: 0.95,
       Divisão: 1.0,
-      Showdown: 1.35,
-      Masters: 1.75,
-      RMR: 1.5,
+      Showdown: 1.3,
+      Premier: 1.55,
+      Masters: 1.85,
+      RMR: 1.6,
       Major: 2.6,
       Scrim: 0,
     };
@@ -1597,11 +1776,17 @@ export class CSWorldEngine {
       match.tournamentTier === 'Major'
         ? 45000
         : match.tournamentTier === 'Masters'
-        ? 18000
+        ? 22000
+        : match.tournamentTier === 'Premier'
+        ? 14000
         : match.tournamentTier === 'RMR'
         ? 12000
         : match.tournamentTier === 'Showdown'
         ? 10000
+        : match.tournamentTier === 'Brawl'
+        ? 7000
+        : match.tournamentTier === 'Contender'
+        ? 5500
         : 4500;
     const mediaBonusW = (winner.hq?.mediaHouse ?? 0) * 3500;
     const mediaBonusL = (loser.hq?.mediaHouse ?? 0) * 3500;
@@ -1979,6 +2164,70 @@ export class CSWorldEngine {
     ];
   }
 
+  private initTop4PlayoffSlots(): BracketSlot[] {
+    return [
+      {
+        slotId: 'SF1',
+        label: 'Semifinal 1',
+        bracketType: 'winner',
+        roundIndex: 0,
+        teamAId: null,
+        teamBId: null,
+        placeholderA: 'Suíça #1',
+        placeholderB: 'Suíça #4',
+        matchId: null,
+        winnerId: null,
+        loserId: null,
+      },
+      {
+        slotId: 'SF2',
+        label: 'Semifinal 2',
+        bracketType: 'winner',
+        roundIndex: 0,
+        teamAId: null,
+        teamBId: null,
+        placeholderA: 'Suíça #2',
+        placeholderB: 'Suíça #3',
+        matchId: null,
+        winnerId: null,
+        loserId: null,
+      },
+      {
+        slotId: 'GF',
+        label: 'Grande Final',
+        bracketType: 'final',
+        roundIndex: 1,
+        teamAId: null,
+        teamBId: null,
+        placeholderA: 'Venc. SF1',
+        placeholderB: 'Venc. SF2',
+        matchId: null,
+        winnerId: null,
+        loserId: null,
+      },
+    ];
+  }
+
+  private seedFourTeamsIntoSlots(tour: Tournament, orderedTeamIds: string[], scheduledAt: number) {
+    const seeds = orderedTeamIds.slice(0, 4);
+    if (seeds.length < 4 || !tour.bracketSlots) {
+      this.spawnNextKnockoutRound(tour, orderedTeamIds, scheduledAt);
+      return;
+    }
+    const pairs: [string, number, number][] = [
+      ['SF1', 0, 3],
+      ['SF2', 1, 2],
+    ];
+    for (const [slotId, idxA, idxB] of pairs) {
+      const slot = tour.bracketSlots.find((s) => s.slotId === slotId);
+      if (slot) {
+        slot.teamAId = seeds[idxA];
+        slot.teamBId = seeds[idxB];
+      }
+    }
+    this.populateAndScheduleReadySlots(tour, scheduledAt);
+  }
+
   private getSlotBracketGroupName(slot: BracketSlot): string {
     if (slot.bracketType === 'final') return 'Grande Final';
     if (slot.slotId.startsWith('WQF')) return 'Quartas Winner';
@@ -2001,7 +2250,9 @@ export class CSWorldEngine {
         const isBigSeries =
           tour.tier === 'Major' ||
           tour.tier === 'Masters' ||
+          tour.tier === 'Premier' ||
           tour.tier === 'Showdown' ||
+          tour.format === 'SwissKnockout' ||
           slot.slotId === 'GF' ||
           slot.slotId === 'WF' ||
           slot.slotId === 'LF';
@@ -2146,7 +2397,7 @@ export class CSWorldEngine {
         return;
     }
 
-    this.populateAndScheduleReadySlots(tour, now + 45 * 1000);
+    this.populateAndScheduleReadySlots(tour, now + getInterRoundDelayMs(tour.tier, true));
   }
 
   private onMatchFinishedInTournament(match: Match, now: number) {
@@ -2175,7 +2426,7 @@ export class CSWorldEngine {
       }
     }
 
-    if (tour.tier === 'RMR') {
+    if (tour.tier === 'RMR' && tour.format !== 'SwissKnockout') {
       const currentBracket = tour.brackets[tour.brackets.length - 1];
       if (!currentBracket) return;
       const allDone = currentBracket.matchIds.every(
@@ -2188,7 +2439,7 @@ export class CSWorldEngine {
       tour.status = 'finished';
       tour.finishedAt = now;
       tour.winnerId = qualifiers[0] ?? null;
-      this.recordTournamentPlacements(tour, now, false);
+      this.recordTournamentPlacements(tour, now, true);
       this.launchMajorAfterRmr(qualifiers, now);
       return;
     }
@@ -2208,7 +2459,7 @@ export class CSWorldEngine {
       if (winners.length === 1) {
         this.crownTournamentChampion(tour, winners[0], now);
       } else {
-        this.spawnNextKnockoutRound(tour, winners, now + 60 * 1000);
+        this.spawnNextKnockoutRound(tour, winners, now + getInterRoundDelayMs(tour.tier, true));
       }
       return;
     }
@@ -2250,8 +2501,9 @@ export class CSWorldEngine {
         const remainingActive = tour.swissTable.filter((s) => !s.qualified && !s.eliminated);
         const maxSwissRounds = winsTarget === 3 ? 5 : 3;
         if (remainingActive.length >= 2 && tour.swissRound < maxSwissRounds) {
-          this.spawnNextSwissRound(tour, now + 45 * 1000);
+          this.spawnNextSwissRound(tour, now + getInterRoundDelayMs(tour.tier, false));
         } else {
+          const qualifyCount = tour.maxTeams <= 8 ? 4 : 8;
           const qualifiers = [...tour.swissTable]
             .sort(
               (a, b) =>
@@ -2260,13 +2512,27 @@ export class CSWorldEngine {
                 a.losses - b.losses ||
                 b.roundDiff - a.roundDiff
             )
-            .slice(0, 8)
+            .slice(0, qualifyCount)
             .map((s) => s.teamId);
 
+          if (tour.tier === 'RMR') {
+            tour.status = 'finished';
+            tour.finishedAt = now;
+            tour.winnerId = qualifiers[0] ?? null;
+            this.recordTournamentPlacements(tour, now, true);
+            this.launchMajorAfterRmr(qualifiers, now);
+            return;
+          }
+
+          const playoffDelay = getInterRoundDelayMs(tour.tier, true);
           if (tour.bracketSlots && tour.bracketSlots.length > 0) {
-            this.seedEightTeamsIntoSlots(tour, qualifiers, now + 60 * 1000);
+            if (qualifyCount === 4) {
+              this.seedFourTeamsIntoSlots(tour, qualifiers, now + playoffDelay);
+            } else {
+              this.seedEightTeamsIntoSlots(tour, qualifiers, now + playoffDelay);
+            }
           } else {
-            this.spawnNextKnockoutRound(tour, qualifiers, now + 60 * 1000);
+            this.spawnNextKnockoutRound(tour, qualifiers, now + playoffDelay);
           }
         }
       } else {
@@ -2281,7 +2547,7 @@ export class CSWorldEngine {
         if (winners.length === 1) {
           this.crownTournamentChampion(tour, winners[0], now);
         } else {
-          this.spawnNextKnockoutRound(tour, winners, now + 60 * 1000);
+          this.spawnNextKnockoutRound(tour, winners, now + getInterRoundDelayMs(tour.tier, true));
         }
       }
     }
@@ -2325,29 +2591,64 @@ export class CSWorldEngine {
         });
       });
     } else if (tour.tier === 'RMR') {
-      const lastBracket = tour.brackets[tour.brackets.length - 1];
-      const qualifiers = new Set(
-        (lastBracket?.matchIds ?? [])
-          .map((id) => this.world.matches[id]?.winnerId)
-          .filter((w): w is string => Boolean(w))
-      );
-      tour.participantIds.forEach((tid) => {
-        if (qualifiers.has(tid)) {
-          placements.set(tid, {
-            placement: 1,
-            label: '1º–8º (Classificado ao Major)',
-            isTitle: false,
-            prize: 0,
-          });
-        } else {
-          placements.set(tid, {
-            placement: 9,
-            label: '9º–16º (Eliminado no RMR)',
-            isTitle: false,
-            prize: 0,
-          });
-        }
-      });
+      if (tour.swissTable.length > 0) {
+        const sortedSwiss = [...tour.swissTable].sort(
+          (a, b) =>
+            Number(b.qualified) - Number(a.qualified) ||
+            b.wins - a.wins ||
+            a.losses - b.losses ||
+            b.roundDiff - a.roundDiff
+        );
+        const qualPrize = Math.round(tour.prizePool / 4);
+        sortedSwiss.forEach((row, idx) => {
+          const isQual = row.qualified || idx < 4;
+          if (isQual) {
+            const topBucket = row.losses === 0;
+            placements.set(row.teamId, {
+              placement: topBucket ? 1 : 3,
+              label: topBucket
+                ? `1º–2º (Classificado ao Major · ${row.wins}V-${row.losses}D)`
+                : `3º–4º (Classificado ao Major · ${row.wins}V-${row.losses}D)`,
+              isTitle: false,
+              prize: qualPrize,
+            });
+          } else {
+            const wonOne = row.wins >= 1;
+            placements.set(row.teamId, {
+              placement: wonOne ? 5 : 7,
+              label: wonOne
+                ? `5º–6º (Eliminado no RMR · ${row.wins}V-${row.losses}D)`
+                : `7º–8º (Eliminado no RMR · ${row.wins}V-${row.losses}D)`,
+              isTitle: false,
+              prize: 0,
+            });
+          }
+        });
+      } else {
+        const lastBracket = tour.brackets[tour.brackets.length - 1];
+        const qualifiers = new Set(
+          (lastBracket?.matchIds ?? [])
+            .map((id) => this.world.matches[id]?.winnerId)
+            .filter((w): w is string => Boolean(w))
+        );
+        tour.participantIds.forEach((tid) => {
+          if (qualifiers.has(tid)) {
+            placements.set(tid, {
+              placement: 1,
+              label: '1º–4º (Classificado ao Major)',
+              isTitle: false,
+              prize: Math.round(tour.prizePool / 4),
+            });
+          } else {
+            placements.set(tid, {
+              placement: 5,
+              label: '5º–8º (Eliminado no RMR)',
+              isTitle: false,
+              prize: 0,
+            });
+          }
+        });
+      }
     } else {
       // Cup / Playoffs / DoubleElim / SwissKnockout
       if (tour.winnerId) {
@@ -2481,12 +2782,18 @@ export class CSWorldEngine {
               a.losses - b.losses ||
               b.roundDiff - a.roundDiff
           );
-        const startRank = Math.max(9, placements.size + 1);
+        const startRank = tour.maxTeams <= 8 ? Math.max(5, placements.size + 1) : Math.max(9, placements.size + 1);
         remainingSwiss.forEach((row, idx) => {
           const rank = startRank + idx;
+          const label =
+            tour.maxTeams <= 8
+              ? row.wins >= 1
+                ? `5º–6º (${row.wins}V-${row.losses}D Suíça)`
+                : `7º–8º (${row.wins}V-${row.losses}D Suíça)`
+              : `${rank}º (${row.wins}V-${row.losses}D Suíça)`;
           placements.set(row.teamId, {
-            placement: rank,
-            label: `${rank}º (${row.wins}V-${row.losses}D Suíça)`,
+            placement: tour.maxTeams <= 8 ? (row.wins >= 1 ? 5 : 7) : rank,
+            label,
             isTitle: false,
             prize: 0,
           });
@@ -2536,7 +2843,16 @@ export class CSWorldEngine {
     if (champ) {
       champ.titlesWon += 1;
       champ.cash += Math.round(tour.prizePool * 0.55);
-      champ.vrsPoints += tour.tier === 'Major' ? 140 : tour.tier === 'Masters' ? 65 : 25;
+      champ.vrsPoints +=
+        tour.tier === 'Major'
+          ? 140
+          : tour.tier === 'Masters'
+          ? 70
+          : tour.tier === 'Premier'
+          ? 45
+          : tour.tier === 'Showdown'
+          ? 35
+          : 25;
       this.recomputeVrsRanks();
       this.pushNews(
         tour.tier === 'Major' ? 'MAJOR' : 'RANKING',
@@ -2605,8 +2921,8 @@ export class CSWorldEngine {
     }
 
     const pairs: [string, string][] = [];
-    if (tour.swissRound === 1 && active.length >= 16) {
-      // Classic Swiss Round 1 seeding: 1v9, 2v10, ..., 8v16
+    if (tour.swissRound === 1 && active.length >= 8) {
+      // Classic Swiss Round 1 seeding: 1v5..4v8 (8 teams) or 1v9..8v16 (16 teams)
       const half = Math.floor(active.length / 2);
       for (let i = 0; i < half; i++) {
         pairs.push([active[i].teamId, active[i + half].teamId]);
@@ -2630,17 +2946,27 @@ export class CSWorldEngine {
       }
     }
 
+    const winsTarget = tour.winsToQualify ?? 3;
+    const lossesTarget = tour.lossesToEliminate ?? 3;
     const matchIds: string[] = [];
     for (const [teamAId, teamBId] of pairs) {
       const recA = tour.swissTable.find((s) => s.teamId === teamAId);
       const bucketTag = recA ? `${recA.wins}-${recA.losses}` : `R${tour.swissRound}`;
-      const isDecisive = recA && (recA.wins === 2 || recA.losses === 2);
+      let useMd3 = false;
+      if (tour.matchFormat === 'MD3') {
+        if (tour.tier === 'Major' || tour.tier === 'Masters' || tour.tier === 'RMR') {
+          useMd3 = Boolean(recA && (recA.wins === winsTarget - 1 || recA.losses === lossesTarget - 1));
+        } else {
+          // 8-team synchronized division cycle Swiss: R1 & R2 MD1, R3 (1-1 decisive) MD3
+          useMd3 = tour.swissRound >= 3 || Boolean(recA && recA.wins === 1 && recA.losses === 1);
+        }
+      }
       const m = this.buildMatchObject({
         tournamentId: tour.id,
         tournamentName: tour.name,
         tournamentTier: tour.tier,
         stageLabel: `Suíça R${tour.swissRound} (${bucketTag})`,
-        format: isDecisive && tour.matchFormat === 'MD3' ? 'MD3' : 'MD1',
+        format: useMd3 ? 'MD3' : 'MD1',
         teamAId,
         teamBId,
         scheduledAt,
@@ -2651,57 +2977,145 @@ export class CSWorldEngine {
     tour.brackets.push({ name: `Suíça R${tour.swissRound}`, matchIds });
   }
 
-  private spawnOpenOrBrawlCup(tier: 'Open' | 'Brawl', scheduledAt: number, startNow: boolean, dailyHour?: number) {
-    const candidates = Object.values(this.world.teams)
-      .filter((t) => (tier === 'Open' ? t.division >= 3 : t.division >= 2))
-      .sort(() => Math.random() - 0.5);
-    const humanTeams = Object.values(this.world.teams).filter((t) => t.isHuman);
-    const selected = Array.from(new Set([...humanTeams.slice(0, 2), ...candidates])).slice(0, 8);
-    if (selected.length < 8) return;
+  private spawnDivisionCircuitCycle(now: number, startNow: boolean) {
+    const cycleNum = Math.max(1, this.world.circuitCycleNumber ?? 1);
+    const scheduledAt = startNow ? now : now + 60 * 1000;
 
-    const brt = getBrtParts(scheduledAt);
+    // Protect teams currently active or about to play in Masters, RMR, or Major from double-booking
+    const majorOrMastersBusy = Object.values(this.world.tournaments).some(
+      (t) =>
+        (t.tier === 'Masters' || t.tier === 'Major') &&
+        (t.status === 'live' || (t.status === 'upcoming' && t.scheduledAt - now <= 45 * 60 * 1000))
+    );
+
+    const spawned: Tournament[] = [];
+    for (let div = 1; div <= 5; div++) {
+      if (div === 1 && majorOrMastersBusy) continue;
+      const cfg = DIVISION_CIRCUIT_CONFIG[div];
+      if (!cfg) continue;
+
+      const divTeams = Object.values(this.world.teams).filter((t) => t.division === div);
+      if (divTeams.length < 16) continue;
+
+      const shuffled = shuffleFisherYates(divTeams);
+      const groups = [shuffled.slice(0, 8), shuffled.slice(8, 16)];
+
+      groups.forEach((group, gIdx) => {
+        const cityIdx = ((cycleNum - 1) * 2 + gIdx) % cfg.cities.length;
+        const cityName = cfg.cities[cityIdx];
+        const orderedByVrs = [...group].sort((a, b) => a.vrsRank - b.vrsRank);
+        const tourId = uid(`${cfg.tier.toLowerCase()}_c${cycleNum}_${gIdx}`);
+
+        const tour: Tournament = {
+          id: tourId,
+          name: `${cfg.tier} ${cityName} #${cycleNum}`,
+          tier: cfg.tier,
+          format: 'SwissKnockout',
+          matchFormat: 'MD3',
+          status: startNow ? 'live' : 'upcoming',
+          divisionFilter: div,
+          cycleNumber: cycleNum,
+          maxTeams: 8,
+          prizePool: cfg.prizePool,
+          scheduledAt,
+          startedAt: startNow ? scheduledAt : null,
+          finishedAt: null,
+          participantIds: orderedByVrs.map((t) => t.id),
+          swissTable: orderedByVrs.map((t) => ({
+            teamId: t.id,
+            wins: 0,
+            losses: 0,
+            roundDiff: 0,
+            eliminated: false,
+            qualified: false,
+          })),
+          swissRound: 0,
+          winsToQualify: 2,
+          lossesToEliminate: 2,
+          hasDoubleElim: false,
+          bracketSlots: this.initTop4PlayoffSlots(),
+          brackets: [],
+          winnerId: null,
+          description: cfg.description,
+        };
+
+        if (startNow) {
+          this.spawnNextSwissRound(tour, scheduledAt);
+        }
+        this.world.tournaments[tourId] = tour;
+        spawned.push(tour);
+      });
+    }
+
+    if (spawned.length > 0 && !startNow) {
+      this.pushNews(
+        'TEMPORADA',
+        `Ciclo #${cycleNum} aberto nas 5 Divisões (${spawned.length} campeonatos sincronizados)`,
+        'Todas as organizações já receberam novos adversários na Fase Suíça (2V/2D) rumo aos Playoffs MD3.',
+        [],
+        now
+      );
+    }
+    return spawned;
+  }
+
+  private spawnDivisionSingleTournament(
+    tier: 'Open' | 'Contender' | 'Brawl' | 'Showdown' | 'Premier',
+    scheduledAt: number,
+    startNow: boolean
+  ) {
+    const divEntry = Object.entries(DIVISION_CIRCUIT_CONFIG).find(([, c]) => c.tier === tier);
+    const div = divEntry ? Number(divEntry[0]) : 5;
+    const cfg = DIVISION_CIRCUIT_CONFIG[div];
+    const divTeams = shuffleFisherYates(
+      Object.values(this.world.teams).filter((t) => t.division === div)
+    ).slice(0, 8);
+    if (divTeams.length < 8) return null;
+
+    const ordered = [...divTeams].sort((a, b) => a.vrsRank - b.vrsRank);
+    const city = cfg.cities[crypto.randomInt(0, cfg.cities.length)];
     const tourId = uid(tier.toLowerCase());
-    const name =
-      tier === 'Open'
-        ? dailyHour !== undefined
-          ? `Copa Fixa Open ${String(dailyHour).padStart(2, '0')}h BRT`
-          : `Open Sprint #${brt.hour}${String(brt.minute).padStart(2, '0')}`
-        : dailyHour !== undefined
-        ? `Copa Fixa Brawl ${String(dailyHour).padStart(2, '0')}h BRT`
-        : `Brawl Blitz #${brt.hour}${String(brt.minute).padStart(2, '0')}`;
-
-    const isDoubleElim = tier === 'Brawl';
     const tour: Tournament = {
       id: tourId,
-      name,
+      name: `${tier} ${city} Especial`,
       tier,
-      format: isDoubleElim ? 'DoubleElim' : 'Knockout',
-      matchFormat: 'MD1',
+      format: 'SwissKnockout',
+      matchFormat: 'MD3',
       status: startNow ? 'live' : 'upcoming',
+      divisionFilter: div,
       maxTeams: 8,
-      prizePool: tier === 'Open' ? 35000 : 75000,
+      prizePool: cfg.prizePool,
       scheduledAt,
       startedAt: startNow ? scheduledAt : null,
       finishedAt: null,
-      participantIds: selected.map((t) => t.id),
-      swissTable: [],
+      participantIds: ordered.map((t) => t.id),
+      swissTable: ordered.map((t) => ({
+        teamId: t.id,
+        wins: 0,
+        losses: 0,
+        roundDiff: 0,
+        eliminated: false,
+        qualified: false,
+      })),
       swissRound: 0,
-      hasDoubleElim: isDoubleElim,
-      bracketSlots: isDoubleElim ? this.initDoubleElimSlots('Seed') : this.initSingleElimSlots(),
+      winsToQualify: 2,
+      lossesToEliminate: 2,
+      hasDoubleElim: false,
+      bracketSlots: this.initTop4PlayoffSlots(),
       brackets: [],
       winnerId: null,
-      description:
-        tier === 'Open'
-          ? 'Torneio rápido e aberto em chave eliminatória simples (MD1) para times em ascensão acumularem caixa e VRS.'
-          : 'Série contínua 24/7 em Chaveamento Duplo completo (Chave Winner, Chave Lower e Grande Final MD3).',
-      isFixedDaily: dailyHour !== undefined,
-      dailyHourBrt: dailyHour,
+      description: cfg.description,
     };
 
     if (startNow) {
-      this.seedEightTeamsIntoSlots(tour, tour.participantIds, scheduledAt);
+      this.spawnNextSwissRound(tour, scheduledAt);
     }
     this.world.tournaments[tourId] = tour;
+    return tour;
+  }
+
+  private spawnOpenOrBrawlCup(tier: 'Open' | 'Brawl', scheduledAt: number, startNow: boolean, _dailyHour?: number) {
+    this.spawnDivisionSingleTournament(tier, scheduledAt, startNow);
   }
 
   private spawnShowdownOrMasters(
@@ -2710,23 +3124,25 @@ export class CSWorldEngine {
     startNow: boolean,
     dailyHour?: number
   ) {
+    if (tier === 'Showdown') {
+      this.spawnDivisionSingleTournament('Showdown', scheduledAt, startNow);
+      return;
+    }
+
     const sorted = Object.values(this.world.teams).sort((a, b) => a.vrsRank - b.vrsRank);
-    const slice = tier === 'Masters' ? sorted.slice(0, 16) : sorted.slice(8, 24);
-    const tourId = uid(tier.toLowerCase());
-    const name =
-      tier === 'Masters'
-        ? `Masters Nightly ${dailyHour ? `${dailyHour}h BRT` : 'Elite'}`
-        : `Showdown Prime ${dailyHour ? `${dailyHour}h BRT` : 'Series'}`;
+    const slice = sorted.slice(0, 16);
+    const tourId = uid('masters');
+    const name = `ApexCS Masters ${dailyHour ? `${dailyHour}h BRT` : 'Elite'}`;
 
     const tour: Tournament = {
       id: tourId,
       name,
-      tier,
+      tier: 'Masters',
       format: 'SwissKnockout',
       matchFormat: 'MD3',
       status: startNow ? 'live' : 'upcoming',
       maxTeams: 16,
-      prizePool: tier === 'Masters' ? 220000 : 135000,
+      prizePool: 350000,
       scheduledAt,
       startedAt: startNow ? scheduledAt : null,
       finishedAt: null,
@@ -2747,9 +3163,7 @@ export class CSWorldEngine {
       brackets: [],
       winnerId: null,
       description:
-        tier === 'Masters'
-          ? 'Torneio diário para o Top 16 VRS: Fase Suíça (3 vitórias classifica / 3 derrotas elimina) + Playoffs Winner & Lower MD3.'
-          : 'Competição para 16 equipes em Fase Suíça (3V classifica / 3D elimina) avançando ao chaveamento Winner & Lower MD3.',
+        'Evento nobre diário (22:00 BRT) reunindo o Top 16 do Ranking Mundial VRS: Fase Suíça (3V/3D) + Playoffs Winner & Lower MD3.',
       isFixedDaily: dailyHour !== undefined,
       dailyHourBrt: dailyHour,
     };
@@ -2758,6 +3172,79 @@ export class CSWorldEngine {
       this.spawnNextSwissRound(tour, scheduledAt);
     }
     this.world.tournaments[tourId] = tour;
+  }
+
+  private spawnRmrPlayInSwiss(scheduledAt: number, startNow: boolean, now: number, labelSuffix = '') {
+    const sortedVrs = Object.values(this.world.teams).sort((a, b) => a.vrsRank - b.vrsRank);
+    const directTop12Ids = new Set(sortedVrs.slice(0, 12).map((t) => t.id));
+    const vrs13to16 = sortedVrs.slice(12, 16);
+    const humanChallengers = sortedVrs.filter(
+      (t) => t.isHuman && !directTop12Ids.has(t.id) && !vrs13to16.some((v) => v.id === t.id)
+    );
+    const divChallengers = sortedVrs.filter(
+      (t) => t.division >= 2 && !directTop12Ids.has(t.id) && !vrs13to16.some((v) => v.id === t.id)
+    );
+    const rmrTeams = Array.from(
+      new Set([
+        ...vrs13to16.map((t) => t.id),
+        ...humanChallengers.map((t) => t.id),
+        ...divChallengers.map((t) => t.id),
+      ])
+    ).slice(0, 8);
+
+    const rmrId = uid('rmr');
+    const rmrTour: Tournament = {
+      id: rmrId,
+      name: `Major RMR Play-In${labelSuffix} — Temp. ${this.world.seasonNumber}`,
+      tier: 'RMR',
+      format: 'SwissKnockout',
+      matchFormat: 'MD3',
+      status: startNow ? 'live' : 'upcoming',
+      maxTeams: 8,
+      prizePool: 160000,
+      scheduledAt,
+      startedAt: startNow ? now : null,
+      finishedAt: null,
+      participantIds: rmrTeams,
+      swissTable: rmrTeams.map((teamId) => ({
+        teamId,
+        wins: 0,
+        losses: 0,
+        roundDiff: 0,
+        eliminated: false,
+        qualified: false,
+      })),
+      swissRound: 0,
+      winsToQualify: 2,
+      lossesToEliminate: 2,
+      hasDoubleElim: false,
+      bracketSlots: [],
+      brackets: [],
+      winnerId: null,
+      description:
+        'Classificatória RMR Play-In em Fase Suíça de 8 clubes (2 vitórias classifica ao Major / 2 derrotas elimina, jogos decisivos em MD3).',
+    };
+
+    if (startNow) {
+      this.spawnNextSwissRound(rmrTour, scheduledAt);
+    }
+    this.world.tournaments[rmrId] = rmrTour;
+    this.world.majorDirector = {
+      ...this.world.majorDirector,
+      status: 'rmr_live',
+      rmrScheduledAt: scheduledAt,
+      rmrTournamentId: rmrId,
+      invitedTeamIds: Array.from(directTop12Ids),
+      rationale: `Major RMR Play-In em Fase Suíça (2V/2D) valendo as 4 últimas vagas ao lado do Top 12 VRS.`,
+    };
+    this.pushNews(
+      'MAJOR',
+      `RMR PLAY-IN ABERTO! 8 desafiantes na Fase Suíça por 4 vagas no Major (Temp. ${this.world.seasonNumber})`,
+      'O Top 12 VRS já está garantido. Quem alcançar 2 vitórias na Suíça do RMR garante vaga no Major Championship de $1.000.000.',
+      rmrTeams.slice(0, 6),
+      now
+    );
+    return rmrTour;
   }
 
   private seedInitialLiveMatches(now: number) {
@@ -2813,13 +3300,15 @@ export class CSWorldEngine {
         } else if (tour.format === 'SwissKnockout' && tour.brackets.length === 0) {
           this.spawnNextSwissRound(tour, now);
         }
-        this.pushNews(
-          tour.tier === 'Major' ? 'MAJOR' : 'RANKING',
-          `${tour.name} acaba de começar ao vivo!`,
-          `${tour.participantIds.length} equipes entram no servidor disputando $${tour.prizePool.toLocaleString('pt-BR')} em premiação.`,
-          tour.participantIds.slice(0, 4),
-          now
-        );
+        if (!tour.cycleNumber || tour.tier === 'Major' || tour.tier === 'RMR' || tour.tier === 'Masters') {
+          this.pushNews(
+            tour.tier === 'Major' || tour.tier === 'RMR' ? 'MAJOR' : 'RANKING',
+            `${tour.name} acaba de começar ao vivo!`,
+            `${tour.participantIds.length} equipes entram no servidor disputando $${tour.prizePool.toLocaleString('pt-BR')} em premiação.`,
+            tour.participantIds.slice(0, 4),
+            now
+          );
+        }
         this.dirty = true;
       }
     }
@@ -2997,7 +3486,11 @@ export class CSWorldEngine {
     }
 
     const invited = Array.from(invitedSet);
-    const majorStart = now + 10 * 60 * 1000;
+    const plannedMajor = this.world.majorDirector.scheduledAt;
+    const majorStart =
+      typeof plannedMajor === 'number' && plannedMajor > now + 5 * 60 * 1000
+        ? plannedMajor
+        : now + 10 * 60 * 1000;
     const tourId = uid('major');
 
     const majorTour: Tournament = {
@@ -3029,7 +3522,7 @@ export class CSWorldEngine {
       brackets: [],
       winnerId: null,
       description:
-        'O maior campeonato da temporada (Top 12 VRS + 4 classificados do RMR Play-In): Fase Suíça (3V/3D) + Winner & Lower MD3.',
+        'O maior campeonato da temporada (Top 12 VRS + 4 classificados do RMR Play-In): Fase Suíça (3V/3D) + Playoffs Winner & Lower MD3 em Palco LAN.',
     };
 
     this.world.tournaments[tourId] = majorTour;
@@ -3038,7 +3531,7 @@ export class CSWorldEngine {
       status: 'scheduled',
       scheduledAt: majorStart,
       tournamentId: tourId,
-      rationale: `RMR Play-In encerrado! Top 12 VRS e os 4 campeões do RMR confirmados no Major Championship (${getBrtParts(majorStart).label}).`,
+      rationale: `RMR Play-In encerrado! Top 12 VRS e os 4 classificados do RMR confirmados no Major Championship (${getBrtParts(majorStart).label}).`,
       invitedTeamIds: invited,
     };
 
@@ -3046,7 +3539,7 @@ export class CSWorldEngine {
     this.pushNews(
       'MAJOR',
       `MAJOR CONFIRMADO: Top 12 VRS + [${qTags}] fecham o elenco da Temporada ${this.world.seasonNumber}!`,
-      `Com o fim do RMR Play-In, o servidor abre contagem regressiva para o torneio de $1.000.000 em Palco LAN e Roster Lock oficial.`,
+      `Com o fim do RMR Play-In, começa a contagem regressiva para o torneio de $1.000.000 em Palco LAN (${getBrtParts(majorStart).label}) com Roster Lock oficial.`,
       invited.slice(0, 6),
       now
     );
@@ -3056,42 +3549,39 @@ export class CSWorldEngine {
   private runTournamentSchedulerAndDirector(now: number) {
     const brt = getBrtParts(now);
 
-    // Fixed daily cups in Horário de Brasília (UTC-3)
-    const fixedSchedule: {
-      hour: number;
-      tier: 'Open' | 'Brawl' | 'Showdown' | 'Masters';
-    }[] = [
-      { hour: 2, tier: 'Open' },
-      { hour: 9, tier: 'Open' },
-      { hour: 14, tier: 'Brawl' },
-      { hour: 19, tier: 'Showdown' },
-      { hour: 22, tier: 'Masters' },
-    ];
-
-    for (const slot of fixedSchedule) {
-      const slotKey = `${slot.hour}:${slot.tier}`;
-      if (brt.hour === slot.hour && this.world.lastDailyCupDateKey[slotKey] !== brt.dateKey) {
-        this.world.lastDailyCupDateKey[slotKey] = brt.dateKey;
-        if (slot.tier === 'Open' || slot.tier === 'Brawl') {
-          this.spawnOpenOrBrawlCup(slot.tier, now + 2 * 60 * 1000, false, slot.hour);
-        } else {
-          this.spawnShowdownOrMasters(slot.tier, now + 3 * 60 * 1000, false, slot.hour);
-        }
+    // 1. Daily ApexCS Masters — 1x per day at 22:00 BRT (Top 16 VRS)
+    const mastersKey = `22:Masters`;
+    if (brt.hour === 22 && this.world.lastDailyCupDateKey[mastersKey] !== brt.dateKey) {
+      this.world.lastDailyCupDateKey[mastersKey] = brt.dateKey;
+      const majorLiveOrSoon = Object.values(this.world.tournaments).some(
+        (t) =>
+          t.tier === 'Major' &&
+          (t.status === 'live' || (t.status === 'upcoming' && t.scheduledAt - now <= 2 * 60 * 60 * 1000))
+      );
+      if (!majorLiveOrSoon) {
+        this.spawnShowdownOrMasters('Masters', now + 3 * 60 * 1000, false, 22);
         this.dirty = true;
       }
     }
 
-    // Keep 24/7 Open & Brawl continuous ecosystem running
-    const activeOpenBrawl = Object.values(this.world.tournaments).filter(
-      (t) => (t.tier === 'Open' || t.tier === 'Brawl') && t.status !== 'finished'
+    // 2. Synchronized 5-Division Circuit Cycles (10 simultaneous 8-team Swiss + Playoffs tournaments)
+    const currentCycle = Math.max(1, this.world.circuitCycleNumber ?? 1);
+    const activeCycleTours = Object.values(this.world.tournaments).filter(
+      (t) => t.cycleNumber === currentCycle && t.status !== 'finished'
     );
-    if (activeOpenBrawl.length < 2) {
-      const nextTier: 'Open' | 'Brawl' = Math.random() < 0.5 ? 'Open' : 'Brawl';
-      this.spawnOpenOrBrawlCup(nextTier, now + 6 * 60 * 1000, false);
-      this.dirty = true;
+    if (activeCycleTours.length === 0) {
+      if (!this.world.nextCircuitCycleAt) {
+        this.world.nextCircuitCycleAt = now + 10 * 60 * 1000; // 10-minute tactical & transfer window between synchronized cycles
+        this.dirty = true;
+      } else if (now >= this.world.nextCircuitCycleAt) {
+        this.world.circuitCycleNumber = currentCycle + 1;
+        this.world.nextCircuitCycleAt = null;
+        this.spawnDivisionCircuitCycle(now, false);
+        this.dirty = true;
+      }
     }
 
-    // AI Event Director for the Major RMR Play-In -> Major Championship
+    // 3. Fixed-Schedule RMR Play-In (Day 5 at 20:00 BRT) -> Major Championship (Day 6 at 20:00 BRT)
     const totalSpan = Math.max(1, this.world.seasonEndsAt - this.world.seasonStartedAt);
     const progress = clamp((now - this.world.seasonStartedAt) / totalSpan, 0, 1);
     const progressPct = Math.round(progress * 100);
@@ -3109,69 +3599,16 @@ export class CSWorldEngine {
     this.world.majorDirector.seasonProgressPct = progressPct;
     this.world.majorDirector.stabilityScore = stability;
 
-    if (this.world.majorDirector.status === 'evaluating') {
-      const mastersLive = Object.values(this.world.tournaments).some(
-        (t) => t.tier === 'Masters' && t.status === 'live'
-      );
-      if (progressPct >= 10 && stability >= 62 && !mastersLive) {
-        const sortedVrs = Object.values(this.world.teams).sort((a, b) => a.vrsRank - b.vrsRank);
-        const directTop12Ids = new Set(sortedVrs.slice(0, 12).map((t) => t.id));
-        const vrs13to16 = sortedVrs.slice(12, 16);
-        const humanChallengers = sortedVrs.filter(
-          (t) => t.isHuman && !directTop12Ids.has(t.id) && !vrs13to16.some((v) => v.id === t.id)
-        );
-        const divChallengers = sortedVrs.filter(
-          (t) => t.division >= 2 && !directTop12Ids.has(t.id) && !vrs13to16.some((v) => v.id === t.id)
-        );
-        const rmrTeams = Array.from(
-          new Set([
-            ...vrs13to16.map((t) => t.id),
-            ...humanChallengers.map((t) => t.id),
-            ...divChallengers.map((t) => t.id),
-          ])
-        ).slice(0, 8);
+    if (!this.world.majorDirector.rmrScheduledAt || !this.world.majorDirector.scheduledAt) {
+      const dates = computeSeasonMajorDates(this.world.seasonStartedAt, this.world.seasonEndsAt, now);
+      this.world.majorDirector.rmrScheduledAt = this.world.majorDirector.rmrScheduledAt ?? dates.rmrScheduledAt;
+      this.world.majorDirector.scheduledAt = this.world.majorDirector.scheduledAt ?? dates.majorScheduledAt;
+    }
 
-        const rmrStart = now + 3 * 60 * 1000;
-        const rmrId = uid('rmr');
-        const rmrTour: Tournament = {
-          id: rmrId,
-          name: `Major RMR Play-In — Temp. ${this.world.seasonNumber}`,
-          tier: 'RMR',
-          format: 'Knockout',
-          matchFormat: 'MD3',
-          status: 'upcoming',
-          maxTeams: 8,
-          prizePool: 160000,
-          scheduledAt: rmrStart,
-          startedAt: null,
-          finishedAt: null,
-          participantIds: rmrTeams,
-          swissTable: [],
-          swissRound: 0,
-          hasDoubleElim: false,
-          brackets: [],
-          winnerId: null,
-          description:
-            'Classificatória RMR Play-In (8 equipes, 4 séries decisivas MD3): os 4 vencedores garantem vaga direta ao lado do Top 12 VRS no Major Championship!',
-        };
-        this.world.tournaments[rmrId] = rmrTour;
-        this.world.majorDirector = {
-          status: 'rmr_live',
-          scheduledAt: rmrStart,
-          tournamentId: null,
-          rmrTournamentId: rmrId,
-          stabilityScore: stability,
-          seasonProgressPct: progressPct,
-          rationale: `Estabilidade VRS (${stability}%) atingida. IA Diretora abriu o Major RMR Play-In valendo as 4 últimas vagas para o Major!`,
-          invitedTeamIds: Array.from(directTop12Ids),
-        };
-        this.pushNews(
-          'MAJOR',
-          `RMR PLAY-IN CONVOCADO! 4 vagas abertas para o Major da Temporada ${this.world.seasonNumber}`,
-          `O Top 12 VRS já está garantido, enquanto 8 desafiantes (#13–#16 VRS e destaques das divisões) disputam 4 séries decisivas MD3 pelo sonho do Major.`,
-          rmrTeams.slice(0, 6),
-          now
-        );
+    if (this.world.majorDirector.status === 'evaluating') {
+      const rmrAt = this.world.majorDirector.rmrScheduledAt!;
+      if (now >= rmrAt - 3 * 60 * 1000) {
+        this.spawnRmrPlayInSwiss(Math.max(now + 60 * 1000, rmrAt), false, now);
         this.dirty = true;
       }
     } else if (
@@ -3478,13 +3915,16 @@ export class CSWorldEngine {
     this.world.seasonNumber = prevSeason + 1;
     this.world.seasonStartedAt = now;
     this.world.seasonEndsAt = now + SEASON_DURATION_MS;
+    const nextDates = computeSeasonMajorDates(this.world.seasonStartedAt, this.world.seasonEndsAt, now);
     this.world.majorDirector = {
       status: 'evaluating',
-      scheduledAt: null,
+      rmrScheduledAt: nextDates.rmrScheduledAt,
+      scheduledAt: nextDates.majorScheduledAt,
       tournamentId: null,
-      stabilityScore: 60,
+      rmrTournamentId: null,
+      stabilityScore: 70,
       seasonProgressPct: 0,
-      rationale: `IA Diretora iniciando avaliação da Temporada ${this.world.seasonNumber}.`,
+      rationale: `Temporada ${this.world.seasonNumber}: RMR Play-In em ${getBrtParts(nextDates.rmrScheduledAt).label} e Major Championship em ${getBrtParts(nextDates.majorScheduledAt).label}.`,
       invitedTeamIds: [],
     };
 
@@ -3573,6 +4013,9 @@ export class CSWorldEngine {
       seasonStartedAt: this.world.seasonStartedAt,
       seasonEndsAt: this.world.seasonEndsAt,
       roundDurationMs: ROUND_DURATION_MS,
+      circuitCycleNumber: this.world.circuitCycleNumber ?? 1,
+      nextCircuitCycleAt: this.world.nextCircuitCycleAt ?? null,
+      nextMastersAt: getNextMastersTimestamp(now),
       majorDirector: this.world.majorDirector,
       teams: Object.values(this.world.teams).sort((a, b) => a.vrsRank - b.vrsRank),
       freeAgents,
@@ -4096,8 +4539,11 @@ export class CSWorldEngine {
     if (!tour) throw new Error('Torneio não encontrado.');
     if (tour.status !== 'upcoming') throw new Error('As inscrições para este torneio já encerraram.');
     if (tour.participantIds.includes(team.id)) throw new Error('Seu time já está inscrito neste torneio.');
-    if (tour.tier === 'Major' || tour.tier === 'Masters') {
+    if (tour.tier === 'Major' || tour.tier === 'Masters' || tour.tier === 'RMR') {
       throw new Error('Este torneio é exclusivo por convite direto do Ranking Mundial VRS.');
+    }
+    if (tour.divisionFilter && team.division !== tour.divisionFilter) {
+      throw new Error(`Este campeonato é exclusivo da Divisão ${tour.divisionFilter}. Seu clube está na Divisão ${team.division}.`);
     }
     if (tour.participantIds.length >= tour.maxTeams) {
       const aiIdx = tour.participantIds.findIndex((id) => !this.world.teams[id]?.isHuman);
@@ -4723,53 +5169,18 @@ export class CSWorldEngine {
 
   public adminSpawnTournament(
     adminEmail: string,
-    tier: 'Open' | 'Brawl' | 'Showdown' | 'Masters' | 'RMR',
+    tier: 'Open' | 'Contender' | 'Brawl' | 'Showdown' | 'Premier' | 'Masters' | 'RMR',
     startNow: boolean
   ) {
     const now = Date.now();
     const scheduledAt = startNow ? now : now + 2 * 60 * 1000;
 
-    if (tier === 'Open' || tier === 'Brawl') {
-      this.spawnOpenOrBrawlCup(tier, scheduledAt, startNow);
-    } else if (tier === 'Showdown' || tier === 'Masters') {
-      this.spawnShowdownOrMasters(tier, scheduledAt, startNow);
+    if (tier === 'Open' || tier === 'Contender' || tier === 'Brawl' || tier === 'Showdown' || tier === 'Premier') {
+      this.spawnDivisionSingleTournament(tier, scheduledAt, startNow);
+    } else if (tier === 'Masters') {
+      this.spawnShowdownOrMasters('Masters', scheduledAt, startNow);
     } else if (tier === 'RMR') {
-      const sortedVrs = Object.values(this.world.teams).sort((a, b) => a.vrsRank - b.vrsRank);
-      const rmrTeams = sortedVrs.slice(12, 20).map((t) => t.id);
-      const rmrId = uid('rmr');
-      const rmrTour: Tournament = {
-        id: rmrId,
-        name: `Major RMR Play-In ADM — Temp. ${this.world.seasonNumber}`,
-        tier: 'RMR',
-        format: 'Knockout',
-        matchFormat: 'MD3',
-        status: startNow ? 'live' : 'upcoming',
-        maxTeams: 8,
-        prizePool: 160000,
-        scheduledAt,
-        startedAt: startNow ? now : null,
-        finishedAt: null,
-        participantIds: rmrTeams,
-        swissTable: [],
-        swissRound: 0,
-        hasDoubleElim: false,
-        brackets: [],
-        winnerId: null,
-        description:
-          'Classificatória RMR Play-In convocada pela Administração: os 4 vencedores avançam ao Major Championship!',
-      };
-      if (startNow) {
-        this.spawnNextKnockoutRound(rmrTour, rmrTeams, now);
-      }
-      this.world.tournaments[rmrId] = rmrTour;
-      this.world.majorDirector = {
-        ...this.world.majorDirector,
-        status: 'rmr_live',
-        scheduledAt,
-        rmrTournamentId: rmrId,
-        invitedTeamIds: sortedVrs.slice(0, 12).map((t) => t.id),
-        rationale: 'Classificatória Major RMR Play-In iniciada pela Administração do servidor.',
-      };
+      this.spawnRmrPlayInSwiss(scheduledAt, startNow, now, ' ADM');
     } else {
       throw new Error('Tier de campeonato inválido.');
     }

@@ -557,8 +557,10 @@ async function startServer() {
       const { tier, startNow } = req.body ?? {};
       if (
         tier !== 'Open' &&
+        tier !== 'Contender' &&
         tier !== 'Brawl' &&
         tier !== 'Showdown' &&
+        tier !== 'Premier' &&
         tier !== 'Masters' &&
         tier !== 'RMR'
       ) {

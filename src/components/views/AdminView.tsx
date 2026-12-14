@@ -92,7 +92,9 @@ export const AdminView: React.FC<AdminViewProps> = ({
   const [aucDuration, setAucDuration] = useState('15');
 
   // Tournament spawner
-  const [cupTier, setCupTier] = useState<'Open' | 'Brawl' | 'Showdown' | 'Masters' | 'RMR'>('Brawl');
+  const [cupTier, setCupTier] = useState<
+    'Open' | 'Contender' | 'Brawl' | 'Showdown' | 'Premier' | 'Masters' | 'RMR'
+  >('Brawl');
   const [cupStartNow, setCupStartNow] = useState(false);
 
   // News publisher
@@ -733,11 +735,13 @@ export const AdminView: React.FC<AdminViewProps> = ({
                     onChange={(e) => setCupTier(e.target.value as typeof cupTier)}
                     className="w-full bg-[#0B0E14] border border-slate-800 rounded px-3 py-2 text-xs text-white"
                   >
-                    <option value="Open">Open Cup (Eliminatória 8 times)</option>
-                    <option value="Brawl">Brawl Series (Winner & Lower)</option>
-                    <option value="Showdown">Showdown (Suíça 3V/3D + Winner/Lower)</option>
-                    <option value="Masters">Masters Elite (Top 16 Suíça + Playoffs)</option>
-                    <option value="RMR">Major RMR Play-In (Classificatória)</option>
+                    <option value="Open">Open (Div 5 · Suíça 8 clubes 2V/2D + Top 4 MD3)</option>
+                    <option value="Contender">Contender (Div 4 · Suíça 8 clubes 2V/2D + Top 4 MD3)</option>
+                    <option value="Brawl">Brawl (Div 3 · Suíça 8 clubes 2V/2D + Top 4 MD3)</option>
+                    <option value="Showdown">Showdown (Div 2 · Suíça 8 clubes 2V/2D + Top 4 MD3)</option>
+                    <option value="Premier">Premier (Div 1 · Suíça 8 clubes 2V/2D + Top 4 MD3)</option>
+                    <option value="Masters">Masters Elite (Top 16 VRS · Suíça 3V/3D + Playoffs)</option>
+                    <option value="RMR">Major RMR Play-In (Suíça 8 clubes 2V/2D · 4 vagas)</option>
                   </select>
                 </div>
                 <div className="flex items-end">
