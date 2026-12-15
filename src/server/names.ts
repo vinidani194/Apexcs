@@ -73,11 +73,11 @@ export const TEAM_TEMPLATES: {
   { name: 'Lima Condors', tag: 'LMCD', region: 'SA', primary: '#D97706', secondary: '#1C1917' },
   { name: 'Vitoria Hawks', tag: 'VTRH', region: 'BR', primary: '#14B8A6', secondary: '#0F172A' },
   { name: 'Sofia Falcons', tag: 'SFFL', region: 'EU', primary: '#E11D48', secondary: '#18181B' },
-  { name: 'Natal Suns', tag: 'NTLS', region: 'BR', primary: '#FBBF24', secondary: '#27272A' },
-  { name: 'Osaka Ronin', tag: 'OSKR', region: 'ASIA', primary: '#F43F5E', secondary: '#0F172A' },
-  { name: 'Brasília Bears', tag: 'BRSB', region: 'BR', primary: '#2563EB', secondary: '#0F172A' },
-  { name: 'Montevidéu Owls', tag: 'MTVO', region: 'SA', primary: '#0284C7', secondary: '#0F172A' },
-  { name: 'Oslo Wolves', tag: 'OSLW', region: 'EU', primary: '#64748B', secondary: '#0F172A' },
+  { name: 'Sydney Dingos', tag: 'SYDN', region: 'AU', primary: '#FBBF24', secondary: '#27272A' },
+  { name: 'Osaka Ronin', tag: 'OSKR', region: 'JP', primary: '#F43F5E', secondary: '#0F172A' },
+  { name: 'Ulaanbaatar Steppe', tag: 'UBST', region: 'MN', primary: '#2563EB', secondary: '#0F172A' },
+  { name: 'Montevidéu Owls', tag: 'MTVO', region: 'UY', primary: '#0284C7', secondary: '#0F172A' },
+  { name: 'Oslo Wolves', tag: 'OSLW', region: 'NO', primary: '#64748B', secondary: '#0F172A' },
 
   // Div 5 (16)
   { name: 'Santos Rushers', tag: 'SNTR', region: 'BR', primary: '#F59E0B', secondary: '#0F172A' },
@@ -92,10 +92,10 @@ export const TEAM_TEMPLATES: {
   { name: 'Uberlândia Core', tag: 'UBRL', region: 'BR', primary: '#0EA5E9', secondary: '#0F172A' },
   { name: 'Niterói Blazers', tag: 'NTRB', region: 'BR', primary: '#E11D48', secondary: '#18181B' },
   { name: 'Maringá Strikers', tag: 'MRGS2', region: 'BR', primary: '#14B8A6', secondary: '#042F2E' },
-  { name: 'Pelotas Bears', tag: 'PLTB', region: 'BR', primary: '#D97706', secondary: '#18181B' },
-  { name: 'Cascavel Bulls', tag: 'CSCB', region: 'BR', primary: '#DC2626', secondary: '#1C1917' },
-  { name: 'Bauru Bombers', tag: 'BRBM', region: 'BR', primary: '#3B82F6', secondary: '#0F172A' },
-  { name: 'Guarulhos Rookies', tag: 'GRHR', region: 'BR', primary: '#64748B', secondary: '#18181B' },
+  { name: 'Shanghai Dragons', tag: 'SHDG', region: 'CN', primary: '#D97706', secondary: '#18181B' },
+  { name: 'Auckland Kiwis', tag: 'AKKW', region: 'NZ', primary: '#DC2626', secondary: '#1C1917' },
+  { name: 'Tokyo DriftCS', tag: 'TKDR', region: 'JP', primary: '#3B82F6', secondary: '#0F172A' },
+  { name: 'Almaty Nomads', tag: 'ALMN', region: 'KZ', primary: '#64748B', secondary: '#18181B' },
 ];
 
 export const NICK_PREFIXES = [

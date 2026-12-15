@@ -31,7 +31,7 @@ export const TournamentsView: React.FC<TournamentsViewProps> = ({
     world.myTeamId && teamsMap[world.myTeamId] ? teamsMap[world.myTeamId].division : 1
   );
   const [selectedCupId, setSelectedCupId] = useState<string | null>(null);
-  const [cupFilter, setCupFilter] = useState<'active' | 'cycle' | 'relegation' | 'masters' | 'major' | 'finished'>('active');
+  const [cupFilter, setCupFilter] = useState<'active' | 'cycle' | 'relegation' | 'regional' | 'masters' | 'major' | 'finished'>('active');
   const [feedback, setFeedback] = useState<string | null>(null);
 
   const myTeam = world.myTeamId ? teamsMap[world.myTeamId] : null;
@@ -64,6 +64,7 @@ export const TournamentsView: React.FC<TournamentsViewProps> = ({
         );
       }
       if (cupFilter === 'relegation') return c.tier === 'Relegation';
+      if (cupFilter === 'regional') return c.tier === 'Regional';
       if (cupFilter === 'masters') return c.tier === 'Masters';
       if (cupFilter === 'major') return c.tier === 'RMR' || c.tier === 'Major';
       return c.status === 'finished';
@@ -337,15 +338,19 @@ export const TournamentsView: React.FC<TournamentsViewProps> = ({
                 </div>
                 <div>
                   <span className="text-amber-400 font-semibold">22:00 BRT (Diário):</span>{' '}
-                  ApexCS Masters Top 16 VRS · Suíça 3V/3D + Winner/Lower ($350.000).
+                  ApexCS Masters Top 16 VRS Global · Suíça 3V/3D + Winner/Lower ($350.000).
                 </div>
                 <div>
-                  <span className="text-sky-400 font-semibold">Dia 5 · 20:00 BRT:</span>{' '}
-                  Major RMR Play-In · Suíça 8 clubes 2V/2D (4 vagas).
+                  <span className="text-teal-400 font-semibold">Dia 3 · 20:00 BRT · Copas Regionais:</span>{' '}
+                  Copa das Américas · Euro Championship · APAC Cup (Top 8 da região · $180.000 · peso 1.65x VRS).
                 </div>
                 <div>
-                  <span className="text-rose-400 font-semibold">Dia 6 · 20:00 BRT:</span>{' '}
-                  ApexCS Major Championship · 16 clubes ($1.000.000).
+                  <span className="text-sky-400 font-semibold">Dia 5 · 20:00 BRT · RMR Regional:</span>{' '}
+                  8 desafiantes (3 Américas · 3 Europa · 2 APAC) · Suíça 2V/2D (4 vagas ao Major).
+                </div>
+                <div>
+                  <span className="text-rose-400 font-semibold">Dia 6 · 20:00 BRT · Major:</span>{' '}
+                  12 diretos regionais (6 AM · 4 EU · 2 APAC) + 4 do RMR ($1.000.000).
                 </div>
               </div>
             </div>
@@ -356,6 +361,7 @@ export const TournamentsView: React.FC<TournamentsViewProps> = ({
                   ['active', t('tour.filterActive')],
                   ['cycle', t('tour.filterCycle')],
                   ['relegation', 'Relegation'],
+                  ['regional', 'Regionais'],
                   ['masters', t('tour.filterMasters')],
                   ['major', t('tour.filterMajor')],
                   ['finished', t('tour.filterFinished')],
@@ -463,6 +469,7 @@ export const TournamentsView: React.FC<TournamentsViewProps> = ({
                     activeCup.tier !== 'Masters' &&
                     activeCup.tier !== 'RMR' &&
                     activeCup.tier !== 'Relegation' &&
+                    activeCup.tier !== 'Regional' &&
                     (!activeCup.divisionFilter || !myTeam || myTeam.division === activeCup.divisionFilter) &&
                     !activeCup.participantIds.includes(world.myTeamId) && (
                       <button
@@ -593,7 +600,16 @@ export const TournamentsView: React.FC<TournamentsViewProps> = ({
             <p className="text-xs text-slate-300 leading-relaxed">
               {world.majorDirector.rationale}
             </p>
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 font-mono text-xs bg-[#0B0E14] border border-slate-800 rounded p-3.5">
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 font-mono text-xs bg-[#0B0E14] border border-slate-800 rounded p-3.5">
+              <div>
+                <div className="text-slate-500">COPAS REGIONAIS</div>
+                <div className="text-sm font-bold text-teal-400 mt-0.5 tabular-nums">
+                  {world.majorDirector.regionalCupsScheduledAt
+                    ? formatBrt(world.majorDirector.regionalCupsScheduledAt)
+                    : 'Dia 3 às 20:00 BRT'}
+                </div>
+                <div className="text-[11px] text-slate-400 mt-0.5">AM · EU · APAC ($180k · 1.65x VRS)</div>
+              </div>
               <div>
                 <div className="text-slate-500">MAJOR RMR PLAY-IN</div>
                 <div className="text-sm font-bold text-amber-400 mt-0.5 tabular-nums">
@@ -601,7 +617,7 @@ export const TournamentsView: React.FC<TournamentsViewProps> = ({
                     ? formatBrt(world.majorDirector.rmrScheduledAt)
                     : 'Dia 5 às 20:00 BRT'}
                 </div>
-                <div className="text-[11px] text-slate-400 mt-0.5">Suíça 8 clubes (2V/2D) · 4 vagas</div>
+                <div className="text-[11px] text-slate-400 mt-0.5">3 AM · 3 EU · 2 APAC → 4 vagas</div>
               </div>
               <div>
                 <div className="text-slate-500">MAJOR CHAMPIONSHIP</div>
@@ -610,7 +626,7 @@ export const TournamentsView: React.FC<TournamentsViewProps> = ({
                     ? formatBrt(world.majorDirector.scheduledAt)
                     : 'Dia 6 às 20:00 BRT'}
                 </div>
-                <div className="text-[11px] text-slate-400 mt-0.5">16 clubes · $1.000.000</div>
+                <div className="text-[11px] text-slate-400 mt-0.5">6 AM · 4 EU · 2 APAC + 4 RMR ($1M)</div>
               </div>
             </div>
             <div className="grid grid-cols-2 gap-3 font-mono text-xs bg-[#0B0E14] border border-slate-800 rounded p-3">

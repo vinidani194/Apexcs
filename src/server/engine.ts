@@ -1,7 +1,12 @@
 import crypto from 'crypto';
 import fs from 'fs';
 import path from 'path';
-import { normalizeCountryCode } from '../lib/regions.ts';
+import {
+  VRS_MACRO_REGIONS,
+  VrsMacroRegion,
+  getVrsMacroRegion,
+  normalizeCountryCode,
+} from '../lib/regions.ts';
 import {
   ACADEMY_SCOUT_BASE_COSTS,
   AdminActionLog,
@@ -158,20 +163,26 @@ function getBrtDayAtHour(baseMs: number, addDays: number, hourBrt: number): numb
 }
 
 function computeSeasonMajorDates(seasonStartedAt: number, seasonEndsAt: number, now: number) {
+  // Day 3 of the 7-day season at 20:00 BRT -> Simultaneous Regional Cups (Americas, Europe, APAC)
   // Day 5 of the 7-day season at 20:00 BRT -> RMR Play-In
   // Day 6 of the 7-day season at 20:00 BRT -> Major Championship
+  let regionalCupsAt = getBrtDayAtHour(seasonStartedAt, 3, 20);
   let rmrAt = getBrtDayAtHour(seasonStartedAt, 5, 20);
   let majorAt = getBrtDayAtHour(seasonStartedAt, 6, 20);
-  // Ensure RMR is before Major and Major is before season end with margin
+  // Ensure Regional Cups -> RMR -> Major order before season end with margin
   if (majorAt >= seasonEndsAt - 4 * 60 * 60 * 1000) {
     majorAt = getBrtDayAtHour(seasonEndsAt, -1, 20);
     rmrAt = getBrtDayAtHour(seasonEndsAt, -2, 20);
+    regionalCupsAt = getBrtDayAtHour(seasonEndsAt, -4, 20);
   }
   if (rmrAt < now + 15 * 60 * 1000 && seasonEndsAt - now > 30 * 60 * 60 * 1000) {
     rmrAt = getBrtDayAtHour(now, 1, 20);
     majorAt = getBrtDayAtHour(now, 2, 20);
   }
-  return { rmrScheduledAt: rmrAt, majorScheduledAt: majorAt };
+  if (regionalCupsAt >= rmrAt - 6 * 60 * 60 * 1000) {
+    regionalCupsAt = rmrAt - 24 * 60 * 60 * 1000;
+  }
+  return { regionalCupsScheduledAt: regionalCupsAt, rmrScheduledAt: rmrAt, majorScheduledAt: majorAt };
 }
 
 const RELEGATION_TIER_CONFIG: Record<
@@ -216,6 +227,7 @@ function getNextMastersTimestamp(now: number): number {
 function getInterRoundDelayMs(tier: TournamentTier, isPlayoffs: boolean): number {
   if (tier === 'Major') return isPlayoffs ? 8 * 60 * 1000 : 5 * 60 * 1000;
   if (tier === 'RMR') return 5 * 60 * 1000;
+  if (tier === 'Regional') return isPlayoffs ? 5 * 60 * 1000 : 4 * 60 * 1000;
   if (tier === 'Relegation') return 4 * 60 * 1000;
   if (tier === 'Masters') return isPlayoffs ? 6 * 60 * 1000 : 4 * 60 * 1000;
   return isPlayoffs ? 5 * 60 * 1000 : 3 * 60 * 1000;
@@ -600,6 +612,14 @@ export class CSWorldEngine {
   }
 
   private ensureDivisionCyclesInitialized() {
+    if (this.world.majorDirector && !this.world.majorDirector.regionalCupsScheduledAt) {
+      const dates = computeSeasonMajorDates(
+        this.world.seasonStartedAt,
+        this.world.seasonEndsAt,
+        Date.now()
+      );
+      this.world.majorDirector.regionalCupsScheduledAt = dates.regionalCupsScheduledAt;
+    }
     if (!this.world.divisionCycles) {
       this.world.divisionCycles = {};
     }
@@ -994,7 +1014,7 @@ export class CSWorldEngine {
 
     const seasonStartedAt = now - 20 * 60 * 60 * 1000; // 20h into season 1 so season feels alive immediately
     const seasonEndsAt = seasonStartedAt + SEASON_DURATION_MS;
-    const { rmrScheduledAt, majorScheduledAt } = computeSeasonMajorDates(
+    const { regionalCupsScheduledAt, rmrScheduledAt, majorScheduledAt } = computeSeasonMajorDates(
       seasonStartedAt,
       seasonEndsAt,
       now
@@ -1022,13 +1042,15 @@ export class CSWorldEngine {
       seasonEndsAt,
       majorDirector: {
         status: 'evaluating',
+        regionalCupsScheduledAt,
+        regionalCupsSpawnedSeason: null,
         rmrScheduledAt,
         scheduledAt: majorScheduledAt,
         tournamentId: null,
         rmrTournamentId: null,
         stabilityScore: 76,
         seasonProgressPct: 12,
-        rationale: `Major RMR Play-In marcado para ${getBrtParts(rmrScheduledAt).label} e ApexCS Major Championship para ${getBrtParts(majorScheduledAt).label}.`,
+        rationale: `Vagas do Major via Ranking Regional VRS (6 Américas · 4 Europa · 2 Ásia/Oceania + 4 do RMR). Copas Regionais em ${getBrtParts(regionalCupsScheduledAt).label}, RMR em ${getBrtParts(rmrScheduledAt).label} e Major em ${getBrtParts(majorScheduledAt).label}.`,
         invitedTeamIds: [],
       },
       teams,
@@ -1890,6 +1912,7 @@ export class CSWorldEngine {
       Showdown: 1.3,
       Relegation: 1.45,
       Premier: 1.55,
+      Regional: 1.65,
       Masters: 1.85,
       RMR: 1.6,
       Major: 2.6,
@@ -3421,23 +3444,134 @@ export class CSWorldEngine {
     this.world.tournaments[tourId] = tour;
   }
 
-  private spawnRmrPlayInSwiss(scheduledAt: number, startNow: boolean, now: number, labelSuffix = '') {
+  private computeRegionalMajorAndRmrSlots(): {
+    directMajorIds: string[];
+    rmrIds: string[];
+    byRegion: Record<VrsMacroRegion, Team[]>;
+  } {
     const sortedVrs = Object.values(this.world.teams).sort((a, b) => a.vrsRank - b.vrsRank);
-    const directTop12Ids = new Set(sortedVrs.slice(0, 12).map((t) => t.id));
-    const vrs13to16 = sortedVrs.slice(12, 16);
-    const humanChallengers = sortedVrs.filter(
-      (t) => t.isHuman && !directTop12Ids.has(t.id) && !vrs13to16.some((v) => v.id === t.id)
-    );
-    const divChallengers = sortedVrs.filter(
-      (t) => t.division >= 2 && !directTop12Ids.has(t.id) && !vrs13to16.some((v) => v.id === t.id)
-    );
-    const rmrTeams = Array.from(
-      new Set([
-        ...vrs13to16.map((t) => t.id),
-        ...humanChallengers.map((t) => t.id),
-        ...divChallengers.map((t) => t.id),
-      ])
-    ).slice(0, 8);
+    const byRegion: Record<VrsMacroRegion, Team[]> = {
+      AMERICAS: [],
+      EUROPE: [],
+      APAC: [],
+    };
+    for (const team of sortedVrs) {
+      byRegion[getVrsMacroRegion(team.region)].push(team);
+    }
+
+    // 12 Direct Major Slots: 6 Americas + 4 Europe + 2 APAC (Valve VRS regional quota)
+    const directSet = new Set<string>();
+    for (const spec of VRS_MACRO_REGIONS) {
+      const picks = byRegion[spec.id].slice(0, spec.directMajorSlots);
+      for (const t of picks) directSet.add(t.id);
+    }
+    // Global VRS fallback if any region had fewer clubs than its quota
+    for (const t of sortedVrs) {
+      if (directSet.size >= 12) break;
+      directSet.add(t.id);
+    }
+
+    // 8 RMR Play-In Slots: next 3 Americas + 3 Europe + 2 APAC
+    const rmrSet = new Set<string>();
+    for (const spec of VRS_MACRO_REGIONS) {
+      const remaining = byRegion[spec.id].filter((t) => !directSet.has(t.id));
+      for (const t of remaining.slice(0, spec.rmrSlots)) {
+        rmrSet.add(t.id);
+      }
+    }
+    // Global VRS fallback if any region had fewer remaining clubs
+    for (const t of sortedVrs) {
+      if (rmrSet.size >= 8) break;
+      if (!directSet.has(t.id)) rmrSet.add(t.id);
+    }
+
+    return {
+      directMajorIds: Array.from(directSet).slice(0, 12),
+      rmrIds: Array.from(rmrSet).slice(0, 8),
+      byRegion,
+    };
+  }
+
+  private spawnSeasonRegionalCups(scheduledAt: number, startNow: boolean, now: number): Tournament[] {
+    const sortedVrs = Object.values(this.world.teams).sort((a, b) => a.vrsRank - b.vrsRank);
+    const byRegion: Record<VrsMacroRegion, Team[]> = {
+      AMERICAS: [],
+      EUROPE: [],
+      APAC: [],
+    };
+    for (const t of sortedVrs) {
+      byRegion[getVrsMacroRegion(t.region)].push(t);
+    }
+
+    const spawned: Tournament[] = [];
+    for (const spec of VRS_MACRO_REGIONS) {
+      const pool = byRegion[spec.id];
+      if (pool.length < 4) continue;
+
+      const use8TeamSwiss = pool.length >= 8;
+      const participants = pool.slice(0, use8TeamSwiss ? 8 : 4);
+      const tourId = uid(`regional_${spec.id.toLowerCase()}_s${this.world.seasonNumber}`);
+
+      const tour: Tournament = {
+        id: tourId,
+        name: `${spec.cupName} — Temp. ${this.world.seasonNumber}`,
+        tier: 'Regional',
+        format: use8TeamSwiss ? 'SwissKnockout' : 'Knockout',
+        matchFormat: 'MD3',
+        status: startNow ? 'live' : 'upcoming',
+        regionalMacroRegion: spec.id,
+        maxTeams: participants.length,
+        prizePool: 180000,
+        scheduledAt,
+        startedAt: startNow ? scheduledAt : null,
+        finishedAt: null,
+        participantIds: participants.map((t) => t.id),
+        swissTable: use8TeamSwiss
+          ? participants.map((t) => ({
+              teamId: t.id,
+              wins: 0,
+              losses: 0,
+              roundDiff: 0,
+              eliminated: false,
+              qualified: false,
+            }))
+          : [],
+        swissRound: 0,
+        winsToQualify: 2,
+        lossesToEliminate: 2,
+        hasDoubleElim: false,
+        bracketSlots: this.initTop4PlayoffSlots(),
+        brackets: [],
+        winnerId: null,
+        description: `Copa Regional oficial (${spec.names.pt} · $180.000 · peso 1.65x VRS): os ${participants.length} melhores clubes da região disputam o título regional e pontos decisivos na corrida pelo RMR e Major.`,
+      };
+
+      if (startNow) {
+        if (use8TeamSwiss) {
+          this.spawnNextSwissRound(tour, scheduledAt);
+        } else {
+          this.seedFourTeamsIntoSlots(tour, tour.participantIds, scheduledAt);
+        }
+      }
+      this.world.tournaments[tourId] = tour;
+      spawned.push(tour);
+    }
+
+    this.world.majorDirector.regionalCupsSpawnedSeason = this.world.seasonNumber;
+    if (spawned.length > 0) {
+      this.pushNews(
+        'TEMPORADA',
+        `Copas Regionais da Temporada ${this.world.seasonNumber} convocadas (Américas · Europa · APAC)!`,
+        `Os melhores clubes VRS de cada região disputam $180.000 por copa e peso 1.65x no Ranking VRS antes do fechamento das vagas do RMR e Major.`,
+        spawned.flatMap((t) => t.participantIds.slice(0, 2)).slice(0, 6),
+        now
+      );
+    }
+    return spawned;
+  }
+
+  private spawnRmrPlayInSwiss(scheduledAt: number, startNow: boolean, now: number, labelSuffix = '') {
+    const { directMajorIds, rmrIds } = this.computeRegionalMajorAndRmrSlots();
 
     const rmrId = uid('rmr');
     const rmrTour: Tournament = {
@@ -3452,8 +3586,8 @@ export class CSWorldEngine {
       scheduledAt,
       startedAt: startNow ? now : null,
       finishedAt: null,
-      participantIds: rmrTeams,
-      swissTable: rmrTeams.map((teamId) => ({
+      participantIds: rmrIds,
+      swissTable: rmrIds.map((teamId) => ({
         teamId,
         wins: 0,
         losses: 0,
@@ -3469,7 +3603,7 @@ export class CSWorldEngine {
       brackets: [],
       winnerId: null,
       description:
-        'Classificatória RMR Play-In em Fase Suíça de 8 clubes (2 vitórias classifica ao Major / 2 derrotas elimina, jogos decisivos em MD3).',
+        'Classificatória RMR Play-In Regional (3 Américas · 3 Europa · 2 Ásia/Oceania) em Fase Suíça 2V/2D valendo as 4 últimas vagas do Major.',
     };
 
     if (startNow) {
@@ -3481,14 +3615,14 @@ export class CSWorldEngine {
       status: 'rmr_live',
       rmrScheduledAt: scheduledAt,
       rmrTournamentId: rmrId,
-      invitedTeamIds: Array.from(directTop12Ids),
-      rationale: `Major RMR Play-In em Fase Suíça (2V/2D) valendo as 4 últimas vagas ao lado do Top 12 VRS.`,
+      invitedTeamIds: directMajorIds,
+      rationale: `Major RMR Play-In Regional (3 Américas · 3 Europa · 2 APAC) valendo as 4 últimas vagas ao lado dos 12 classificados diretos regionais (6 Américas · 4 Europa · 2 APAC).`,
     };
     this.pushNews(
       'MAJOR',
-      `RMR PLAY-IN ABERTO! 8 desafiantes na Fase Suíça por 4 vagas no Major (Temp. ${this.world.seasonNumber})`,
-      'O Top 12 VRS já está garantido. Quem alcançar 2 vitórias na Suíça do RMR garante vaga no Major Championship de $1.000.000.',
-      rmrTeams.slice(0, 6),
+      `RMR PLAY-IN REGIONAL ABERTO! 8 desafiantes (3 AM · 3 EU · 2 APAC) por 4 vagas no Major (Temp. ${this.world.seasonNumber})`,
+      'Os 12 classificados diretos pelo Ranking VRS Regional (6 Américas, 4 Europa e 2 Ásia/Oceania) já estão garantidos no Major Championship de $1.000.000.',
+      rmrIds.slice(0, 6),
       now
     );
     return rmrTour;
@@ -3540,7 +3674,11 @@ export class CSWorldEngine {
         tour.startedAt = now;
         if ((tour.format === 'Knockout' || tour.format === 'DoubleElim') && tour.brackets.length === 0) {
           if (tour.bracketSlots && tour.bracketSlots.length > 0) {
-            this.seedEightTeamsIntoSlots(tour, tour.participantIds, now);
+            if (tour.participantIds.length <= 4) {
+              this.seedFourTeamsIntoSlots(tour, tour.participantIds, now);
+            } else {
+              this.seedEightTeamsIntoSlots(tour, tour.participantIds, now);
+            }
           } else {
             this.spawnNextKnockoutRound(tour, tour.participantIds, now);
           }
@@ -3712,12 +3850,13 @@ export class CSWorldEngine {
   }
 
   private launchMajorAfterRmr(rmrQualifiers: string[], now: number) {
-    const top12 = Object.values(this.world.teams)
-      .sort((a, b) => a.vrsRank - b.vrsRank)
-      .slice(0, 12)
-      .map((t) => t.id);
+    const lockedDirect =
+      Array.isArray(this.world.majorDirector.invitedTeamIds) &&
+      this.world.majorDirector.invitedTeamIds.length === 12
+        ? this.world.majorDirector.invitedTeamIds
+        : this.computeRegionalMajorAndRmrSlots().directMajorIds;
 
-    const invitedSet = new Set<string>(top12);
+    const invitedSet = new Set<string>(lockedDirect);
     for (const qId of rmrQualifiers) {
       if (invitedSet.size < 16) invitedSet.add(qId);
     }
@@ -3769,7 +3908,7 @@ export class CSWorldEngine {
       brackets: [],
       winnerId: null,
       description:
-        'O maior campeonato da temporada (Top 12 VRS + 4 classificados do RMR Play-In): Fase Suíça (3V/3D) + Playoffs Winner & Lower MD3 em Palco LAN.',
+        'O maior campeonato da temporada (6 Américas · 4 Europa · 2 APAC + 4 classificados do RMR Play-In): Fase Suíça (3V/3D) + Playoffs Winner & Lower MD3 em Palco LAN.',
     };
 
     this.world.tournaments[tourId] = majorTour;
@@ -3778,14 +3917,14 @@ export class CSWorldEngine {
       status: 'scheduled',
       scheduledAt: majorStart,
       tournamentId: tourId,
-      rationale: `RMR Play-In encerrado! Top 12 VRS e os 4 classificados do RMR confirmados no Major Championship (${getBrtParts(majorStart).label}).`,
+      rationale: `RMR Play-In encerrado! 12 classificados regionais (6 AM · 4 EU · 2 APAC) + 4 vencedores do RMR confirmados no Major Championship (${getBrtParts(majorStart).label}).`,
       invitedTeamIds: invited,
     };
 
     const qTags = rmrQualifiers.map((id) => this.world.teams[id]?.tag ?? id).join(', ');
     this.pushNews(
       'MAJOR',
-      `MAJOR CONFIRMADO: Top 12 VRS + [${qTags}] fecham o elenco da Temporada ${this.world.seasonNumber}!`,
+      `MAJOR CONFIRMADO: 12 Regionais (6 AM · 4 EU · 2 APAC) + [${qTags}] fecham o elenco da Temporada ${this.world.seasonNumber}!`,
       `Com o fim do RMR Play-In, começa a contagem regressiva para o torneio de $1.000.000 em Palco LAN (${getBrtParts(majorStart).label}) com Roster Lock oficial.`,
       invited.slice(0, 6),
       now
@@ -4231,12 +4370,34 @@ export class CSWorldEngine {
     this.world.majorDirector.seasonProgressPct = progressPct;
     this.world.majorDirector.stabilityScore = stability;
 
-    if (!this.world.majorDirector.rmrScheduledAt || !this.world.majorDirector.scheduledAt) {
+    if (
+      !this.world.majorDirector.regionalCupsScheduledAt ||
+      !this.world.majorDirector.rmrScheduledAt ||
+      !this.world.majorDirector.scheduledAt
+    ) {
       const dates = computeSeasonMajorDates(this.world.seasonStartedAt, this.world.seasonEndsAt, now);
-      this.world.majorDirector.rmrScheduledAt = this.world.majorDirector.rmrScheduledAt ?? dates.rmrScheduledAt;
-      this.world.majorDirector.scheduledAt = this.world.majorDirector.scheduledAt ?? dates.majorScheduledAt;
+      this.world.majorDirector.regionalCupsScheduledAt =
+        this.world.majorDirector.regionalCupsScheduledAt ?? dates.regionalCupsScheduledAt;
+      this.world.majorDirector.rmrScheduledAt =
+        this.world.majorDirector.rmrScheduledAt ?? dates.rmrScheduledAt;
+      this.world.majorDirector.scheduledAt =
+        this.world.majorDirector.scheduledAt ?? dates.majorScheduledAt;
     }
 
+    // 3a. Simultaneous Regional Cups (Day 3 at 20:00 BRT: Copa das Américas, Euro Championship, APAC Cup)
+    const regAt = this.world.majorDirector.regionalCupsScheduledAt;
+    if (
+      this.world.majorDirector.status === 'evaluating' &&
+      this.world.majorDirector.regionalCupsSpawnedSeason !== this.world.seasonNumber &&
+      typeof regAt === 'number' &&
+      now >= regAt - 3 * 60 * 1000 &&
+      now < (this.world.majorDirector.rmrScheduledAt ?? Number.MAX_SAFE_INTEGER) - 60 * 60 * 1000
+    ) {
+      this.spawnSeasonRegionalCups(Math.max(now + 60 * 1000, regAt), false, now);
+      this.dirty = true;
+    }
+
+    // 3b. Fixed-Schedule RMR Play-In (Day 5 at 20:00 BRT) -> Major Championship (Day 6 at 20:00 BRT)
     if (this.world.majorDirector.status === 'evaluating') {
       const rmrAt = this.world.majorDirector.rmrScheduledAt!;
       if (now >= rmrAt - 3 * 60 * 1000) {
@@ -4585,13 +4746,15 @@ export class CSWorldEngine {
     const nextDates = computeSeasonMajorDates(this.world.seasonStartedAt, this.world.seasonEndsAt, now);
     this.world.majorDirector = {
       status: 'evaluating',
+      regionalCupsScheduledAt: nextDates.regionalCupsScheduledAt,
+      regionalCupsSpawnedSeason: null,
       rmrScheduledAt: nextDates.rmrScheduledAt,
       scheduledAt: nextDates.majorScheduledAt,
       tournamentId: null,
       rmrTournamentId: null,
       stabilityScore: 70,
       seasonProgressPct: 0,
-      rationale: `Temporada ${this.world.seasonNumber}: RMR Play-In em ${getBrtParts(nextDates.rmrScheduledAt).label} e Major Championship em ${getBrtParts(nextDates.majorScheduledAt).label}.`,
+      rationale: `Temporada ${this.world.seasonNumber}: Copas Regionais em ${getBrtParts(nextDates.regionalCupsScheduledAt).label}, RMR Regional em ${getBrtParts(nextDates.rmrScheduledAt).label} e Major em ${getBrtParts(nextDates.majorScheduledAt).label}.`,
       invitedTeamIds: [],
     };
 

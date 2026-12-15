@@ -569,6 +569,7 @@ export type TournamentTier =
   | 'Showdown'
   | 'Premier'
   | 'Relegation'
+  | 'Regional'
   | 'Masters'
   | 'RMR'
   | 'Major'
@@ -633,6 +634,7 @@ export interface Tournament {
   dailyHourBrt?: number;
   relegationUpperDiv?: number; // 1..4 (upper division defended; lower is upperDiv + 1)
   relegationSpots?: number; // Top N stay/promote to upper division (default 3)
+  regionalMacroRegion?: 'AMERICAS' | 'EUROPE' | 'APAC';
 }
 
 export interface NewsItem {
@@ -675,6 +677,8 @@ export interface PlayerAuction {
 
 export interface MajorDirectorState {
   status: 'evaluating' | 'rmr_live' | 'scheduled' | 'live' | 'completed';
+  regionalCupsScheduledAt?: number | null; // Fixed BRT kickoff for Regional Cups (Day 3 at 20:00 BRT)
+  regionalCupsSpawnedSeason?: number | null;
   rmrScheduledAt?: number | null; // Fixed BRT kickoff for RMR Play-In (Day 5 at 20:00 BRT)
   scheduledAt: number | null; // Fixed BRT kickoff for Major Championship (Day 6 at 20:00 BRT)
   tournamentId: string | null;

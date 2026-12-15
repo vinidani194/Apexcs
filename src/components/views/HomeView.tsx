@@ -42,6 +42,7 @@ const MATCH_PRIORITY: Record<string, number> = {
   RMR: 90,
   Masters: 85,
   Relegation: 82,
+  Regional: 80,
   Premier: 75,
   Showdown: 70,
   Brawl: 60,
@@ -143,6 +144,9 @@ export const HomeView: React.FC<HomeViewProps> = ({
     const activeRelegations = world.tournaments.filter(
       (t) => t.tier === 'Relegation' && t.status !== 'finished'
     );
+    const activeRegionals = world.tournaments.filter(
+      (t) => t.tier === 'Regional' && t.status !== 'finished'
+    );
     const activeCycleCups = world.tournaments.filter(
       (t) =>
         t.status !== 'finished' &&
@@ -162,6 +166,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
     const nextMastersTs = world.nextMastersAt ?? now;
     const mastersLiveMatches = world.liveMatches.filter((m) => m.tournamentTier === 'Masters').length;
     const relegationLiveMatches = world.liveMatches.filter((m) => m.tournamentTier === 'Relegation').length;
+    const regionalLiveMatches = world.liveMatches.filter((m) => m.tournamentTier === 'Regional').length;
 
     if (activeMasters && activeMasters.status === 'live') {
       return {
@@ -172,6 +177,15 @@ export const HomeView: React.FC<HomeViewProps> = ({
           activeCycleCups.length > 0
             ? `${activeCycleCups.length} copas divisionais simultâneas em andamento`
             : `Top 16 VRS · Suíça 3V/3D + Winner/Lower · $350.000`,
+      };
+    }
+
+    if (activeRegionals.length > 0) {
+      return {
+        stateLabel: 'Copas Regionais',
+        stateTone: 'text-teal-400',
+        timing: `${activeRegionals.length} copas regionais (AM · EU · APAC) · ${regionalLiveMatches > 0 ? `${regionalLiveMatches} ao vivo` : 'em curso'}`,
+        detail: `$180.000 por região · peso 1.65x VRS rumo às vagas regionais do Major`,
       };
     }
 

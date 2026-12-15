@@ -1,10 +1,17 @@
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import { CSMap, OFFICIAL_MAPS, Team, WorldSnapshot } from '../../types/game.ts';
 import { TeamLogo } from '../TeamLogo.tsx';
 import { VrsSparkline } from '../PlayerCharts.tsx';
 import { authFetch } from '../../lib/firebase.ts';
 import { useI18n } from '../../lib/i18n.tsx';
-import { formatTeamRegionBadge, getCountrySpec } from '../../lib/regions.ts';
+import {
+  VRS_MACRO_REGIONS,
+  VrsMacroRegion,
+  formatTeamRegionBadge,
+  getCountrySpec,
+  getVrsMacroRegion,
+  getVrsMacroRegionSpec,
+} from '../../lib/regions.ts';
 import { Search, Swords, Trophy, X } from 'lucide-react';
 
 interface RankingViewProps {
@@ -20,6 +27,7 @@ export const RankingView: React.FC<RankingViewProps> = ({
 }) => {
   const { lang, t } = useI18n();
   const [search, setSearch] = useState('');
+  const [regionTab, setRegionTab] = useState<'GLOBAL' | VrsMacroRegion>('GLOBAL');
   const [divFilter, setDivFilter] = useState<number | 'ALL'>('ALL');
   const [selectedTeamId, setSelectedTeamId] = useState<string | null>(null);
   const [scrimMap, setScrimMap] = useState<CSMap>('Mirage');
@@ -31,7 +39,45 @@ export const RankingView: React.FC<RankingViewProps> = ({
     ? world.teams.find((team) => team.id === selectedTeamId) ?? null
     : null;
 
+  // Compute Valve-style regional VRS rank & Major/RMR qualification zone per team
+  const regionalMeta = useMemo(() => {
+    const byRegion: Record<VrsMacroRegion, Team[]> = {
+      AMERICAS: [],
+      EUROPE: [],
+      APAC: [],
+    };
+    const sortedAll = [...world.teams].sort((a, b) => a.vrsRank - b.vrsRank);
+    for (const tm of sortedAll) {
+      byRegion[getVrsMacroRegion(tm.region)].push(tm);
+    }
+    const map = new Map<
+      string,
+      {
+        macro: VrsMacroRegion;
+        regionalRank: number;
+        zone: 'MAJOR' | 'RMR' | 'REGIONAL_CUP' | 'NONE';
+      }
+    >();
+    for (const spec of VRS_MACRO_REGIONS) {
+      byRegion[spec.id].forEach((tm, idx) => {
+        const regRank = idx + 1;
+        const zone =
+          regRank <= spec.directMajorSlots
+            ? 'MAJOR'
+            : regRank <= spec.directMajorSlots + spec.rmrSlots
+            ? 'RMR'
+            : regRank <= 8
+            ? 'REGIONAL_CUP'
+            : 'NONE';
+        map.set(tm.id, { macro: spec.id, regionalRank: regRank, zone });
+      });
+    }
+    return { byRegion, map };
+  }, [world.teams]);
+
   const filtered = world.teams.filter((team) => {
+    const matchesRegion =
+      regionTab === 'GLOBAL' || getVrsMacroRegion(team.region) === regionTab;
     const matchesDiv = divFilter === 'ALL' || team.division === divFilter;
     const q = search.trim().toLowerCase();
     const countryName = getCountrySpec(team.region)?.names[lang]?.toLowerCase() ?? '';
@@ -41,8 +87,10 @@ export const RankingView: React.FC<RankingViewProps> = ({
       team.tag.toLowerCase().includes(q) ||
       team.region.toLowerCase().includes(q) ||
       countryName.includes(q);
-    return matchesDiv && matchesSearch;
+    return matchesRegion && matchesDiv && matchesSearch;
   });
+
+  const activeRegionSpec = regionTab !== 'GLOBAL' ? getVrsMacroRegionSpec(regionTab) : null;
 
   const handleScrim = async (targetTeamId: string) => {
     setScrimBusy(true);
@@ -110,6 +158,57 @@ export const RankingView: React.FC<RankingViewProps> = ({
               </button>
             ))}
           </div>
+        </div>
+      </div>
+
+      {/* Global + Regional Valve VRS Tabs */}
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="flex flex-wrap items-center gap-1 p-1 bg-[#121722] border border-slate-800 rounded-md">
+          <button
+            type="button"
+            onClick={() => setRegionTab('GLOBAL')}
+            className={`px-3 py-1.5 text-xs font-semibold rounded transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+              regionTab === 'GLOBAL'
+                ? 'bg-amber-500 text-slate-950'
+                : 'text-slate-400 hover:text-white'
+            }`}
+          >
+            VRS Global ({world.teams.length})
+          </button>
+          {VRS_MACRO_REGIONS.map((spec) => {
+            const count = regionalMeta.byRegion[spec.id].length;
+            return (
+              <button
+                key={spec.id}
+                type="button"
+                onClick={() => setRegionTab(spec.id)}
+                className={`px-3 py-1.5 text-xs font-semibold rounded transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                  regionTab === spec.id
+                    ? 'bg-[#1E293B] text-amber-400 border border-amber-500/40'
+                    : 'text-slate-400 hover:text-white'
+                }`}
+              >
+                {spec.names[lang]} ({count}) · {spec.directMajorSlots}+{spec.rmrSlots}
+              </button>
+            );
+          })}
+        </div>
+
+        <div className="text-xs font-mono text-slate-400">
+          {activeRegionSpec ? (
+            <span>
+              <span className="text-amber-400 font-semibold">Top {activeRegionSpec.directMajorSlots}</span> Major Direto ·{' '}
+              <span className="text-sky-400 font-semibold">
+                #{activeRegionSpec.directMajorSlots + 1}–#{activeRegionSpec.directMajorSlots + activeRegionSpec.rmrSlots}
+              </span>{' '}
+              RMR Play-In ·{' '}
+              <span className="text-emerald-400 font-semibold">Top 8</span> {activeRegionSpec.cupName}
+            </span>
+          ) : (
+            <span>
+              Vagas do Major por Região: <span className="text-amber-400 font-semibold">6 Américas · 4 Europa · 2 APAC</span> + 4 via RMR
+            </span>
+          )}
         </div>
       </div>
 
@@ -285,9 +384,10 @@ export const RankingView: React.FC<RankingViewProps> = ({
           <table className="w-full text-left border-collapse">
             <thead>
               <tr className="border-b border-slate-800 bg-[#0F141D] text-[11px] font-mono text-slate-400">
-                <th className="py-3 px-4">{t('rank.colPos')}</th>
+                <th className="py-3 px-4">{regionTab === 'GLOBAL' ? t('rank.colPos') : 'REG.'}</th>
                 <th className="py-3 px-3">{t('rank.colTeam')}</th>
                 <th className="py-3 px-3">{t('rank.colDiv')}</th>
+                <th className="py-3 px-3">Vaga VRS</th>
                 <th className="py-3 px-3">{t('rank.colManager')}</th>
                 <th className="py-3 px-3 text-right">{t('rank.colTitles')}</th>
                 <th className="py-3 px-3 text-right">{t('rank.colTrend')}</th>
@@ -301,6 +401,8 @@ export const RankingView: React.FC<RankingViewProps> = ({
                 const isSelected = team.id === selectedTeamId;
                 const rivalryVal = myTeam?.rivalries?.[team.id] ?? 0;
                 const lastCamp = team.tournamentHistory?.[0];
+                const meta = regionalMeta.map.get(team.id);
+                const regSpec = meta ? getVrsMacroRegionSpec(meta.macro) : null;
                 return (
                   <tr
                     key={team.id}
@@ -313,7 +415,16 @@ export const RankingView: React.FC<RankingViewProps> = ({
                     }`}
                   >
                     <td className="py-2.5 px-4 font-bold text-slate-300 tabular-nums">
-                      #{team.vrsRank}
+                      {regionTab === 'GLOBAL' ? (
+                        `#${team.vrsRank}`
+                      ) : (
+                        <div>
+                          <span className="text-white">#{meta?.regionalRank ?? '—'}</span>
+                          <div className="text-[10px] font-normal text-slate-500">
+                            Global #{team.vrsRank}
+                          </div>
+                        </div>
+                      )}
                     </td>
                     <td className="py-2.5 px-3 font-sans">
                       <div className="flex items-center gap-2.5">
@@ -340,12 +451,24 @@ export const RankingView: React.FC<RankingViewProps> = ({
                           </div>
                           <div className="text-[11px] font-mono text-slate-500">
                             {team.tag} · {formatTeamRegionBadge(team.region)}
+                            {regSpec ? ` · ${regSpec.names[lang]} #${meta?.regionalRank}` : ''}
                             {lastCamp ? ` · ${lastCamp.placementLabel} (${lastCamp.tier})` : ''}
                           </div>
                         </div>
                       </div>
                     </td>
                     <td className="py-2.5 px-3 text-slate-300">{t('subbar.division')} {team.division}</td>
+                    <td className="py-2.5 px-3 whitespace-nowrap">
+                      {meta?.zone === 'MAJOR' ? (
+                        <span className="text-amber-400 font-semibold">Major Direto</span>
+                      ) : meta?.zone === 'RMR' ? (
+                        <span className="text-sky-400 font-semibold">RMR Play-In</span>
+                      ) : meta?.zone === 'REGIONAL_CUP' ? (
+                        <span className="text-emerald-400">Copa Regional</span>
+                      ) : (
+                        <span className="text-slate-600">—</span>
+                      )}
+                    </td>
                     <td className="py-2.5 px-3 font-sans text-slate-400">
                       {team.managerName}
                       {team.isHuman ? ' (Player)' : ''}

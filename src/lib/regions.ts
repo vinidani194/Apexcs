@@ -128,3 +128,70 @@ export function formatTeamRegionBadge(code: string): string {
   if (spec) return `${spec.flag} ${spec.code}`;
   return code;
 }
+
+export type VrsMacroRegion = 'AMERICAS' | 'EUROPE' | 'APAC';
+
+export interface VrsMacroRegionSpec {
+  id: VrsMacroRegion;
+  directMajorSlots: number;
+  rmrSlots: number;
+  cupName: string;
+  names: Record<SupportedLang, string>;
+}
+
+export const VRS_MACRO_REGIONS: VrsMacroRegionSpec[] = [
+  {
+    id: 'AMERICAS',
+    directMajorSlots: 6,
+    rmrSlots: 3,
+    cupName: 'Copa das Américas',
+    names: {
+      pt: 'Américas',
+      en: 'Americas',
+      es: 'Américas',
+      tr: 'Amerika',
+    },
+  },
+  {
+    id: 'EUROPE',
+    directMajorSlots: 4,
+    rmrSlots: 3,
+    cupName: 'Euro Championship',
+    names: {
+      pt: 'Europa',
+      en: 'Europe',
+      es: 'Europa',
+      tr: 'Avrupa',
+    },
+  },
+  {
+    id: 'APAC',
+    directMajorSlots: 2,
+    rmrSlots: 2,
+    cupName: 'APAC Cup',
+    names: {
+      pt: 'Ásia / Oceania',
+      en: 'Asia / Oceania',
+      es: 'Asia / Oceanía',
+      tr: 'Asya / Okyanusya',
+    },
+  },
+];
+
+export function getVrsMacroRegion(regionOrCountry: string): VrsMacroRegion {
+  const clean = (regionOrCountry || '').trim().toUpperCase();
+  const country = COUNTRY_BY_CODE.get(clean);
+  if (country) {
+    if (country.regionId === 'EU') return 'EUROPE';
+    if (country.regionId === 'APAC') return 'APAC';
+    return 'AMERICAS';
+  }
+  if (clean === 'EU' || clean === 'CIS' || clean === 'EUROPE') return 'EUROPE';
+  if (clean === 'ASIA' || clean === 'APAC' || clean === 'OCE') return 'APAC';
+  return 'AMERICAS';
+}
+
+export function getVrsMacroRegionSpec(id: VrsMacroRegion): VrsMacroRegionSpec {
+  return VRS_MACRO_REGIONS.find((r) => r.id === id) ?? VRS_MACRO_REGIONS[0];
+}
+
