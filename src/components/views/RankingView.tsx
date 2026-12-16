@@ -12,18 +12,20 @@ import {
   getVrsMacroRegion,
   getVrsMacroRegionSpec,
 } from '../../lib/regions.ts';
-import { Search, Swords, Trophy, X } from 'lucide-react';
+import { Mail, Search, Swords, Trophy, X } from 'lucide-react';
 
 interface RankingViewProps {
   world: WorldSnapshot;
   onRefresh?: () => void;
   onOpenMatch?: (matchId: string) => void;
+  onMessageTeam?: (teamId: string) => void;
 }
 
 export const RankingView: React.FC<RankingViewProps> = ({
   world,
   onRefresh,
   onOpenMatch,
+  onMessageTeam,
 }) => {
   const { lang, t } = useI18n();
   const [search, setSearch] = useState('');
@@ -252,7 +254,17 @@ export const RankingView: React.FC<RankingViewProps> = ({
 
             <div className="flex flex-wrap items-center gap-3 text-xs font-mono">
               {myTeam && selectedTeam.id !== myTeam.id && (
-                <div className="flex items-center gap-2">
+                <div className="flex flex-wrap items-center gap-2">
+                  {selectedTeam.isHuman && onMessageTeam && (
+                    <button
+                      type="button"
+                      onClick={() => onMessageTeam(selectedTeam.id)}
+                      className="px-3 py-1.5 bg-sky-600 hover:bg-sky-500 text-white font-semibold rounded flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                    >
+                      <Mail className="w-3.5 h-3.5" />
+                      Mensagem
+                    </button>
+                  )}
                   <select
                     value={scrimMap}
                     onChange={(e) => setScrimMap(e.target.value as CSMap)}

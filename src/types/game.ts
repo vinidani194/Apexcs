@@ -702,6 +702,135 @@ export interface DivisionCycleState {
   nextCycleAt: number | null;
 }
 
+export type NotificationCategory = 'match' | 'market' | 'tournament' | 'club' | 'mission' | 'message';
+
+export interface TeamNotification {
+  id: string;
+  teamId: string;
+  category: NotificationCategory;
+  title: string;
+  body: string;
+  createdAt: number;
+  read: boolean;
+  actionTab?: 'home' | 'live' | 'tournaments' | 'ranking' | 'team' | 'market';
+  actionMatchId?: string;
+  actionPeerTeamId?: string;
+  actionOpenMissions?: boolean;
+}
+
+export interface DirectMessage {
+  id: string;
+  senderTeamId: string; // teamId or 'SYSTEM'
+  senderName: string;
+  senderTag: string;
+  recipientTeamId: string;
+  subject?: string;
+  body: string;
+  createdAt: number;
+  readAt: number | null;
+}
+
+export type DailyMissionMetric = 'train_once' | 'win_official' | 'club_action' | 'play_matches';
+
+export interface DailyMissionItem {
+  id: DailyMissionMetric;
+  title: string;
+  description: string;
+  progress: number;
+  target: number;
+  claimed: boolean;
+  rewardCash: number;
+  rewardSummary: string;
+  rewardVrs?: number;
+  rewardChemistry?: number;
+  rewardMorale?: number;
+  rewardFatigue?: number;
+}
+
+export interface DailyCheckInReward {
+  day: number; // 1..7
+  cash: number;
+  label: string;
+  bonusText: string;
+  freeCrateId?: GearCrateSpec['id'];
+  moraleDelta?: number;
+  fatigueDelta?: number;
+  chemistryDelta?: number;
+  mapMasteryDelta?: number;
+}
+
+export const DAILY_CHECKIN_REWARDS: DailyCheckInReward[] = [
+  {
+    day: 1,
+    cash: 18000,
+    label: 'Dia 1',
+    bonusText: '+$18.000 em caixa',
+  },
+  {
+    day: 2,
+    cash: 25000,
+    label: 'Dia 2',
+    bonusText: '+$25.000 · +2% Moral',
+    moraleDelta: 2,
+  },
+  {
+    day: 3,
+    cash: 35000,
+    label: 'Dia 3',
+    bonusText: '+$35.000 · -10% Fadiga',
+    fatigueDelta: -10,
+  },
+  {
+    day: 4,
+    cash: 45000,
+    label: 'Dia 4',
+    bonusText: '+$45.000 · +2% Entrosamento',
+    chemistryDelta: 2,
+  },
+  {
+    day: 5,
+    cash: 60000,
+    label: 'Dia 5',
+    bonusText: '+$60.000 · +4% Moral',
+    moraleDelta: 4,
+  },
+  {
+    day: 6,
+    cash: 75000,
+    label: 'Dia 6',
+    bonusText: '+$75.000 · +1 Maestria Mapa Foco',
+    mapMasteryDelta: 1,
+  },
+  {
+    day: 7,
+    cash: 120000,
+    label: 'Dia 7 · Baú',
+    bonusText: '+$120.000 · +5% Moral · 1 Caixa Normal grátis',
+    moraleDelta: 5,
+    freeCrateId: 'crate_normal',
+  },
+];
+
+export interface TeamDailyActivityState {
+  dateKey: string; // YYYY-MM-DD in BRT
+  checkInStreak: number; // 0..7
+  lastCheckInDateKey: string | null;
+  checkedInToday: boolean;
+  missions: DailyMissionItem[];
+  allCompletedClaimed: boolean;
+  allCompletedRewardCash: number;
+  allCompletedRewardSummary: string;
+  totalCheckIns: number;
+}
+
+export type RealtimeServerEvent =
+  | { type: 'auth:ok'; teamId: string | null; onlineTeamIds: string[] }
+  | { type: 'auth:error'; error: string }
+  | { type: 'notification:new'; notification: TeamNotification; unreadNotificationsCount: number }
+  | { type: 'message:new'; message: DirectMessage; unreadMessagesCount: number }
+  | { type: 'mission:updated'; activity: TeamDailyActivityState; claimableMissionsCount: number }
+  | { type: 'presence:update'; onlineTeamIds: string[] };
+
 export interface WorldSnapshot {
   serverTime: number;
   brtClockLabel: string;
@@ -730,6 +859,10 @@ export interface WorldSnapshot {
   hallOfFame: HallOfFameEntry[];
   myTeamId: string | null;
   myPlayers: Player[];
+  unreadNotificationsCount?: number;
+  unreadMessagesCount?: number;
+  claimableMissionsCount?: number;
+  onlineTeamIds?: string[];
   isAdmin?: boolean;
   adminLogs?: AdminActionLog[];
 }

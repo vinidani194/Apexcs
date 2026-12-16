@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { onAuthStateChanged, User } from 'firebase/auth';
 import {
   auth,
@@ -7,12 +7,22 @@ import {
   logOut,
   testFirestoreConnection,
 } from './lib/firebase.ts';
-import { Team, WorldSnapshot } from './types/game.ts';
+import {
+  DirectMessage,
+  RealtimeServerEvent,
+  Team,
+  TeamDailyActivityState,
+  TeamNotification,
+  WorldSnapshot,
+} from './types/game.ts';
 import { I18nProvider, LANGUAGE_OPTIONS, useI18n } from './lib/i18n.tsx';
 import { formatTeamRegionBadge } from './lib/regions.ts';
 import { ErrorBoundary } from './components/ErrorBoundary.tsx';
 import { AuthScreen } from './components/AuthScreen.tsx';
 import { MatchDetailModal } from './components/MatchDetailModal.tsx';
+import { NotificationsDrawer } from './components/NotificationsDrawer.tsx';
+import { InboxModal } from './components/InboxModal.tsx';
+import { MissionsDrawer } from './components/MissionsDrawer.tsx';
 import { HomeView } from './components/views/HomeView.tsx';
 import { LiveView } from './components/views/LiveView.tsx';
 import { TournamentsView } from './components/views/TournamentsView.tsx';
@@ -31,9 +41,23 @@ import {
   Shield,
   ArrowLeftRight,
   SlidersHorizontal,
+  Bell,
+  Mail,
+  Gift,
 } from 'lucide-react';
 
 type TabKey = 'home' | 'live' | 'tournaments' | 'ranking' | 'team' | 'market' | 'admin';
+
+interface LiveToastItem {
+  id: string;
+  title: string;
+  body: string;
+  kind: 'notification' | 'message';
+  actionMatchId?: string;
+  actionTab?: 'home' | 'live' | 'tournaments' | 'ranking' | 'team' | 'market';
+  actionPeerTeamId?: string;
+  actionOpenMissions?: boolean;
+}
 
 function MainApp() {
   const { lang, setLang, t } = useI18n();
@@ -52,6 +76,42 @@ function MainApp() {
   const [navMenuOpen, setNavMenuOpen] = useState(false);
   const [liveClockOffsetMs, setLiveClockOffsetMs] = useState(0);
   const [nowTick, setNowTick] = useState(Date.now());
+
+  // Real-time Notifications, Direct Messages & Daily Missions state
+  const [notificationsOpen, setNotificationsOpen] = useState(false);
+  const [inboxOpen, setInboxOpen] = useState(false);
+  const [inboxInitialPeer, setInboxInitialPeer] = useState<string | null>(null);
+  const [missionsOpen, setMissionsOpen] = useState(false);
+
+  const [liveNotifications, setLiveNotifications] = useState<TeamNotification[]>([]);
+  const [unreadNotificationsCount, setUnreadNotificationsCount] = useState(0);
+  const [liveMessages, setLiveMessages] = useState<DirectMessage[]>([]);
+  const [unreadMessagesCount, setUnreadMessagesCount] = useState(0);
+  const [dailyActivity, setDailyActivity] = useState<TeamDailyActivityState | null>(null);
+  const [claimableMissionsCount, setClaimableMissionsCount] = useState(0);
+  const [onlineTeamIds, setOnlineTeamIds] = useState<string[]>([]);
+  const [toasts, setToasts] = useState<LiveToastItem[]>([]);
+
+  const seenToastIdsRef = useRef<Set<string>>(new Set());
+  const inboxOpenRef = useRef(false);
+  const myTeamIdRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    inboxOpenRef.current = inboxOpen;
+  }, [inboxOpen]);
+
+  const pushToast = useCallback((toast: LiveToastItem) => {
+    if (seenToastIdsRef.current.has(toast.id)) return;
+    seenToastIdsRef.current.add(toast.id);
+    if (seenToastIdsRef.current.size > 200) {
+      const oldest = Array.from(seenToastIdsRef.current).slice(0, 100);
+      oldest.forEach((id) => seenToastIdsRef.current.delete(id));
+    }
+    setToasts((prev) => [toast, ...prev].slice(0, 3));
+    setTimeout(() => {
+      setToasts((prev) => prev.filter((item) => item.id !== toast.id));
+    }, 6000);
+  }, []);
 
   useEffect(() => {
     testFirestoreConnection();
@@ -103,6 +163,12 @@ function MainApp() {
         }
       } else {
         setNeedsTeamCreation(false);
+        setLiveNotifications([]);
+        setUnreadNotificationsCount(0);
+        setLiveMessages([]);
+        setUnreadMessagesCount(0);
+        setDailyActivity(null);
+        setClaimableMissionsCount(0);
         setSyncNonce((n) => n + 1);
       }
     });
@@ -119,6 +185,18 @@ function MainApp() {
       setWorld(data);
       setLiveClockOffsetMs(data.serverTime - Date.now());
       setErrorMsg(null);
+      if (typeof data.unreadNotificationsCount === 'number') {
+        setUnreadNotificationsCount(data.unreadNotificationsCount);
+      }
+      if (typeof data.unreadMessagesCount === 'number') {
+        setUnreadMessagesCount(data.unreadMessagesCount);
+      }
+      if (typeof data.claimableMissionsCount === 'number') {
+        setClaimableMissionsCount(data.claimableMissionsCount);
+      }
+      if (Array.isArray(data.onlineTeamIds)) {
+        setOnlineTeamIds(data.onlineTeamIds);
+      }
       if (fbUser && data.myTeamId) {
         setNeedsTeamCreation(false);
       }
@@ -135,6 +213,134 @@ function MainApp() {
     const timer = setInterval(fetchWorld, 5000);
     return () => clearInterval(timer);
   }, [authReady, fetchWorld, syncNonce]);
+
+  useEffect(() => {
+    myTeamIdRef.current = world?.myTeamId ?? null;
+  }, [world?.myTeamId]);
+
+  // Authenticated WebSocket connection for instant notifications, messages, missions & online presence
+  useEffect(() => {
+    if (!authReady || !fbUser || needsTeamCreation) return;
+
+    let cancelled = false;
+    let ws: WebSocket | null = null;
+    let reconnectTimer: number | null = null;
+    let pingTimer: number | null = null;
+    let attempt = 0;
+
+    const connect = async () => {
+      if (cancelled) return;
+      try {
+        const token = await fbUser.getIdToken();
+        if (cancelled) return;
+
+        const wsProto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+        ws = new WebSocket(`${wsProto}//${window.location.host}/ws`);
+
+        ws.onopen = () => {
+          attempt = 0;
+          ws?.send(JSON.stringify({ type: 'auth', token }));
+          pingTimer = window.setInterval(() => {
+            if (ws?.readyState === WebSocket.OPEN) {
+              ws.send(JSON.stringify({ type: 'ping' }));
+            }
+          }, 25000);
+        };
+
+        ws.onmessage = (event) => {
+          try {
+            const payload = JSON.parse(String(event.data)) as RealtimeServerEvent;
+            if (!payload || typeof payload !== 'object') return;
+
+            if (payload.type === 'auth:ok' || payload.type === 'presence:update') {
+              setOnlineTeamIds(payload.onlineTeamIds ?? []);
+              return;
+            }
+
+            if (payload.type === 'notification:new') {
+              const notif = payload.notification;
+              setLiveNotifications((prev) =>
+                prev.some((n) => n.id === notif.id) ? prev : [notif, ...prev].slice(0, 60)
+              );
+              setUnreadNotificationsCount(payload.unreadNotificationsCount);
+              pushToast({
+                id: notif.id,
+                title: notif.title,
+                body: notif.body,
+                kind: 'notification',
+                actionMatchId: notif.actionMatchId,
+                actionTab: notif.actionTab,
+                actionPeerTeamId: notif.actionPeerTeamId,
+                actionOpenMissions: notif.actionOpenMissions,
+              });
+              return;
+            }
+
+            if (payload.type === 'message:new') {
+              const msg = payload.message;
+              setLiveMessages((prev) =>
+                prev.some((m) => m.id === msg.id) ? prev : [...prev, msg]
+              );
+              setUnreadMessagesCount(payload.unreadMessagesCount);
+              const isIncoming = msg.senderTeamId !== myTeamIdRef.current;
+              if (isIncoming && !inboxOpenRef.current) {
+                const isSystem = msg.senderTeamId === 'SYSTEM';
+                pushToast({
+                  id: msg.id,
+                  title: isSystem
+                    ? msg.subject || 'Novo comunicado oficial da Liga'
+                    : `Nova mensagem de [${msg.senderTag}] ${msg.senderName}`,
+                  body: msg.body.slice(0, 120),
+                  kind: 'message',
+                  actionPeerTeamId: msg.senderTeamId,
+                });
+              }
+              return;
+            }
+
+            if (payload.type === 'mission:updated') {
+              setDailyActivity(payload.activity);
+              setClaimableMissionsCount(payload.claimableMissionsCount);
+            }
+          } catch {
+            // Ignore malformed socket frames
+          }
+        };
+
+        ws.onclose = () => {
+          if (pingTimer !== null) {
+            window.clearInterval(pingTimer);
+            pingTimer = null;
+          }
+          if (cancelled) return;
+          const delay = Math.min(15000, 2000 * Math.pow(2, attempt));
+          attempt += 1;
+          reconnectTimer = window.setTimeout(connect, delay);
+        };
+
+        ws.onerror = () => {
+          // Close handler manages reconnect cleanly
+        };
+      } catch {
+        if (!cancelled) {
+          const delay = Math.min(15000, 3000 * Math.pow(2, attempt));
+          attempt += 1;
+          reconnectTimer = window.setTimeout(connect, delay);
+        }
+      }
+    };
+
+    connect();
+
+    return () => {
+      cancelled = true;
+      if (reconnectTimer !== null) window.clearTimeout(reconnectTimer);
+      if (pingTimer !== null) window.clearInterval(pingTimer);
+      if (ws && (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING)) {
+        ws.close();
+      }
+    };
+  }, [authReady, fbUser, needsTeamCreation, syncNonce, pushToast]);
 
   useEffect(() => {
     const t = setInterval(() => setNowTick(Date.now()), 1000);
@@ -165,6 +371,47 @@ function MainApp() {
   }, [nowTick, liveClockOffsetMs]);
 
   const myTeam = world?.myTeamId ? teamsMap[world.myTeamId] : null;
+
+  const handleSyncNotifications = useCallback((items: TeamNotification[], unread: number) => {
+    setLiveNotifications(items);
+    setUnreadNotificationsCount(unread);
+  }, []);
+
+  const handleSyncInbox = useCallback((messages: DirectMessage[], unread: number) => {
+    setLiveMessages(messages);
+    setUnreadMessagesCount(unread);
+  }, []);
+
+  const handleSyncActivity = useCallback((activity: TeamDailyActivityState, claimable: number) => {
+    setDailyActivity(activity);
+    setClaimableMissionsCount(claimable);
+  }, []);
+
+  const openInboxWithPeer = useCallback((peerTeamId?: string) => {
+    setInboxInitialPeer(peerTeamId ?? null);
+    setInboxOpen(true);
+  }, []);
+
+  const handleToastClick = (toast: LiveToastItem) => {
+    setToasts((prev) => prev.filter((item) => item.id !== toast.id));
+    if (toast.actionMatchId) {
+      setSelectedMatchId(toast.actionMatchId);
+      return;
+    }
+    if (toast.actionOpenMissions) {
+      setMissionsOpen(true);
+      return;
+    }
+    if (toast.actionPeerTeamId) {
+      openInboxWithPeer(toast.actionPeerTeamId);
+      return;
+    }
+    if (toast.actionTab) {
+      setActiveTab(toast.actionTab);
+      return;
+    }
+    setNotificationsOpen(true);
+  };
 
   const navItems: {
     key: TabKey;
@@ -405,6 +652,70 @@ function MainApp() {
                   </div>
                 );
               })}
+
+              {myTeam && (
+                <div className="space-y-1.5">
+                  <div className="px-2 text-xs font-medium text-slate-500">
+                    Central do Manager
+                  </div>
+                  <div className="space-y-1">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setNavMenuOpen(false);
+                        setMissionsOpen(true);
+                      }}
+                      className="w-full min-h-[48px] px-3 py-2 rounded text-left flex items-center justify-between gap-3 text-slate-300 hover:bg-[#151C28] hover:text-white transition-colors cursor-pointer"
+                    >
+                      <span className="flex items-center gap-3 text-sm font-semibold">
+                        <Gift className="w-4 h-4 text-amber-400 shrink-0" />
+                        Missões Diárias & Check-in
+                      </span>
+                      {claimableMissionsCount > 0 && (
+                        <span className="font-mono tabular-nums text-xs font-bold text-amber-400">
+                          {claimableMissionsCount}
+                        </span>
+                      )}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setNavMenuOpen(false);
+                        openInboxWithPeer();
+                      }}
+                      className="w-full min-h-[48px] px-3 py-2 rounded text-left flex items-center justify-between gap-3 text-slate-300 hover:bg-[#151C28] hover:text-white transition-colors cursor-pointer"
+                    >
+                      <span className="flex items-center gap-3 text-sm font-semibold">
+                        <Mail className="w-4 h-4 text-sky-400 shrink-0" />
+                        Caixa de Mensagens
+                      </span>
+                      {unreadMessagesCount > 0 && (
+                        <span className="font-mono tabular-nums text-xs font-bold text-amber-400">
+                          {unreadMessagesCount}
+                        </span>
+                      )}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setNavMenuOpen(false);
+                        setNotificationsOpen(true);
+                      }}
+                      className="w-full min-h-[48px] px-3 py-2 rounded text-left flex items-center justify-between gap-3 text-slate-300 hover:bg-[#151C28] hover:text-white transition-colors cursor-pointer"
+                    >
+                      <span className="flex items-center gap-3 text-sm font-semibold">
+                        <Bell className="w-4 h-4 text-emerald-400 shrink-0" />
+                        Central de Avisos
+                      </span>
+                      {unreadNotificationsCount > 0 && (
+                        <span className="font-mono tabular-nums text-xs font-bold text-amber-400">
+                          {unreadNotificationsCount}
+                        </span>
+                      )}
+                    </button>
+                  </div>
+                </div>
+              )}
             </div>
 
             <div className="p-4 border-t border-slate-800 shrink-0 space-y-3">
@@ -447,11 +758,11 @@ function MainApp() {
         </div>
       )}
 
-      {/* Workspace Sub-toolbar (Brasília UTC-3 Clock, Active Club Summary & Language Switcher) */}
+      {/* Workspace Sub-toolbar (Brasília UTC-3 Clock, Active Club Summary, Manager Hub Actions & Language Switcher) */}
       <div className="bg-[#10151F] border-b border-slate-800/80">
         <div className="max-w-[1320px] mx-auto px-4 sm:px-6 py-2 flex flex-wrap items-center justify-between gap-3 text-xs font-mono text-slate-400">
           <div className="flex items-center gap-3">
-            <span className="flex items-center gap-1.5 text-slate-200">
+            <span className="flex items-center gap-1.5 text-slate-200 tabular-nums">
               <Clock className="w-3.5 h-3.5 text-amber-400" />
               {brtClockFormatted}
             </span>
@@ -462,12 +773,67 @@ function MainApp() {
               </>
             )}
           </div>
-          <div className="flex flex-wrap items-center gap-3">
+          <div className="flex flex-wrap items-center gap-2.5">
             {myTeam ? (
-              <span className="text-slate-200">
-                {formatTeamRegionBadge(myTeam.region)} [{myTeam.tag}] {myTeam.name} · {t('subbar.division')} {myTeam.division} · #{myTeam.vrsRank} VRS ·{' '}
-                <span className="text-emerald-400">${myTeam.cash.toLocaleString('pt-BR')}</span>
-              </span>
+              <>
+                <span className="text-slate-200 hidden lg:inline tabular-nums">
+                  {formatTeamRegionBadge(myTeam.region)} [{myTeam.tag}] · Div {myTeam.division} · #{myTeam.vrsRank} VRS ·{' '}
+                  <span className="text-emerald-400">${myTeam.cash.toLocaleString('pt-BR')}</span>
+                </span>
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => setMissionsOpen(true)}
+                    className={`px-2.5 py-1.5 rounded border text-[11px] font-sans font-medium inline-flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                      claimableMissionsCount > 0
+                        ? 'bg-amber-500/15 border-amber-500/50 text-amber-300 hover:bg-amber-500/25'
+                        : 'bg-[#0B0E14] border-slate-800 text-slate-300 hover:text-white hover:border-slate-700'
+                    }`}
+                  >
+                    <Gift className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+                    <span>Missões</span>
+                    {claimableMissionsCount > 0 && (
+                      <span className="font-mono tabular-nums font-bold text-amber-400">
+                        ({claimableMissionsCount})
+                      </span>
+                    )}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => openInboxWithPeer()}
+                    className={`px-2.5 py-1.5 rounded border text-[11px] font-sans font-medium inline-flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                      unreadMessagesCount > 0
+                        ? 'bg-sky-500/15 border-sky-500/50 text-sky-200 hover:bg-sky-500/25'
+                        : 'bg-[#0B0E14] border-slate-800 text-slate-300 hover:text-white hover:border-slate-700'
+                    }`}
+                  >
+                    <Mail className="w-3.5 h-3.5 text-sky-400 shrink-0" />
+                    <span>Mensagens</span>
+                    {unreadMessagesCount > 0 && (
+                      <span className="font-mono tabular-nums font-bold text-amber-400">
+                        ({unreadMessagesCount})
+                      </span>
+                    )}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setNotificationsOpen(true)}
+                    className={`px-2.5 py-1.5 rounded border text-[11px] font-sans font-medium inline-flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                      unreadNotificationsCount > 0
+                        ? 'bg-emerald-500/15 border-emerald-500/50 text-emerald-200 hover:bg-emerald-500/25'
+                        : 'bg-[#0B0E14] border-slate-800 text-slate-300 hover:text-white hover:border-slate-700'
+                    }`}
+                  >
+                    <Bell className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                    <span>Avisos</span>
+                    {unreadNotificationsCount > 0 && (
+                      <span className="font-mono tabular-nums font-bold text-amber-400">
+                        ({unreadNotificationsCount})
+                      </span>
+                    )}
+                  </button>
+                </div>
+              </>
             ) : (
               <span>{t('subbar.circuitSummary')}</span>
             )}
@@ -522,6 +888,8 @@ function MainApp() {
                 onOpenMatch={(id) => setSelectedMatchId(id)}
                 onNavigate={setActiveTab}
                 onOpenAuth={() => setShowAuthModal(true)}
+                onOpenMissions={() => setMissionsOpen(true)}
+                claimableMissionsCount={claimableMissionsCount}
               />
             )}
             {activeTab === 'live' && (
@@ -544,6 +912,7 @@ function MainApp() {
                 world={world}
                 onRefresh={fetchWorld}
                 onOpenMatch={(id) => setSelectedMatchId(id)}
+                onMessageTeam={(teamId) => openInboxWithPeer(teamId)}
               />
             )}
             {activeTab === 'team' && (
@@ -581,6 +950,45 @@ function MainApp() {
         </div>
       </footer>
 
+      {/* Live Real-Time Toast Stack (Bottom Right) */}
+      {toasts.length > 0 && (
+        <div
+          aria-live="polite"
+          className="fixed bottom-4 right-4 z-50 w-80 max-w-[calc(100vw-2rem)] space-y-2 pointer-events-none"
+        >
+          {toasts.map((toast) => (
+            <div
+              key={toast.id}
+              className="pointer-events-auto bg-[#121926] border border-amber-500/45 rounded-md p-3.5 shadow-lg flex items-start justify-between gap-2.5"
+            >
+              <button
+                type="button"
+                onClick={() => handleToastClick(toast)}
+                className="text-left min-w-0 flex-1 space-y-0.5 cursor-pointer"
+              >
+                <div className="text-[11px] font-mono text-amber-400 font-semibold">
+                  {toast.kind === 'message' ? 'Nova Mensagem' : 'Aviso em Tempo Real'}
+                </div>
+                <div className="text-xs font-semibold text-white leading-snug truncate">
+                  {toast.title}
+                </div>
+                <div className="text-[11px] text-slate-300 leading-snug line-clamp-2">
+                  {toast.body}
+                </div>
+              </button>
+              <button
+                type="button"
+                aria-label="Fechar aviso"
+                onClick={() => setToasts((prev) => prev.filter((item) => item.id !== toast.id))}
+                className="text-slate-400 hover:text-white p-1 cursor-pointer shrink-0"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          ))}
+        </div>
+      )}
+
       {showAuthModal && (
         <AuthScreen
           existingUid={needsTeamCreation && fbUser ? fbUser.uid : null}
@@ -606,6 +1014,44 @@ function MainApp() {
           roundDurationMs={world?.roundDurationMs ?? 30000}
           onClose={() => setSelectedMatchId(null)}
         />
+      )}
+
+      {myTeam && (
+        <>
+          <NotificationsDrawer
+            open={notificationsOpen}
+            onClose={() => setNotificationsOpen(false)}
+            liveNotifications={liveNotifications}
+            onSyncNotifications={handleSyncNotifications}
+            onOpenMatch={(id) => setSelectedMatchId(id)}
+            onNavigateTab={(tab) => setActiveTab(tab)}
+            onOpenMissions={() => setMissionsOpen(true)}
+            onOpenInbox={(peerId) => openInboxWithPeer(peerId)}
+          />
+
+          <InboxModal
+            open={inboxOpen}
+            initialPeerTeamId={inboxInitialPeer}
+            myTeamId={myTeam.id}
+            isAdmin={Boolean(world?.isAdmin)}
+            liveMessages={liveMessages}
+            onlineTeamIds={onlineTeamIds}
+            onSyncInbox={handleSyncInbox}
+            onClose={() => {
+              setInboxOpen(false);
+              setInboxInitialPeer(null);
+            }}
+          />
+
+          <MissionsDrawer
+            open={missionsOpen}
+            onClose={() => setMissionsOpen(false)}
+            activity={dailyActivity}
+            onSyncActivity={handleSyncActivity}
+            onRefreshWorld={fetchWorld}
+            onNavigateTab={(tab) => setActiveTab(tab)}
+          />
+        </>
       )}
     </div>
   );

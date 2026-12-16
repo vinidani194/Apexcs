@@ -13,6 +13,10 @@ import {
   BracketSlot,
   BuyType,
   CLUB_STORE_CATALOG,
+  DAILY_CHECKIN_REWARDS,
+  DailyMissionItem,
+  DailyMissionMetric,
+  DirectMessage,
   STAFF_LEVEL_COSTS,
   TRAINING_BASE_COSTS,
   CSMap,
@@ -30,6 +34,7 @@ import {
   Match,
   MatchMapState,
   NewsItem,
+  NotificationCategory,
   OFFICIAL_MAPS,
   PERIPHERAL_CATALOG,
   PeripheralSpec,
@@ -45,7 +50,9 @@ import {
   TRFocus,
   TacticalStyle,
   Team,
+  TeamDailyActivityState,
   TeamHQ,
+  TeamNotification,
   TeamSponsor,
   TeamStaff,
   TeamTournamentRecord,
@@ -54,6 +61,7 @@ import {
   TrainingFocus,
   VetoStep,
 } from '../types/game.ts';
+import { realtimeHub } from './realtime.ts';
 import {
   FIRST_NAMES,
   INJURY_TYPES,
@@ -105,6 +113,9 @@ interface PersistentWorld {
   news: NewsItem[];
   hallOfFame: HallOfFameEntry[];
   adminLogs?: AdminActionLog[];
+  notificationsByTeam?: Record<string, TeamNotification[]>;
+  directMessages?: DirectMessage[];
+  dailyActivityByTeam?: Record<string, TeamDailyActivityState>;
 }
 
 const DIVISION_CIRCUIT_CONFIG: Record<
@@ -455,6 +466,7 @@ export class CSWorldEngine {
   private lastSaveAt = 0;
   private stateFile: string;
   private skipDiskWrite: boolean;
+  private messageRateWindow = new Map<string, number[]>();
 
   constructor(options?: { stateFile?: string; skipDiskWrite?: boolean }) {
     this.stateFile = options?.stateFile ?? STATE_FILE;
@@ -612,6 +624,9 @@ export class CSWorldEngine {
   }
 
   private ensureDivisionCyclesInitialized() {
+    if (!this.world.notificationsByTeam) this.world.notificationsByTeam = {};
+    if (!Array.isArray(this.world.directMessages)) this.world.directMessages = [];
+    if (!this.world.dailyActivityByTeam) this.world.dailyActivityByTeam = {};
     if (this.world.majorDirector && !this.world.majorDirector.regionalCupsScheduledAt) {
       const dates = computeSeasonMajorDates(
         this.world.seasonStartedAt,
@@ -1998,6 +2013,41 @@ export class CSWorldEngine {
     this.updateSponsorProgress(winner);
     this.updateSponsorProgress(loser);
 
+    // Notify human clubs about match result & update daily missions
+    const scoreSummary =
+      match.format === 'MD3'
+        ? `${match.mapsWonA}–${match.mapsWonB}`
+        : `${match.maps[0]?.scoreA ?? 0}–${match.maps[0]?.scoreB ?? 0}`;
+    if (winner.isHuman) {
+      this.pushTeamNotification(
+        winner.id,
+        {
+          category: 'match',
+          title: `Vitória vs ${loser.name} [${loser.tag}]`,
+          body: `${match.tournamentName} (${scoreSummary}) · +${deltaWin} pts VRS e +$${(matchCash + mediaBonusW).toLocaleString('pt-BR')} em caixa.`,
+          actionTab: 'live',
+          actionMatchId: match.id,
+        },
+        now
+      );
+      this.recordDailyMissionProgress(winner.id, 'play_matches', 1, now);
+      this.recordDailyMissionProgress(winner.id, 'win_official', 1, now);
+    }
+    if (loser.isHuman) {
+      this.pushTeamNotification(
+        loser.id,
+        {
+          category: 'match',
+          title: `Fim de jogo vs ${winner.name} [${winner.tag}]`,
+          body: `${match.tournamentName} (${scoreSummary}) · ${deltaLoss} pts VRS.`,
+          actionTab: 'live',
+          actionMatchId: match.id,
+        },
+        now
+      );
+      this.recordDailyMissionProgress(loser.id, 'play_matches', 1, now);
+    }
+
     // Update career stats, morale, fatigue (reduced by Bio-Lab & Psychologist), possible minor injury
     const totalRounds = match.maps.reduce((acc, m) => acc + m.currentRound, 0);
     Object.values(match.playerStats).forEach((st) => {
@@ -2066,7 +2116,16 @@ export class CSWorldEngine {
     if (met) {
       sp.completed = true;
       const mediaMult = 1 + (team.hq?.mediaHouse ?? 0) * 0.1;
-      team.cash += Math.round(sp.weeklyPayout * mediaMult);
+      const totalPayout = Math.round(sp.weeklyPayout * mediaMult);
+      team.cash += totalPayout;
+      if (team.isHuman) {
+        this.pushTeamNotification(team.id, {
+          category: 'club',
+          title: `Patrocínio concluído: ${sp.name}`,
+          body: `Meta "${sp.objectiveLabel}" atingida! Bônus de +$${totalPayout.toLocaleString('pt-BR')} creditado no caixa.`,
+          actionTab: 'team',
+        });
+      }
     }
   }
 
@@ -3566,6 +3625,29 @@ export class CSWorldEngine {
         spawned.flatMap((t) => t.participantIds.slice(0, 2)).slice(0, 6),
         now
       );
+      for (const tour of spawned) {
+        for (const tid of tour.participantIds) {
+          const team = this.world.teams[tid];
+          if (team?.isHuman) {
+            this.pushTeamNotification(
+              tid,
+              {
+                category: 'tournament',
+                title: `Convocação oficial: ${tour.name}`,
+                body: `Seu clube garantiu vaga pelo Ranking VRS Regional! Premiação de $${tour.prizePool.toLocaleString('pt-BR')} e peso 1.65x VRS.`,
+                actionTab: 'tournaments',
+              },
+              now
+            );
+            this.pushSystemMail(
+              tid,
+              `Convocação Oficial · ${tour.name}`,
+              `Parabéns, ${team.managerName}! A organização [${team.tag}] ${team.name} foi convocada pelo Ranking VRS Regional para disputar a ${tour.name} ($${tour.prizePool.toLocaleString('pt-BR')}). Revise suas táticas e escalação antes da abertura das partidas.`,
+              now
+            );
+          }
+        }
+      }
     }
     return spawned;
   }
@@ -3625,6 +3707,42 @@ export class CSWorldEngine {
       rmrIds.slice(0, 6),
       now
     );
+    for (const tid of rmrIds) {
+      const team = this.world.teams[tid];
+      if (team?.isHuman) {
+        this.pushTeamNotification(
+          tid,
+          {
+            category: 'tournament',
+            title: `Convocado para o Major RMR Play-In!`,
+            body: `Sua equipe está entre os 8 desafiantes regionais lutando por 4 vagas no Major Championship ($1.000.000).`,
+            actionTab: 'tournaments',
+          },
+          now
+        );
+        this.pushSystemMail(
+          tid,
+          `Convocação · Major RMR Play-In (Temp. ${this.world.seasonNumber})`,
+          `${team.managerName}, seu clube [${team.tag}] ${team.name} conquistou vaga no RMR Play-In Regional! Vença 2 séries na Fase Suíça (2V/2D) para garantir lugar no Major Championship.`,
+          now
+        );
+      }
+    }
+    for (const tid of directMajorIds) {
+      const team = this.world.teams[tid];
+      if (team?.isHuman) {
+        this.pushTeamNotification(
+          tid,
+          {
+            category: 'tournament',
+            title: `Classificação Direta ao Major Confirmada!`,
+            body: `Seu clube garantiu vaga direta pelo Ranking VRS Regional no Major Championship de $1.000.000.`,
+            actionTab: 'tournaments',
+          },
+          now
+        );
+      }
+    }
     return rmrTour;
   }
 
@@ -3706,6 +3824,34 @@ export class CSWorldEngine {
         match.startedAt = now;
         match.lastRoundAt = now - ROUND_DURATION_MS + 4000; // First round pops in 4s
         if (match.maps[0]) match.maps[0].status = 'live';
+        const teamA = this.world.teams[match.teamAId];
+        const teamB = this.world.teams[match.teamBId];
+        if (teamA?.isHuman && teamB) {
+          this.pushTeamNotification(
+            teamA.id,
+            {
+              category: 'match',
+              title: `Sua partida começou ao vivo!`,
+              body: `[${teamA.tag}] vs [${teamB.tag}] ${teamB.name} · ${match.tournamentName} (${match.format}).`,
+              actionTab: 'live',
+              actionMatchId: match.id,
+            },
+            now
+          );
+        }
+        if (teamB?.isHuman && teamA) {
+          this.pushTeamNotification(
+            teamB.id,
+            {
+              category: 'match',
+              title: `Sua partida começou ao vivo!`,
+              body: `[${teamB.tag}] vs [${teamA.tag}] ${teamA.name} · ${match.tournamentName} (${match.format}).`,
+              actionTab: 'live',
+              actionMatchId: match.id,
+            },
+            now
+          );
+        }
         this.dirty = true;
       }
     }
@@ -3811,6 +3957,24 @@ export class CSWorldEngine {
               [winnerTeam.id],
               now
             );
+            if (winnerTeam.isHuman) {
+              this.pushTeamNotification(
+                winnerTeam.id,
+                {
+                  category: 'market',
+                  title: `Leilão vencido: ${auc.player.nickname} (${auc.player.overall} OVR)`,
+                  body: `O ${auc.player.role} foi integrado ao seu elenco por $${auc.currentBid.toLocaleString('pt-BR')}.`,
+                  actionTab: 'team',
+                },
+                now
+              );
+              this.pushSystemMail(
+                winnerTeam.id,
+                `Contrato Confirmado · ${auc.player.nickname}`,
+                `Parabéns! Seu clube arrematou ${auc.player.nickname} (${auc.player.role}, ${auc.player.overall} OVR) no leilão oficial por $${auc.currentBid.toLocaleString('pt-BR')}. O atleta já está disponível na aba Meu Time.`,
+                now
+              );
+            }
           }
         }
       }
@@ -3922,6 +4086,27 @@ export class CSWorldEngine {
     };
 
     const qTags = rmrQualifiers.map((id) => this.world.teams[id]?.tag ?? id).join(', ');
+    for (const tid of invited) {
+      const team = this.world.teams[tid];
+      if (team?.isHuman) {
+        this.pushTeamNotification(
+          tid,
+          {
+            category: 'tournament',
+            title: `Convite Oficial · ApexCS Major Championship`,
+            body: `Seu clube está confirmado entre os 16 participantes do Major ($1.000.000). Abertura em ${getBrtParts(majorStart).label}.`,
+            actionTab: 'tournaments',
+          },
+          now
+        );
+        this.pushSystemMail(
+          tid,
+          `Convocação Oficial · Major Championship (Temp. ${this.world.seasonNumber})`,
+          `${team.managerName}, [${team.tag}] ${team.name} está oficialmente confirmado no ApexCS Major Championship ($1.000.000)! Prepare seu elenco para a Fase Suíça (3V/3D) e Playoffs LAN.`,
+          now
+        );
+      }
+    }
     this.pushNews(
       'MAJOR',
       `MAJOR CONFIRMADO: 12 Regionais (6 AM · 4 EU · 2 APAC) + [${qTags}] fecham o elenco da Temporada ${this.world.seasonNumber}!`,
@@ -4057,6 +4242,28 @@ export class CSWorldEngine {
         spawned.flatMap((t) => t.participantIds.slice(0, 2)).slice(0, 6),
         now
       );
+      for (const tour of spawned) {
+        for (const tid of tour.participantIds) {
+          const team = this.world.teams[tid];
+          if (team?.isHuman) {
+            const isChallenger = team.division > (tour.relegationUpperDiv ?? 1);
+            this.pushTeamNotification(
+              tid,
+              {
+                category: 'tournament',
+                title: isChallenger
+                  ? `Convocado para disputar o Acesso (Div ${tour.relegationUpperDiv})!`
+                  : `Alerta de Relegation (Div ${tour.relegationUpperDiv})`,
+                body: isChallenger
+                  ? `Seu desempenho no dia classificou [${team.tag}] para o ${tour.name}. Vença 2 séries para subir!`
+                  : `[${team.tag}] disputa o ${tour.name} às 19:30 BRT para defender sua vaga na Divisão ${tour.relegationUpperDiv}.`,
+                actionTab: 'tournaments',
+              },
+              now
+            );
+          }
+        }
+      }
     }
     return spawned;
   }
@@ -4242,6 +4449,37 @@ export class CSWorldEngine {
 
       this.swapTeamsInActiveDivisionLeagues(upperDiv, lowerDiv, promo.id, rel.id);
       this.triggerAiPromotionInvestments(promo, now);
+
+      if (promo.isHuman) {
+        this.pushTeamNotification(
+          promo.id,
+          {
+            category: 'club',
+            title: `ACESSO CONFIRMADO! Bem-vindo à Divisão ${upperDiv}`,
+            body: `Você conquistou vaga na Divisão ${upperDiv} e recebeu +$${cfg.promoCashBonus.toLocaleString('pt-BR')} e +${cfg.promoVrsBonus} VRS de bônus.`,
+            actionTab: 'tournaments',
+          },
+          now
+        );
+        this.pushSystemMail(
+          promo.id,
+          `Promoção Oficial · Divisão ${upperDiv}`,
+          `Parabéns, ${promo.managerName}! [${promo.tag}] ${promo.name} subiu para a Divisão ${upperDiv} pelo Relegation Diário. Bônus creditados: +$${cfg.promoCashBonus.toLocaleString('pt-BR')} em caixa, +${cfg.promoVrsBonus} pts VRS e +3% Entrosamento.`,
+          now
+        );
+      }
+      if (rel.isHuman) {
+        this.pushTeamNotification(
+          rel.id,
+          {
+            category: 'club',
+            title: `Rebaixamento para a Divisão ${lowerDiv}`,
+            body: `Após o ${tour.name}, [${rel.tag}] disputará os próximos ciclos na Divisão ${lowerDiv}. Reforce o elenco para buscar o retorno amanhã às 19:30 BRT.`,
+            actionTab: 'team',
+          },
+          now
+        );
+      }
 
       promotedTags.push(promo.tag);
       relegatedTags.push(rel.tag);
@@ -4453,12 +4691,25 @@ export class CSWorldEngine {
         const increment = Math.max(1500, Math.round(auc.currentBid * 0.08));
         const bidAmount = auc.bidCount === 0 ? auc.minNextBid : auc.currentBid + increment;
         if (bidder.cash >= bidAmount) {
+          const prevBidderId = auc.highestBidderTeamId;
           auc.currentBid = bidAmount;
           auc.minNextBid = bidAmount + Math.max(1500, Math.round(bidAmount * 0.06));
           auc.highestBidderTeamId = bidder.id;
           auc.highestBidderTag = bidder.tag;
           auc.bidCount += 1;
           if (auc.endsAt - now < 60000) auc.endsAt += 45000;
+          if (prevBidderId && prevBidderId !== bidder.id && this.world.teams[prevBidderId]?.isHuman) {
+            this.pushTeamNotification(
+              prevBidderId,
+              {
+                category: 'market',
+                title: `Seu lance em ${auc.player.nickname} foi superado!`,
+                body: `[${bidder.tag}] ${bidder.name} cobriu sua oferta com $${bidAmount.toLocaleString('pt-BR')}. Próximo lance mínimo: $${auc.minNextBid.toLocaleString('pt-BR')}.`,
+                actionTab: 'market',
+              },
+              now
+            );
+          }
           this.dirty = true;
         }
       }
@@ -4864,6 +5115,10 @@ export class CSWorldEngine {
       hallOfFame: this.world.hallOfFame.slice(0, 10),
       myTeamId: myTeam?.id ?? null,
       myPlayers,
+      unreadNotificationsCount: myTeam ? this.getUnreadNotificationsCount(myTeam.id) : 0,
+      unreadMessagesCount: myTeam ? this.getUnreadMessagesCount(myTeam.id) : 0,
+      claimableMissionsCount: myTeam ? this.getClaimableMissionsCount(myTeam.id, now) : 0,
+      onlineTeamIds: realtimeHub.getOnlineTeamIds(),
       isAdmin,
       adminLogs: isAdmin ? (this.world.adminLogs ?? []).slice(0, 25) : undefined,
     };
@@ -4936,6 +5191,7 @@ export class CSWorldEngine {
       replacedBot.rivalries = {};
       replacedBot.tactics = {
         ...replacedBot.tactics,
+        lastTrainedAt: 0,
         preMatchStance: 'Padrão',
         ctFocus: 'Equilibrado',
         trFocus: 'Default & Pickoff',
@@ -4983,6 +5239,8 @@ export class CSWorldEngine {
         [replacedBot.id],
         now
       );
+      realtimeHub.bindTeamForOwner(params.ownerUid, replacedBot.id);
+      this.sendWelcomeMessagesForHumanClub(replacedBot, now);
       this.saveNow();
       return replacedBot;
     }
@@ -5049,6 +5307,8 @@ export class CSWorldEngine {
       this.world.players[p.id] = p;
     }
     this.recomputeVrsRanks();
+    realtimeHub.bindTeamForOwner(params.ownerUid, newTeam.id);
+    this.sendWelcomeMessagesForHumanClub(newTeam, now);
     this.saveNow();
     return newTeam;
   }
@@ -5165,6 +5425,7 @@ export class CSWorldEngine {
       }
       team.tactics.vetoPickPriority = payload.vetoPickPriority;
     }
+    this.recordDailyMissionProgress(team.id, 'club_action', 1);
     this.saveNow();
     return team;
   }
@@ -5222,6 +5483,7 @@ export class CSWorldEngine {
         99
       );
     }
+    this.recordDailyMissionProgress(team.id, 'train_once', 1, now);
     this.saveNow();
     return { team, players: roster };
   }
@@ -5266,6 +5528,7 @@ export class CSWorldEngine {
         previousTeam ? [team.id, previousTeam.id] : [team.id]
       );
     }
+    this.recordDailyMissionProgress(team.id, 'club_action', 1);
     this.saveNow();
     return { team, player: pl };
   }
@@ -5324,6 +5587,7 @@ export class CSWorldEngine {
     });
 
     team.academyPipeline = prospects;
+    this.recordDailyMissionProgress(team.id, 'club_action', 1);
     this.saveNow();
     return team;
   }
@@ -5422,6 +5686,7 @@ export class CSWorldEngine {
     }
     team.cash -= cost;
     team.hq[key] = currentLevel + 1;
+    this.recordDailyMissionProgress(team.id, 'club_action', 1);
     this.saveNow();
     return team;
   }
@@ -5439,6 +5704,7 @@ export class CSWorldEngine {
     }
     team.cash -= cost;
     team.staff[role] = currentLevel + 1;
+    this.recordDailyMissionProgress(team.id, 'club_action', 1);
     this.saveNow();
     return team;
   }
@@ -5473,6 +5739,7 @@ export class CSWorldEngine {
     }
     team.cash -= spec.price;
     pl.gear[slotKey] = spec.id;
+    this.recordDailyMissionProgress(team.id, 'club_action', 1);
     this.saveNow();
     return { team, player: pl };
   }
@@ -5530,6 +5797,7 @@ export class CSWorldEngine {
       );
     }
 
+    this.recordDailyMissionProgress(team.id, 'club_action', 1);
     this.saveNow();
     return { team, crate, item, spec: wonSpec };
   }
@@ -5646,6 +5914,7 @@ export class CSWorldEngine {
       });
     }
 
+    this.recordDailyMissionProgress(team.id, 'club_action', 1);
     this.saveNow();
     return { team, players: roster, item };
   }
@@ -5678,6 +5947,7 @@ export class CSWorldEngine {
       throw new Error('Caixa disponível insuficiente (considerando lances ativos em outros leilões).');
     }
 
+    const prevBidderId = auc.highestBidderTeamId;
     auc.currentBid = bidAmount;
     auc.minNextBid = bidAmount + Math.max(1500, Math.round(bidAmount * 0.06));
     auc.highestBidderTeamId = team.id;
@@ -5687,6 +5957,19 @@ export class CSWorldEngine {
     if (auc.endsAt - now < 60000) {
       auc.endsAt = now + 45000;
     }
+    if (prevBidderId && prevBidderId !== team.id && this.world.teams[prevBidderId]?.isHuman) {
+      this.pushTeamNotification(
+        prevBidderId,
+        {
+          category: 'market',
+          title: `Seu lance em ${auc.player.nickname} foi superado!`,
+          body: `[${team.tag}] ${team.name} cobriu sua oferta com $${bidAmount.toLocaleString('pt-BR')}. Próximo mínimo: $${auc.minNextBid.toLocaleString('pt-BR')}.`,
+          actionTab: 'market',
+        },
+        now
+      );
+    }
+    this.recordDailyMissionProgress(team.id, 'club_action', 1, now);
     this.saveNow();
     return auc;
   }
@@ -5726,6 +6009,20 @@ export class CSWorldEngine {
       forcedMap: mapName,
     });
     this.world.matches[m.id] = m;
+    if (target.isHuman) {
+      this.pushTeamNotification(
+        target.id,
+        {
+          category: 'match',
+          title: `Desafio de Scrim recebido de [${team.tag}] ${team.name}`,
+          body: `Treino amistoso MD1 em ${mapName} começando em instantes no servidor!`,
+          actionTab: 'live',
+          actionMatchId: m.id,
+        },
+        now
+      );
+    }
+    this.recordDailyMissionProgress(team.id, 'club_action', 1, now);
     this.saveNow();
     return m;
   }
@@ -5777,6 +6074,30 @@ export class CSWorldEngine {
           `A organização [${team.tag}] recebeu nova rodada de investimento administrativo e passa a operar com caixa de $${team.cash.toLocaleString('pt-BR')}.`,
         [team.id]
       );
+    }
+
+    if (team.isHuman && diff !== 0) {
+      const nowTs = Date.now();
+      this.pushTeamNotification(
+        team.id,
+        {
+          category: 'club',
+          title: diff > 0 ? `Fundos creditados: +$${diff.toLocaleString('pt-BR')}` : `Ajuste de caixa realizado`,
+          body:
+            params.note?.trim() ||
+            `Novo saldo do clube: $${team.cash.toLocaleString('pt-BR')}.`,
+          actionTab: 'team',
+        },
+        nowTs
+      );
+      if (diff > 0) {
+        this.pushSystemMail(
+          team.id,
+          `Comprovante de Fundos · +$${diff.toLocaleString('pt-BR')}`,
+          `A tesouraria da ApexCS creditou +$${diff.toLocaleString('pt-BR')} na conta do clube [${team.tag}] ${team.name}.${params.note?.trim() ? ` Observação: ${params.note.trim()}.` : ''} Saldo atualizado: $${team.cash.toLocaleString('pt-BR')}.`,
+          nowTs
+        );
+      }
     }
 
     this.recordAdminLog(
@@ -6178,6 +6499,620 @@ export class CSWorldEngine {
     }
 
     throw new Error('Ação administrativa desconhecida.');
+  }
+
+  // ===================== NOTIFICATIONS, DIRECT INBOX & DAILY MISSIONS =====================
+
+  public findTeamIdByOwnerUid(ownerUid: string): string | null {
+    const team = Object.values(this.world.teams).find((t) => t.ownerUid === ownerUid);
+    return team?.id ?? null;
+  }
+
+  private getPreviousBrtDateKey(nowMs: number): string {
+    return getBrtParts(nowMs - 24 * 60 * 60 * 1000).dateKey;
+  }
+
+  private buildFreshDailyMissions(): DailyMissionItem[] {
+    return [
+      {
+        id: 'train_once',
+        title: 'Sessão de Treinamento',
+        description: 'Execute 1 sessão de treino ou bootcamp no painel Táticas & Treino.',
+        progress: 0,
+        target: 1,
+        claimed: false,
+        rewardCash: 22000,
+        rewardFatigue: -8,
+        rewardSummary: '+$22.000 · -8% Fadiga',
+      },
+      {
+        id: 'club_action',
+        title: 'Gestão Ativa do Clube',
+        description: 'Faça 1 ajuste hoje (tática, QG, staff, mercado, leilão, base, loja ou Scrim).',
+        progress: 0,
+        target: 1,
+        claimed: false,
+        rewardCash: 20000,
+        rewardChemistry: 3,
+        rewardSummary: '+$20.000 · +3% Entrosamento',
+      },
+      {
+        id: 'play_matches',
+        title: 'Ritmo Competitivo',
+        description: 'Dispute 3 partidas oficiais no servidor hoje.',
+        progress: 0,
+        target: 3,
+        claimed: false,
+        rewardCash: 30000,
+        rewardMorale: 5,
+        rewardSummary: '+$30.000 · +5% Moral',
+      },
+      {
+        id: 'win_official',
+        title: 'Vitórias no Circuito',
+        description: 'Vença 2 partidas oficiais hoje em qualquer torneio ou divisão.',
+        progress: 0,
+        target: 2,
+        claimed: false,
+        rewardCash: 35000,
+        rewardVrs: 4,
+        rewardSummary: '+$35.000 · +4 pts VRS',
+      },
+    ];
+  }
+
+  private ensureTeamDailyActivity(teamId: string, now = Date.now()): TeamDailyActivityState {
+    if (!this.world.dailyActivityByTeam) this.world.dailyActivityByTeam = {};
+    const todayKey = getBrtParts(now).dateKey;
+    const yesterdayKey = this.getPreviousBrtDateKey(now);
+    const existing = this.world.dailyActivityByTeam[teamId];
+
+    if (!existing) {
+      const fresh: TeamDailyActivityState = {
+        dateKey: todayKey,
+        checkInStreak: 0,
+        lastCheckInDateKey: null,
+        checkedInToday: false,
+        missions: this.buildFreshDailyMissions(),
+        allCompletedClaimed: false,
+        allCompletedRewardCash: 55000,
+        allCompletedRewardSummary: '+$55.000 · +3% Entrosamento · +6 pts VRS',
+        totalCheckIns: 0,
+      };
+      this.world.dailyActivityByTeam[teamId] = fresh;
+      return fresh;
+    }
+
+    if (existing.dateKey !== todayKey) {
+      const keepStreak = existing.lastCheckInDateKey === yesterdayKey;
+      existing.dateKey = todayKey;
+      existing.checkedInToday = existing.lastCheckInDateKey === todayKey;
+      if (!keepStreak && !existing.checkedInToday) {
+        existing.checkInStreak = 0;
+      } else if (existing.checkInStreak >= 7 && !existing.checkedInToday) {
+        existing.checkInStreak = 0;
+      }
+      existing.missions = this.buildFreshDailyMissions();
+      existing.allCompletedClaimed = false;
+      this.dirty = true;
+    }
+
+    return existing;
+  }
+
+  private getClaimableMissionsCount(teamId: string, now = Date.now()): number {
+    const act = this.ensureTeamDailyActivity(teamId, now);
+    let count = 0;
+    if (!act.checkedInToday) count += 1;
+    for (const m of act.missions) {
+      if (m.progress >= m.target && !m.claimed) count += 1;
+    }
+    const allDone = act.missions.every((m) => m.progress >= m.target);
+    if (allDone && !act.allCompletedClaimed) count += 1;
+    return count;
+  }
+
+  private getUnreadNotificationsCount(teamId: string): number {
+    const list = this.world.notificationsByTeam?.[teamId] ?? [];
+    return list.reduce((acc, n) => acc + (n.read ? 0 : 1), 0);
+  }
+
+  private getUnreadMessagesCount(teamId: string): number {
+    const all = this.world.directMessages ?? [];
+    return all.reduce((acc, m) => acc + (m.recipientTeamId === teamId && m.readAt === null ? 1 : 0), 0);
+  }
+
+  private pushTeamNotification(
+    teamId: string,
+    payload: {
+      category: NotificationCategory;
+      title: string;
+      body: string;
+      actionTab?: TeamNotification['actionTab'];
+      actionMatchId?: string;
+      actionPeerTeamId?: string;
+      actionOpenMissions?: boolean;
+    },
+    now = Date.now()
+  ) {
+    const team = this.world.teams[teamId];
+    if (!team || !team.isHuman) return;
+    if (!this.world.notificationsByTeam) this.world.notificationsByTeam = {};
+    if (!Array.isArray(this.world.notificationsByTeam[teamId])) {
+      this.world.notificationsByTeam[teamId] = [];
+    }
+
+    const notif: TeamNotification = {
+      id: uid('ntf'),
+      teamId,
+      category: payload.category,
+      title: payload.title.slice(0, 110),
+      body: payload.body.slice(0, 280),
+      createdAt: now,
+      read: false,
+      actionTab: payload.actionTab,
+      actionMatchId: payload.actionMatchId,
+      actionPeerTeamId: payload.actionPeerTeamId,
+      actionOpenMissions: payload.actionOpenMissions,
+    };
+
+    this.world.notificationsByTeam[teamId].unshift(notif);
+    if (this.world.notificationsByTeam[teamId].length > 60) {
+      this.world.notificationsByTeam[teamId] = this.world.notificationsByTeam[teamId].slice(0, 60);
+    }
+    this.dirty = true;
+
+    realtimeHub.sendToTeam(teamId, {
+      type: 'notification:new',
+      notification: notif,
+      unreadNotificationsCount: this.getUnreadNotificationsCount(teamId),
+    });
+  }
+
+  private pushSystemMail(recipientTeamId: string, subject: string, body: string, now = Date.now()) {
+    const team = this.world.teams[recipientTeamId];
+    if (!team || !team.isHuman) return;
+    if (!Array.isArray(this.world.directMessages)) this.world.directMessages = [];
+
+    const msg: DirectMessage = {
+      id: uid('msg'),
+      senderTeamId: 'SYSTEM',
+      senderName: 'Diretoria ApexCS',
+      senderTag: 'LIGA',
+      recipientTeamId,
+      subject: subject.slice(0, 120),
+      body: body.slice(0, 800),
+      createdAt: now,
+      readAt: null,
+    };
+
+    this.world.directMessages.push(msg);
+    if (this.world.directMessages.length > 1500) {
+      this.world.directMessages = this.world.directMessages.slice(-1500);
+    }
+    this.dirty = true;
+
+    realtimeHub.sendToTeam(recipientTeamId, {
+      type: 'message:new',
+      message: msg,
+      unreadMessagesCount: this.getUnreadMessagesCount(recipientTeamId),
+    });
+  }
+
+  private sendWelcomeMessagesForHumanClub(team: Team, now: number) {
+    this.pushTeamNotification(
+      team.id,
+      {
+        category: 'club',
+        title: `Bem-vindo à Liga ApexCS, ${team.managerName}!`,
+        body: `Seu clube [${team.tag}] ${team.name} estreou na Divisão 5 com $185.000. Faça seu Check-in Diário para ganhar um bônus imediato!`,
+        actionOpenMissions: true,
+      },
+      now
+    );
+    this.pushSystemMail(
+      team.id,
+      `Bem-vindo ao Circuito Global ApexCS`,
+      `Olá ${team.managerName}! Sua organização [${team.tag}] ${team.name} está oficialmente registrada na Divisão 5.\n\nDicas rápidas:\n1) Resgate seu Check-in Diário e acompanhe suas 4 Missões Diárias.\n2) Ajuste suas táticas e faça treinos na aba Meu Time.\n3) Use esta Caixa de Mensagens para conversar diretamente com outros managers reais da liga!`,
+      now
+    );
+  }
+
+  private recordDailyMissionProgress(
+    teamId: string,
+    metric: DailyMissionMetric,
+    delta: number,
+    now = Date.now()
+  ) {
+    const team = this.world.teams[teamId];
+    if (!team || !team.isHuman || delta <= 0) return;
+    const act = this.ensureTeamDailyActivity(teamId, now);
+    const mission = act.missions.find((m) => m.id === metric);
+    if (!mission || mission.progress >= mission.target) return;
+
+    const prev = mission.progress;
+    mission.progress = Math.min(mission.target, mission.progress + delta);
+    if (mission.progress === prev) return;
+    this.dirty = true;
+
+    if (prev < mission.target && mission.progress >= mission.target) {
+      this.pushTeamNotification(
+        teamId,
+        {
+          category: 'mission',
+          title: `Missão concluída: ${mission.title}`,
+          body: `Recompensa pronta para resgate (${mission.rewardSummary}). Abra o painel de Missões Diárias!`,
+          actionOpenMissions: true,
+        },
+        now
+      );
+    }
+
+    realtimeHub.sendToTeam(teamId, {
+      type: 'mission:updated',
+      activity: act,
+      claimableMissionsCount: this.getClaimableMissionsCount(teamId, now),
+    });
+  }
+
+  public getTeamNotifications(ownerUid: string) {
+    const team = this.getHumanTeam(ownerUid);
+    const list = this.world.notificationsByTeam?.[team.id] ?? [];
+    return {
+      notifications: list,
+      unreadCount: this.getUnreadNotificationsCount(team.id),
+    };
+  }
+
+  public markNotificationsRead(ownerUid: string, notificationId?: string) {
+    const team = this.getHumanTeam(ownerUid);
+    const list = this.world.notificationsByTeam?.[team.id] ?? [];
+    let changed = false;
+    for (const item of list) {
+      if (!notificationId || item.id === notificationId) {
+        if (!item.read) {
+          item.read = true;
+          changed = true;
+        }
+      }
+    }
+    if (changed) this.saveNow();
+    return {
+      notifications: list,
+      unreadCount: this.getUnreadNotificationsCount(team.id),
+    };
+  }
+
+  public clearReadNotifications(ownerUid: string) {
+    const team = this.getHumanTeam(ownerUid);
+    if (!this.world.notificationsByTeam) this.world.notificationsByTeam = {};
+    const list = this.world.notificationsByTeam[team.id] ?? [];
+    const remaining = list.filter((n) => !n.read);
+    this.world.notificationsByTeam[team.id] = remaining;
+    this.saveNow();
+    return {
+      notifications: remaining,
+      unreadCount: this.getUnreadNotificationsCount(team.id),
+    };
+  }
+
+  public getInboxState(ownerUid: string) {
+    const team = this.getHumanTeam(ownerUid);
+    const all = this.world.directMessages ?? [];
+    const myMessages = all
+      .filter((m) => m.senderTeamId === team.id || m.recipientTeamId === team.id)
+      .sort((a, b) => a.createdAt - b.createdAt);
+
+    const humanClubs = Object.values(this.world.teams)
+      .filter((t) => t.isHuman && t.id !== team.id)
+      .sort((a, b) => a.vrsRank - b.vrsRank)
+      .map((t) => ({
+        id: t.id,
+        name: t.name,
+        tag: t.tag,
+        managerName: t.managerName,
+        division: t.division,
+        vrsRank: t.vrsRank,
+        region: t.region,
+        primaryColor: t.primaryColor,
+        secondaryColor: t.secondaryColor,
+        emblemStyle: t.emblemStyle,
+      }));
+
+    return {
+      myTeamId: team.id,
+      messages: myMessages,
+      humanClubs,
+      onlineTeamIds: realtimeHub.getOnlineTeamIds(),
+      unreadMessagesCount: this.getUnreadMessagesCount(team.id),
+    };
+  }
+
+  public sendDirectMessage(ownerUid: string, recipientTeamId: string, rawBody: string) {
+    const sender = this.getHumanTeam(ownerUid);
+    const recipient = this.world.teams[recipientTeamId];
+    if (!recipient) throw new Error('Clube destinatário não encontrado.');
+    if (recipient.id === sender.id) throw new Error('Você não pode enviar mensagem para o próprio clube.');
+    if (!recipient.isHuman) {
+      throw new Error('Mensagens diretas estão disponíveis apenas entre managers reais.');
+    }
+
+    const cleanBody = rawBody
+      .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g, '')
+      .trim();
+    if (!cleanBody || cleanBody.length < 1) {
+      throw new Error('Escreva uma mensagem antes de enviar.');
+    }
+    if (cleanBody.length > 600) {
+      throw new Error('Mensagem excede o limite máximo de 600 caracteres.');
+    }
+
+    const now = Date.now();
+    const recent = (this.messageRateWindow.get(sender.id) ?? []).filter((ts) => now - ts < 60_000);
+    if (recent.length > 0 && now - recent[recent.length - 1] < 1000) {
+      throw new Error('Aguarde um instante antes de enviar outra mensagem.');
+    }
+    if (recent.length >= 25) {
+      throw new Error('Limite temporário de envio atingido (25 mensagens/min). Aguarde alguns segundos.');
+    }
+    recent.push(now);
+    this.messageRateWindow.set(sender.id, recent);
+
+    if (!Array.isArray(this.world.directMessages)) this.world.directMessages = [];
+    const msg: DirectMessage = {
+      id: uid('msg'),
+      senderTeamId: sender.id,
+      senderName: sender.managerName,
+      senderTag: sender.tag,
+      recipientTeamId: recipient.id,
+      body: cleanBody,
+      createdAt: now,
+      readAt: null,
+    };
+
+    this.world.directMessages.push(msg);
+    if (this.world.directMessages.length > 1500) {
+      this.world.directMessages = this.world.directMessages.slice(-1500);
+    }
+    this.saveNow();
+
+    realtimeHub.sendToTeam(recipient.id, {
+      type: 'message:new',
+      message: msg,
+      unreadMessagesCount: this.getUnreadMessagesCount(recipient.id),
+    });
+    realtimeHub.sendToTeam(sender.id, {
+      type: 'message:new',
+      message: msg,
+      unreadMessagesCount: this.getUnreadMessagesCount(sender.id),
+    });
+
+    return { message: msg };
+  }
+
+  public markMessagesRead(ownerUid: string, peerTeamId: string) {
+    const team = this.getHumanTeam(ownerUid);
+    const all = this.world.directMessages ?? [];
+    const now = Date.now();
+    let changed = false;
+    for (const m of all) {
+      if (m.recipientTeamId === team.id && m.senderTeamId === peerTeamId && m.readAt === null) {
+        m.readAt = now;
+        changed = true;
+      }
+    }
+    if (changed) this.saveNow();
+    return {
+      unreadMessagesCount: this.getUnreadMessagesCount(team.id),
+    };
+  }
+
+  public adminSendOfficialMail(
+    adminEmail: string,
+    targetTeamId: string | 'ALL',
+    subject: string,
+    body: string
+  ) {
+    const cleanSubject = subject.trim().slice(0, 120);
+    const cleanBody = body.trim().slice(0, 800);
+    if (cleanSubject.length < 2 || cleanBody.length < 4) {
+      throw new Error('Informe assunto e mensagem válidos.');
+    }
+    const now = Date.now();
+    const targets =
+      targetTeamId === 'ALL'
+        ? Object.values(this.world.teams).filter((t) => t.isHuman)
+        : [this.world.teams[targetTeamId]].filter((t): t is Team => Boolean(t && t.isHuman));
+    if (targets.length === 0) {
+      throw new Error('Nenhum manager real encontrado para envio.');
+    }
+    for (const target of targets) {
+      this.pushSystemMail(target.id, cleanSubject, cleanBody, now);
+    }
+    this.recordAdminLog(
+      adminEmail,
+      'Correio Oficial',
+      `Enviado para ${targetTeamId === 'ALL' ? `${targets.length} managers` : `[${targets[0].tag}]`}: ${cleanSubject}`
+    );
+    this.saveNow();
+    return { ok: true, sentCount: targets.length };
+  }
+
+  public getDailyActivity(ownerUid: string) {
+    const team = this.getHumanTeam(ownerUid);
+    const now = Date.now();
+    const activity = this.ensureTeamDailyActivity(team.id, now);
+    return {
+      activity,
+      claimableCount: this.getClaimableMissionsCount(team.id, now),
+    };
+  }
+
+  public claimDailyCheckIn(ownerUid: string) {
+    const team = this.getHumanTeam(ownerUid);
+    const now = Date.now();
+    const act = this.ensureTeamDailyActivity(team.id, now);
+    if (act.checkedInToday) {
+      throw new Error('Você já resgatou o Check-in Diário hoje. Volte após 00:00 BRT!');
+    }
+
+    const nextDay = act.checkInStreak >= 7 ? 1 : act.checkInStreak + 1;
+    const reward = DAILY_CHECKIN_REWARDS.find((r) => r.day === nextDay) ?? DAILY_CHECKIN_REWARDS[0];
+
+    act.checkInStreak = nextDay;
+    act.lastCheckInDateKey = act.dateKey;
+    act.checkedInToday = true;
+    act.totalCheckIns += 1;
+
+    team.cash += reward.cash;
+    const roster = Object.values(this.world.players).filter((p) => p.teamId === team.id);
+    if (reward.moraleDelta) {
+      for (const pl of roster) {
+        pl.morale = clamp(pl.morale + reward.moraleDelta, 20, 100);
+      }
+    }
+    if (reward.fatigueDelta) {
+      for (const pl of roster) {
+        pl.fatigue = clamp(pl.fatigue + reward.fatigueDelta, 0, 100);
+      }
+    }
+    if (reward.chemistryDelta) {
+      team.chemistry = clamp(team.chemistry + reward.chemistryDelta, 0, 100);
+    }
+    if (reward.mapMasteryDelta) {
+      const mFocus = team.tactics.mapFocus;
+      team.mapMastery[mFocus] = clamp((team.mapMastery[mFocus] ?? 65) + reward.mapMasteryDelta, 50, 99);
+    }
+
+    let bonusGearSpec: PeripheralSpec | null = null;
+    if (reward.freeCrateId) {
+      const crate = GEAR_CRATE_CATALOG.find((c) => c.id === reward.freeCrateId);
+      if (crate) {
+        if (!Array.isArray(team.gearInventory)) team.gearInventory = [];
+        if (team.gearInventory.length < 60) {
+          const roll = crypto.randomInt(0, 100);
+          let cumulative = 0;
+          let rolledTier: 1 | 2 | 3 | 4 | 5 = crate.level;
+          for (const tier of [1, 2, 3, 4, 5] as const) {
+            cumulative += crate.odds[tier] ?? 0;
+            if (roll < cumulative) {
+              rolledTier = tier;
+              break;
+            }
+          }
+          const candidates = PERIPHERAL_CATALOG.filter((p) => p.tier === rolledTier);
+          if (candidates.length > 0) {
+            const wonSpec = candidates[crypto.randomInt(0, candidates.length)];
+            bonusGearSpec = wonSpec;
+            team.gearInventory.unshift({
+              uid: uid('gear'),
+              specId: wonSpec.id,
+              acquiredAt: now,
+              sourceCrateLevel: crate.level,
+            });
+          }
+        }
+      }
+    }
+
+    this.saveNow();
+    const claimableCount = this.getClaimableMissionsCount(team.id, now);
+    realtimeHub.sendToTeam(team.id, {
+      type: 'mission:updated',
+      activity: act,
+      claimableMissionsCount: claimableCount,
+    });
+
+    return {
+      team,
+      activity: act,
+      reward,
+      bonusGearSpec,
+      claimableCount,
+    };
+  }
+
+  public claimDailyMission(ownerUid: string, missionId: DailyMissionMetric) {
+    const team = this.getHumanTeam(ownerUid);
+    const now = Date.now();
+    const act = this.ensureTeamDailyActivity(team.id, now);
+    const mission = act.missions.find((m) => m.id === missionId);
+    if (!mission) throw new Error('Missão diária não encontrada.');
+    if (mission.claimed) throw new Error('Esta recompensa já foi resgatada hoje.');
+    if (mission.progress < mission.target) {
+      throw new Error(`Progresso insuficiente (${mission.progress}/${mission.target}).`);
+    }
+
+    mission.claimed = true;
+    team.cash += mission.rewardCash;
+    if (mission.rewardVrs) {
+      team.vrsPoints += mission.rewardVrs;
+      team.vrsDelta = mission.rewardVrs;
+      this.recomputeVrsRanks();
+    }
+    if (mission.rewardChemistry) {
+      team.chemistry = clamp(team.chemistry + mission.rewardChemistry, 0, 100);
+    }
+    const roster = Object.values(this.world.players).filter((p) => p.teamId === team.id);
+    if (mission.rewardMorale) {
+      for (const pl of roster) {
+        pl.morale = clamp(pl.morale + mission.rewardMorale, 20, 100);
+      }
+    }
+    if (mission.rewardFatigue) {
+      for (const pl of roster) {
+        pl.fatigue = clamp(pl.fatigue + mission.rewardFatigue, 0, 100);
+      }
+    }
+
+    this.saveNow();
+    const claimableCount = this.getClaimableMissionsCount(team.id, now);
+    realtimeHub.sendToTeam(team.id, {
+      type: 'mission:updated',
+      activity: act,
+      claimableMissionsCount: claimableCount,
+    });
+
+    return {
+      team,
+      activity: act,
+      mission,
+      claimableCount,
+    };
+  }
+
+  public claimAllDailyMissionsBonus(ownerUid: string) {
+    const team = this.getHumanTeam(ownerUid);
+    const now = Date.now();
+    const act = this.ensureTeamDailyActivity(team.id, now);
+    if (act.allCompletedClaimed) {
+      throw new Error('O Baú de Atividade Diária já foi resgatado hoje.');
+    }
+    const allDone = act.missions.every((m) => m.progress >= m.target);
+    if (!allDone) {
+      throw new Error('Conclua todas as 4 missões diárias para abrir o Baú de Atividade.');
+    }
+
+    act.allCompletedClaimed = true;
+    team.cash += act.allCompletedRewardCash;
+    team.chemistry = clamp(team.chemistry + 3, 0, 100);
+    team.vrsPoints += 6;
+    team.vrsDelta = 6;
+    this.recomputeVrsRanks();
+
+    this.saveNow();
+    const claimableCount = this.getClaimableMissionsCount(team.id, now);
+    realtimeHub.sendToTeam(team.id, {
+      type: 'mission:updated',
+      activity: act,
+      claimableMissionsCount: claimableCount,
+    });
+
+    return {
+      team,
+      activity: act,
+      claimableCount,
+    };
   }
 }
 

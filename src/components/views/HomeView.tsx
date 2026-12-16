@@ -3,7 +3,7 @@ import { Match, NewsItem, Team, Tournament, WorldSnapshot } from '../../types/ga
 import { TeamLogo } from '../TeamLogo.tsx';
 import { useI18n } from '../../lib/i18n.tsx';
 import { formatTeamRegionBadge } from '../../lib/regions.ts';
-import { ChevronRight } from 'lucide-react';
+import { ChevronRight, Gift } from 'lucide-react';
 
 interface HomeViewProps {
   world: WorldSnapshot;
@@ -11,6 +11,8 @@ interface HomeViewProps {
   onOpenMatch: (matchId: string) => void;
   onNavigate: (tab: 'home' | 'live' | 'tournaments' | 'ranking' | 'team' | 'market') => void;
   onOpenAuth: () => void;
+  onOpenMissions?: () => void;
+  claimableMissionsCount?: number;
 }
 
 function formatCountdown(targetMs: number, nowMs: number): string {
@@ -58,6 +60,8 @@ export const HomeView: React.FC<HomeViewProps> = ({
   onOpenMatch,
   onNavigate,
   onOpenAuth,
+  onOpenMissions,
+  claimableMissionsCount = 0,
 }) => {
   const { t } = useI18n();
   const [newsFilter, setNewsFilter] = useState<'ALL' | NewsItem['category']>('ALL');
@@ -643,6 +647,23 @@ export const HomeView: React.FC<HomeViewProps> = ({
                     : `${t('home.nextShort')}: ${formatBrtTimeOnly(myNextMatch!.scheduledAt)}`}
                 </span>
                 <ChevronRight className="w-3.5 h-3.5 text-slate-500" />
+              </button>
+            )}
+            {onOpenMissions && (
+              <button
+                type="button"
+                onClick={onOpenMissions}
+                className={`px-3.5 py-2 min-h-[40px] border rounded text-xs font-medium transition-colors flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer ${
+                  claimableMissionsCount > 0
+                    ? 'bg-amber-500/15 border-amber-500/50 text-amber-300 hover:bg-amber-500/25'
+                    : 'bg-[#0B0E14] hover:bg-[#171E2C] border-slate-800 text-slate-200'
+                }`}
+              >
+                <Gift className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+                <span>
+                  Missões Diárias
+                  {claimableMissionsCount > 0 ? ` (${claimableMissionsCount})` : ''}
+                </span>
               </button>
             )}
             <button

@@ -6,10 +6,12 @@ import type { DecodedIdToken } from 'firebase-admin/auth';
 import { adminAuth } from './src/lib/firebase-admin.ts';
 import { isValidCountryCode } from './src/lib/regions.ts';
 import { worldEngine } from './src/server/engine.ts';
+import { realtimeHub } from './src/server/realtime.ts';
 import { SPONSOR_CATALOG } from './src/server/names.ts';
 import {
   CLUB_STORE_CATALOG,
   ClubStoreItemId,
+  DailyMissionMetric,
   GEAR_CRATE_CATALOG,
   GearCrateSpec,
   HQ_BUILDINGS_CATALOG,
@@ -451,6 +453,122 @@ async function startServer() {
     }
   });
 
+  // ===================== NOTIFICATIONS, INBOX & DAILY MISSIONS ROUTES =====================
+
+  app.get('/api/notifications', requireAuth, (req: AuthRequest, res: Response) => {
+    try {
+      const data = worldEngine.getTeamNotifications(req.user!.uid);
+      res.json(data);
+    } catch (err: unknown) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Erro ao carregar avisos.' });
+    }
+  });
+
+  app.post('/api/notifications/read', requireAuth, (req: AuthRequest, res: Response) => {
+    try {
+      const notificationId =
+        typeof req.body?.notificationId === 'string' && req.body.notificationId.trim()
+          ? req.body.notificationId.trim()
+          : undefined;
+      const data = worldEngine.markNotificationsRead(req.user!.uid, notificationId);
+      res.json(data);
+    } catch (err: unknown) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Erro ao marcar aviso como lido.' });
+    }
+  });
+
+  app.post('/api/notifications/clear', requireAuth, (req: AuthRequest, res: Response) => {
+    try {
+      const data = worldEngine.clearReadNotifications(req.user!.uid);
+      res.json(data);
+    } catch (err: unknown) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Erro ao limpar avisos.' });
+    }
+  });
+
+  app.get('/api/messages', requireAuth, (req: AuthRequest, res: Response) => {
+    try {
+      const data = worldEngine.getInboxState(req.user!.uid);
+      res.json(data);
+    } catch (err: unknown) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Erro ao carregar caixa de mensagens.' });
+    }
+  });
+
+  app.post('/api/messages/send', requireAuth, (req: AuthRequest, res: Response) => {
+    try {
+      const { recipientTeamId, body } = req.body ?? {};
+      if (typeof recipientTeamId !== 'string' || !recipientTeamId.trim()) {
+        res.status(400).json({ error: 'Destinatário inválido.' });
+        return;
+      }
+      if (typeof body !== 'string' || !body.trim()) {
+        res.status(400).json({ error: 'Escreva uma mensagem válida.' });
+        return;
+      }
+      const data = worldEngine.sendDirectMessage(req.user!.uid, recipientTeamId.trim(), body);
+      res.json(data);
+    } catch (err: unknown) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Erro ao enviar mensagem.' });
+    }
+  });
+
+  app.post('/api/messages/read', requireAuth, (req: AuthRequest, res: Response) => {
+    try {
+      const { peerTeamId } = req.body ?? {};
+      if (typeof peerTeamId !== 'string' || !peerTeamId.trim()) {
+        res.status(400).json({ error: 'Conversa inválida.' });
+        return;
+      }
+      const data = worldEngine.markMessagesRead(req.user!.uid, peerTeamId.trim());
+      res.json(data);
+    } catch (err: unknown) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Erro ao atualizar leitura.' });
+    }
+  });
+
+  app.get('/api/missions', requireAuth, (req: AuthRequest, res: Response) => {
+    try {
+      const data = worldEngine.getDailyActivity(req.user!.uid);
+      res.json(data);
+    } catch (err: unknown) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Erro ao carregar missões diárias.' });
+    }
+  });
+
+  app.post('/api/missions/checkin', requireAuth, (req: AuthRequest, res: Response) => {
+    try {
+      const data = worldEngine.claimDailyCheckIn(req.user!.uid);
+      res.json(data);
+    } catch (err: unknown) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Erro ao fazer check-in diário.' });
+    }
+  });
+
+  app.post('/api/missions/claim', requireAuth, (req: AuthRequest, res: Response) => {
+    try {
+      const { missionId } = req.body ?? {};
+      const validIds: DailyMissionMetric[] = ['train_once', 'win_official', 'club_action', 'play_matches'];
+      if (typeof missionId !== 'string' || !validIds.includes(missionId as DailyMissionMetric)) {
+        res.status(400).json({ error: 'Missão inválida.' });
+        return;
+      }
+      const data = worldEngine.claimDailyMission(req.user!.uid, missionId as DailyMissionMetric);
+      res.json(data);
+    } catch (err: unknown) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Erro ao resgatar recompensa da missão.' });
+    }
+  });
+
+  app.post('/api/missions/claim-all', requireAuth, (req: AuthRequest, res: Response) => {
+    try {
+      const data = worldEngine.claimAllDailyMissionsBonus(req.user!.uid);
+      res.json(data);
+    } catch (err: unknown) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Erro ao abrir baú diário.' });
+    }
+  });
+
   // ===================== ADMIN ROUTES (Strictly Authenticated & Email-Verified) =====================
 
   app.post('/api/admin/team/funds', requireAuth, requireAdmin, (req: AuthRequest, res: Response) => {
@@ -622,6 +740,29 @@ async function startServer() {
     }
   });
 
+  app.post('/api/admin/messages/broadcast', requireAuth, requireAdmin, (req: AuthRequest, res: Response) => {
+    try {
+      const { targetTeamId, subject, body } = req.body ?? {};
+      if (typeof targetTeamId !== 'string' || !targetTeamId.trim()) {
+        res.status(400).json({ error: 'Destinatário inválido.' });
+        return;
+      }
+      if (typeof subject !== 'string' || typeof body !== 'string') {
+        res.status(400).json({ error: 'Informe assunto e corpo da mensagem.' });
+        return;
+      }
+      const result = worldEngine.adminSendOfficialMail(
+        req.user!.email || 'admin',
+        targetTeamId.trim(),
+        subject,
+        body
+      );
+      res.json(result);
+    } catch (err: unknown) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Erro ao enviar correio oficial.' });
+    }
+  });
+
   app.all('/api/*', (_req: Request, res: Response) => {
     res.status(404).json({ error: 'Rota da API não encontrada.' });
   });
@@ -662,11 +803,14 @@ async function startServer() {
     console.log(`ApexCS Manager 24/7 Server running on http://${host}:${port} (${isProd ? 'production' : 'development'})`);
   });
 
+  realtimeHub.attach(server, (ownerUid) => worldEngine.findTeamIdByOwnerUid(ownerUid));
+
   let shuttingDown = false;
   const handleShutdown = (signal: string) => {
     if (shuttingDown) return;
     shuttingDown = true;
     console.log(`Received ${signal}. Saving world state and shutting down...`);
+    realtimeHub.close();
     worldEngine.flushAndStop();
     server.close(() => {
       process.exit(0);
