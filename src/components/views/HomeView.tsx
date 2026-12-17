@@ -189,7 +189,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
         stateLabel: 'Copas Regionais',
         stateTone: 'text-teal-400',
         timing: `${activeRegionals.length} copas regionais (AM · EU · APAC) · ${regionalLiveMatches > 0 ? `${regionalLiveMatches} ao vivo` : 'em curso'}`,
-        detail: `$180.000 por região · peso 1.65x VRS rumo às vagas regionais do Major`,
+        detail: `$120.000 por região · peso 1.45x VRS · diárias pós-Masters (exceto RMR/Major)`,
       };
     }
 
@@ -214,15 +214,15 @@ export const HomeView: React.FC<HomeViewProps> = ({
     const nextDailyLabel =
       nextRelegationTs && nextRelegationTs < nextMastersTs
         ? `Relegation em ${formatCountdown(nextRelegationTs, now)} (19:30 BRT)`
-        : `Masters em ${formatCountdown(nextMastersTs, now)} (22:00 BRT)`;
+        : `Masters em ${formatCountdown(nextMastersTs, now)} (21:00 BRT)`;
 
     if (activeCycleCups.length > 0) {
-      const divLabel = myDiv ? `Div ${myDiv} · Ciclo #${cycleNum}` : `Ciclos ativos`;
+      const divLabel = myDiv ? `Div ${myDiv} · Etapa #${cycleNum}` : `Etapas ativas`;
       return {
         stateLabel: divLabel,
         stateTone: 'text-emerald-400',
-        timing: `${activeCycleCups.length} copas simultâneas · ${nextDailyLabel}`,
-        detail: `Acesso/Relegation diário 19:30 BRT · Masters 22:00 BRT`,
+        timing: `${activeCycleCups.length} divisões em jogo · ${nextDailyLabel}`,
+        detail: `Relegation 19:30 · Masters 21:00 · Regionais 22:15 BRT`,
       };
     }
 
@@ -231,8 +231,8 @@ export const HomeView: React.FC<HomeViewProps> = ({
       return {
         stateLabel: 'Intervalo 10 min',
         stateTone: 'text-amber-400',
-        timing: `Ciclo #${cycleNum + 1} abre em ${formatCountdown(nextCycleTs, now)} · ${formatBrtTimeOnly(nextCycleTs)}`,
-        detail: `Sorteio das divisões para novas chaves 2×8 · Relegation 19:30 · Masters 22:00 BRT`,
+        timing: `Etapa #${cycleNum + 1} abre em ${formatCountdown(nextCycleTs, now)} · ${formatBrtTimeOnly(nextCycleTs)}`,
+        detail: `Sorteio Zona A & B · Relegation 19:30 · Masters 21:00 · Regionais 22:15 BRT`,
       };
     }
 

@@ -179,7 +179,7 @@ export const TournamentsView: React.FC<TournamentsViewProps> = ({
               ))}
             </div>
             <div className="text-xs font-mono text-slate-400">
-              Etapas Estilo Argentino (24/7) · OT: 3V / 2 V-OT / 1 D-OT / 0 D · 19:30 BRT Relegation
+              Zona A & B (24/7) · 8 rodadas + Playoffs Ouro & Prata · OT: 3V / 2 V-OT / 1 D-OT / 0 D · 19:30 BRT Relegation
             </div>
           </div>
 
@@ -295,7 +295,7 @@ export const TournamentsView: React.FC<TournamentsViewProps> = ({
               <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 pb-3">
                 <div>
                   <div className="text-[11px] font-mono text-amber-400">
-                    ETAPA ESTILO ARGENTINO · DIVISÃO {selectedDiv} · PREMIAÇÃO ${activeArgentineStage.prizePool.toLocaleString('pt-BR')}
+                    ETAPA DE DIVISÃO · ZONA A & B · DIVISÃO {selectedDiv} · PREMIAÇÃO ${activeArgentineStage.prizePool.toLocaleString('pt-BR')}
                   </div>
                   <h3 className="text-lg font-display font-bold text-white">
                     {activeArgentineStage.name}
@@ -330,20 +330,20 @@ export const TournamentsView: React.FC<TournamentsViewProps> = ({
               </div>
               <div className="text-xs font-mono text-slate-300 space-y-1.5 leading-relaxed">
                 <div>
-                  <span className="text-emerald-400 font-semibold">Etapas Estilo Argentino (24/7):</span>{' '}
-                  16 clubes por divisão em Zona A (8) + Zona B (8) · 7 rodadas + Rodada 8 Clássicos Interzonais com OT (3V / 2 V-OT / 1 D-OT / 0 D) + Playoffs paralelos Chave Ouro (Top 4 · Final MD3) & Chave Prata (Sobrevivência) · Ninguém fica parado!
+                  <span className="text-emerald-400 font-semibold">Etapas de Divisão (24/7):</span>{' '}
+                  16 clubes por divisão em Zona A (8) + Zona B (8) · 7 rodadas intra-zona + Rodada 8 Clássicos Interzonais com OT (3V / 2 V-OT / 1 D-OT / 0 D) + Playoffs paralelos Chave Ouro (Top 4 · Final MD3) & Chave Prata (Sobrevivência) · Ninguém fica parado!
                 </div>
                 <div>
                   <span className="text-violet-400 font-semibold">19:30 BRT (Diário) · Relegation:</span>{' '}
                   Top 3 do dia vs Bottom 3 da divisão acima (Div 5↔4, 4↔3, 3↔2 e 2↔1) · Suíça 6 clubes 2V/2D · Acesso imediato + Bônus em caixa.
                 </div>
                 <div>
-                  <span className="text-amber-400 font-semibold">22:00 BRT (21:00 no Dia 3) · Masters:</span>{' '}
-                  ApexCS Masters Top 16 VRS Global · Suíça 3V/3D + Winner/Lower ($350.000).
+                  <span className="text-amber-400 font-semibold">21:00 BRT (Diário) · Masters:</span>{' '}
+                  ApexCS Masters Top 16 VRS Global · Suíça 3V/3D + Winner/Lower ($350.000 · pausa nos dias de RMR e Major).
                 </div>
                 <div>
-                  <span className="text-teal-400 font-semibold">Dia 3 · 22:15 BRT (pós-Masters) · Copas Regionais:</span>{' '}
-                  Copa das Américas · Euro Championship · APAC Cup (Top 8 da região · $180.000 · peso 1.65x VRS · use seu elenco de 10 atletas!).
+                  <span className="text-teal-400 font-semibold">22:15 BRT (Diário · pós-Masters) · Copas Regionais:</span>{' '}
+                  Copa das Américas · Euro Championship · APAC Cup (Top 8 da região · $120.000 · peso 1.45x VRS · rotatividade com elenco de 10 atletas · não ocorre nos dias de RMR e Major).
                 </div>
                 <div>
                   <span className="text-sky-400 font-semibold">Dia 5 · 20:00 BRT · RMR Regional:</span>{' '}
@@ -449,7 +449,7 @@ export const TournamentsView: React.FC<TournamentsViewProps> = ({
                       {activeCup.tier}
                       {activeCup.divisionFilter ? ` · Divisão ${activeCup.divisionFilter}` : ''} ·{' '}
                       {activeCup.format === 'Argentino'
-                        ? 'Estilo Argentino · Zona A & B (OT 3/2/1/0) + Playoffs Ouro & Prata'
+                        ? 'Zona A & B (8 rodadas · OT 3/2/1/0) + Playoffs Ouro & Prata'
                         : activeCup.tier === 'RMR'
                         ? `Fase Suíça (${activeCup.winsToQualify ?? 2}V/${activeCup.lossesToEliminate ?? 2}D) · 4 vagas ao Major`
                         : activeCup.tier === 'Relegation'
@@ -615,13 +615,13 @@ export const TournamentsView: React.FC<TournamentsViewProps> = ({
             </p>
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 font-mono text-xs bg-[#0B0E14] border border-slate-800 rounded p-3.5">
               <div>
-                <div className="text-slate-500">COPAS REGIONAIS (PÓS-MASTERS)</div>
+                <div className="text-slate-500">COPAS REGIONAIS (DIÁRIAS PÓS-MASTERS)</div>
                 <div className="text-sm font-bold text-teal-400 mt-0.5 tabular-nums">
                   {world.majorDirector.regionalCupsScheduledAt
                     ? formatBrt(world.majorDirector.regionalCupsScheduledAt)
-                    : 'Dia 3 às 22:15 BRT'}
+                    : 'Todo dia às 22:15 BRT'}
                 </div>
-                <div className="text-[11px] text-slate-400 mt-0.5">AM · EU · APAC ($180k · 1.65x VRS)</div>
+                <div className="text-[11px] text-slate-400 mt-0.5">AM · EU · APAC ($120k · 1.45x VRS · exceto RMR/Major)</div>
               </div>
               <div>
                 <div className="text-slate-500">MAJOR RMR PLAY-IN</div>

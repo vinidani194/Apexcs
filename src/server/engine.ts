@@ -151,31 +151,31 @@ const DIVISION_CIRCUIT_CONFIG: Record<
     tier: 'Open',
     prizePool: 45000,
     cities: ['São Paulo', 'Buenos Aires', 'Santiago', 'Bogotá', 'Lima', 'Montevidéu', 'Curitiba', 'Rosário', 'Assunção', 'Quito'],
-    description: 'Etapa Estilo Argentino da Divisão 5 (16 clubes · Zona A & Zona B): 7 rodadas + Clássicos Interzonais com pontuação OT (3/2/1/0) + Playoffs Chave Ouro & Chave Prata.',
+    description: 'Etapa da Divisão 5 (16 clubes · Zona A & Zona B): 7 rodadas + Clássicos Interzonais com pontuação OT (3/2/1/0) + Playoffs Chave Ouro & Chave Prata.',
   },
   4: {
     tier: 'Contender',
     prizePool: 70000,
     cities: ['Lisboa', 'Madri', 'Paris', 'Milão', 'Porto', 'Amsterdã', 'Bruxelas', 'Valência', 'Lyon', 'Turim'],
-    description: 'Etapa Estilo Argentino da Divisão 4 (16 clubes · Zona A & Zona B): 8 rodadas com pontuação OT (3/2/1/0) + Playoffs Chave Ouro (Top 4) & Sobrevivência.',
+    description: 'Etapa da Divisão 4 (16 clubes · Zona A & Zona B): 8 rodadas com pontuação OT (3/2/1/0) + Playoffs Chave Ouro (Top 4) & Sobrevivência.',
   },
   3: {
     tier: 'Brawl',
     prizePool: 105000,
     cities: ['Varsóvia', 'Praga', 'Bucareste', 'Budapeste', 'Cracóvia', 'Sofia', 'Zagreb', 'Tallin', 'Riga', 'Vilnius'],
-    description: 'Etapa Estilo Argentino da Divisão 3 (16 clubes · Zona A & Zona B): 8 rodadas + Mata-Mata Ouro & Prata valendo pontos na Divisão e Ranking VRS.',
+    description: 'Etapa da Divisão 3 (16 clubes · Zona A & Zona B): 8 rodadas + Mata-Mata Ouro & Prata valendo pontos na Divisão e Ranking VRS.',
   },
   2: {
     tier: 'Showdown',
     prizePool: 165000,
     cities: ['Belgrado', 'Berlim', 'Viena', 'Hamburgo', 'Zurique', 'Munique', 'Copenhague', 'Oslo', 'Helsinque', 'Atenas'],
-    description: 'Etapa Estilo Argentino da Divisão 2 (16 clubes · Zona A & Zona B): pontos corridos com OT (3/2/1/0) + Playoffs Chave Ouro (Final MD3) rumo à elite e ao RMR.',
+    description: 'Etapa da Divisão 2 (16 clubes · Zona A & Zona B): pontos corridos com OT (3/2/1/0) + Playoffs Chave Ouro (Final MD3) rumo à elite e ao RMR.',
   },
   1: {
     tier: 'Premier',
     prizePool: 240000,
     cities: ['Estocolmo', 'Dallas', 'Sydney', 'Colônia', 'Londres', 'Seul', 'Tóquio', 'Toronto', 'Melbourne', 'Frankfurt'],
-    description: 'Etapa Estilo Argentino da Divisão 1 (Tier-1 · Zona A & Zona B): 8 rodadas + Clássicos Interzonais com OT (3/2/1/0) + Playoffs Chave Ouro & Prata.',
+    description: 'Etapa da Divisão 1 (Tier-1 · Zona A & Zona B): 8 rodadas + Clássicos Interzonais com OT (3/2/1/0) + Playoffs Chave Ouro & Prata.',
   },
 };
 
@@ -194,25 +194,20 @@ function getBrtDayAtHour(baseMs: number, addDays: number, hourBrt: number): numb
 }
 
 function computeSeasonMajorDates(seasonStartedAt: number, seasonEndsAt: number, now: number) {
-  // Day 3 of the 7-day season: 21:00 BRT Masters -> 22:15 BRT Simultaneous Regional Cups (Americas, Europe, APAC)
+  // Daily 21:00 BRT Masters -> 22:15 BRT Simultaneous Regional Cups (Americas, Europe, APAC) on all non-RMR / non-Major days
   // Day 5 of the 7-day season at 20:00 BRT -> RMR Play-In
   // Day 6 of the 7-day season at 20:00 BRT -> Major Championship
-  let regionalCupsAt = getBrtDayAtHourMin(seasonStartedAt, 3, 22, 15);
   let rmrAt = getBrtDayAtHour(seasonStartedAt, 5, 20);
   let majorAt = getBrtDayAtHour(seasonStartedAt, 6, 20);
-  // Ensure Regional Cups -> RMR -> Major order before season end with margin
   if (majorAt >= seasonEndsAt - 4 * 60 * 60 * 1000) {
     majorAt = getBrtDayAtHour(seasonEndsAt, -1, 20);
     rmrAt = getBrtDayAtHour(seasonEndsAt, -2, 20);
-    regionalCupsAt = getBrtDayAtHourMin(seasonEndsAt, -4, 22, 15);
   }
   if (rmrAt < now + 15 * 60 * 1000 && seasonEndsAt - now > 30 * 60 * 60 * 1000) {
     rmrAt = getBrtDayAtHour(now, 1, 20);
     majorAt = getBrtDayAtHour(now, 2, 20);
   }
-  if (regionalCupsAt >= rmrAt - 6 * 60 * 60 * 1000) {
-    regionalCupsAt = getBrtDayAtHourMin(rmrAt, -1, 22, 15);
-  }
+  const regionalCupsAt = getNextRegionalCupsTimestamp(now, rmrAt, majorAt);
   return { regionalCupsScheduledAt: regionalCupsAt, rmrScheduledAt: rmrAt, majorScheduledAt: majorAt };
 }
 
@@ -250,15 +245,44 @@ function getNextRelegationTimestamp(now: number): number {
   return now < today1930 ? today1930 : getBrtDayAtHourMin(now, 1, 19, 30);
 }
 
-function getNextMastersTimestamp(now: number, regionalCupsScheduledAt?: number | null): number {
-  const todayKey = getBrtParts(now).dateKey;
-  const regKey = typeof regionalCupsScheduledAt === 'number' ? getBrtParts(regionalCupsScheduledAt).dateKey : null;
-  const todayHour = regKey && regKey === todayKey ? 21 : 22;
-  const todaySlot = getBrtDayAtHour(now, 0, todayHour);
-  if (now < todaySlot) return todaySlot;
-  const tomorrowKey = getBrtParts(now + 24 * 60 * 60 * 1000).dateKey;
-  const tomorrowHour = regKey && regKey === tomorrowKey ? 21 : 22;
-  return getBrtDayAtHour(now, 1, tomorrowHour);
+function isRmrOrMajorDayKey(
+  dateKey: string,
+  rmrScheduledAt?: number | null,
+  majorScheduledAt?: number | null
+): boolean {
+  const rmrKey = typeof rmrScheduledAt === 'number' ? getBrtParts(rmrScheduledAt).dateKey : null;
+  const majorKey = typeof majorScheduledAt === 'number' ? getBrtParts(majorScheduledAt).dateKey : null;
+  return Boolean((rmrKey && dateKey === rmrKey) || (majorKey && dateKey === majorKey));
+}
+
+function getNextMastersTimestamp(
+  now: number,
+  rmrScheduledAt?: number | null,
+  majorScheduledAt?: number | null
+): number {
+  for (let addDays = 0; addDays <= 4; addDays++) {
+    const slot = getBrtDayAtHour(now, addDays, 21);
+    if (slot <= now) continue;
+    const key = getBrtParts(slot).dateKey;
+    if (isRmrOrMajorDayKey(key, rmrScheduledAt, majorScheduledAt)) continue;
+    return slot;
+  }
+  return getBrtDayAtHour(now, 1, 21);
+}
+
+function getNextRegionalCupsTimestamp(
+  now: number,
+  rmrScheduledAt?: number | null,
+  majorScheduledAt?: number | null
+): number {
+  for (let addDays = 0; addDays <= 4; addDays++) {
+    const slot = getBrtDayAtHourMin(now, addDays, 22, 15);
+    if (slot <= now) continue;
+    const key = getBrtParts(slot).dateKey;
+    if (isRmrOrMajorDayKey(key, rmrScheduledAt, majorScheduledAt)) continue;
+    return slot;
+  }
+  return getBrtDayAtHourMin(now, 1, 22, 15);
 }
 
 function getInterRoundDelayMs(tier: TournamentTier, isPlayoffs: boolean): number {
@@ -834,13 +858,34 @@ export class CSWorldEngine {
       }
     }
 
-    if (this.world.majorDirector && !this.world.majorDirector.regionalCupsScheduledAt) {
+    // Refresh any persisted division stage descriptions that still carry legacy wording
+    for (const tour of Object.values(this.world.tournaments)) {
+      if (tour.format === 'Argentino' && tour.divisionFilter && DIVISION_CIRCUIT_CONFIG[tour.divisionFilter]) {
+        const cleanDesc = DIVISION_CIRCUIT_CONFIG[tour.divisionFilter].description;
+        if (tour.description !== cleanDesc) {
+          tour.description = cleanDesc;
+        }
+      }
+    }
+
+    if (this.world.majorDirector) {
       const dates = computeSeasonMajorDates(
         this.world.seasonStartedAt,
         this.world.seasonEndsAt,
         now
       );
-      this.world.majorDirector.regionalCupsScheduledAt = dates.regionalCupsScheduledAt;
+      if (!this.world.majorDirector.rmrScheduledAt) {
+        this.world.majorDirector.rmrScheduledAt = dates.rmrScheduledAt;
+      }
+      if (!this.world.majorDirector.scheduledAt) {
+        this.world.majorDirector.scheduledAt = dates.majorScheduledAt;
+      }
+      this.world.majorDirector.regionalCupsScheduledAt = getNextRegionalCupsTimestamp(
+        now,
+        this.world.majorDirector.rmrScheduledAt,
+        this.world.majorDirector.scheduledAt
+      );
+      this.world.majorDirector.rationale = `Vagas do Major via Ranking Regional VRS (6 Américas · 4 Europa · 2 Ásia/Oceania + 4 do RMR). Todo dia (exceto RMR/Major): Masters às 21:00 BRT seguido das Copas Regionais às 22:15 BRT. RMR em ${getBrtParts(this.world.majorDirector.rmrScheduledAt).label} e Major em ${getBrtParts(this.world.majorDirector.scheduledAt).label}.`;
     }
     if (!this.world.divisionCycles) {
       this.world.divisionCycles = {};
@@ -1276,7 +1321,7 @@ export class CSWorldEngine {
         rmrTournamentId: null,
         stabilityScore: 76,
         seasonProgressPct: 12,
-        rationale: `Vagas do Major via Ranking Regional VRS (6 Américas · 4 Europa · 2 Ásia/Oceania + 4 do RMR). No Dia 3: Masters às 21:00 BRT seguido das Copas Regionais às 22:15 BRT. RMR em ${getBrtParts(rmrScheduledAt).label} e Major em ${getBrtParts(majorScheduledAt).label}.`,
+        rationale: `Vagas do Major via Ranking Regional VRS (6 Américas · 4 Europa · 2 Ásia/Oceania + 4 do RMR). Todo dia (exceto RMR/Major): Masters às 21:00 BRT seguido das Copas Regionais às 22:15 BRT. RMR em ${getBrtParts(rmrScheduledAt).label} e Major em ${getBrtParts(majorScheduledAt).label}.`,
         invitedTeamIds: [],
       },
       teams,
@@ -1313,7 +1358,7 @@ export class CSWorldEngine {
     this.world = world;
     this.recomputeVrsRanks();
 
-    // Launch Argentine Division Stages across all 5 divisions (Zona A + Zona B + Parallel Gold/Silver Playoffs)
+    // Launch Division Stages across all 5 divisions (Zona A + Zona B + Parallel Gold/Silver Playoffs)
     this.spawnDivisionCircuitCycle(now, true);
     this.ensureLiveAuctions(now);
 
@@ -1323,14 +1368,14 @@ export class CSWorldEngine {
     // Initial News Headlines
     this.pushNews(
       'TEMPORADA',
-      'Temporada 1 aberta: Etapas Estilo Argentino (Zona A & B) com pontuação OT nas 5 Divisões!',
-      'Os 80 clubes disputam 8 rodadas (pontos corridos + Clássicos Interzonais, 3/2/1/0 pts) e Playoffs Chave Ouro & Prata o dia todo, além de Relegation às 19:30 BRT e Masters à noite.',
+      'Temporada 1 aberta: Etapas de Divisão (Zona A & B) com pontuação OT nas 5 Divisões!',
+      'Os 80 clubes disputam 8 rodadas (7 intra-zona + Clássicos Interzonais, 3/2/1/0 pts) e Playoffs Chave Ouro & Prata o dia todo, além de Relegation às 19:30 BRT, Masters às 21:00 BRT e Copas Regionais às 22:15 BRT.',
       []
     );
     this.pushNews(
       'MAJOR',
-      `Calendário oficial definido: Dia 3 Masters 21h → Regionais 22h15 · RMR ${getBrtParts(rmrScheduledAt).label} · Major ${getBrtParts(majorScheduledAt).label}`,
-      'Elencos agora comportam até 10 atletas para rotatividade entre Etapas, Masters e Copas Regionais!',
+      `Calendário oficial definido: Masters 21h → Regionais 22h15 (diário) · RMR ${getBrtParts(rmrScheduledAt).label} · Major ${getBrtParts(majorScheduledAt).label}`,
+      'Elencos comportam até 10 atletas para rotatividade entre Etapas de Divisão, Masters e Copas Regionais diárias (pausadas nos dias de RMR e Major)!',
       Object.values(this.world.teams)
         .filter((t) => t.vrsRank <= 4)
         .map((t) => t.id)
@@ -2161,7 +2206,7 @@ export class CSWorldEngine {
       Showdown: 1.3,
       Relegation: 1.45,
       Premier: 1.55,
-      Regional: 1.65,
+      Regional: 1.45,
       Masters: 1.85,
       RMR: 1.6,
       Major: 2.6,
@@ -4259,7 +4304,7 @@ export class CSWorldEngine {
       const maxCycle = this.world.circuitCycleNumber ?? 1;
       this.pushNews(
         'TEMPORADA',
-        `Etapa #${maxCycle} aberta nas 5 Divisões (${spawned.length} campeonatos Estilo Argentino)`,
+        `Etapa #${maxCycle} aberta nas 5 Divisões (${spawned.length} campeonatos Zona A & Zona B)`,
         'Todas as organizações foram sorteadas em Zona A e Zona B (8 rodadas com pontuação OT 3/2/1/0 + Playoffs Paralelos Ouro & Prata).',
         [],
         now
@@ -4372,7 +4417,7 @@ export class CSWorldEngine {
       brackets: [],
       winnerId: null,
       description:
-        'Evento nobre diário (22:00 BRT) reunindo o Top 16 do Ranking Mundial VRS: Fase Suíça (3V/3D) + Playoffs Winner & Lower MD3.',
+        'Evento nobre diário (21:00 BRT, exceto dias de RMR/Major) reunindo o Top 16 do Ranking Mundial VRS: Fase Suíça (3V/3D) + Playoffs Winner & Lower MD3.',
       isFixedDaily: dailyHour !== undefined,
       dailyHourBrt: dailyHour,
     };
@@ -4442,6 +4487,8 @@ export class CSWorldEngine {
       byRegion[getVrsMacroRegion(t.region)].push(t);
     }
 
+    const brtNow = getBrtParts(scheduledAt);
+    const dayTag = `${String(brtNow.day).padStart(2, '0')}/${String(brtNow.month).padStart(2, '0')}`;
     const spawned: Tournament[] = [];
     for (const spec of VRS_MACRO_REGIONS) {
       const pool = byRegion[spec.id];
@@ -4453,14 +4500,14 @@ export class CSWorldEngine {
 
       const tour: Tournament = {
         id: tourId,
-        name: `${spec.cupName} — Temp. ${this.world.seasonNumber}`,
+        name: `${spec.cupName} (${dayTag})`,
         tier: 'Regional',
         format: use8TeamSwiss ? 'SwissKnockout' : 'Knockout',
         matchFormat: 'MD3',
         status: startNow ? 'live' : 'upcoming',
         regionalMacroRegion: spec.id,
         maxTeams: participants.length,
-        prizePool: 180000,
+        prizePool: 120000,
         scheduledAt,
         startedAt: startNow ? scheduledAt : null,
         finishedAt: null,
@@ -4482,7 +4529,9 @@ export class CSWorldEngine {
         bracketSlots: this.initTop4PlayoffSlots(),
         brackets: [],
         winnerId: null,
-        description: `Copa Regional oficial (${spec.names.pt} · $180.000 · peso 1.65x VRS): os ${participants.length} melhores clubes da região disputam o título regional e pontos decisivos na corrida pelo RMR e Major.`,
+        description: `Copa Regional diária pós-Masters (${spec.names.pt} · 22:15 BRT · $120.000 · peso 1.45x VRS): os ${participants.length} melhores clubes da região disputam o título regional e pontos VRS rumo ao RMR e Major.`,
+        isFixedDaily: true,
+        dailyHourBrt: 22,
       };
 
       if (startNow) {
@@ -4500,8 +4549,8 @@ export class CSWorldEngine {
     if (spawned.length > 0) {
       this.pushNews(
         'TEMPORADA',
-        `Copas Regionais da Temporada ${this.world.seasonNumber} convocadas (Américas · Europa · APAC)!`,
-        `Os melhores clubes VRS de cada região disputam $180.000 por copa e peso 1.65x no Ranking VRS antes do fechamento das vagas do RMR e Major.`,
+        `Copas Regionais (${dayTag} · pós-Masters) abertas: Américas · Europa · APAC!`,
+        `Os melhores clubes VRS de cada região entram em ação às 22:15 BRT por $120.000 e peso 1.45x no Ranking VRS. Hora de usar a rotatividade do elenco!`,
         spawned.flatMap((t) => t.participantIds.slice(0, 2)).slice(0, 6),
         now
       );
@@ -4514,7 +4563,7 @@ export class CSWorldEngine {
               {
                 category: 'tournament',
                 title: `Convocação oficial: ${tour.name}`,
-                body: `Seu clube garantiu vaga pelo Ranking VRS Regional! Premiação de $${tour.prizePool.toLocaleString('pt-BR')} e peso 1.65x VRS.`,
+                body: `Seu clube garantiu vaga pelo Ranking VRS Regional! Premiação de $${tour.prizePool.toLocaleString('pt-BR')} e peso 1.45x VRS.`,
                 actionTab: 'tournaments',
               },
               now
@@ -4522,7 +4571,7 @@ export class CSWorldEngine {
             this.pushSystemMail(
               tid,
               `Convocação Oficial · ${tour.name}`,
-              `Parabéns, ${team.managerName}! A organização [${team.tag}] ${team.name} foi convocada pelo Ranking VRS Regional para disputar a ${tour.name} ($${tour.prizePool.toLocaleString('pt-BR')}). Revise suas táticas e escalação antes da abertura das partidas.`,
+              `Parabéns, ${team.managerName}! A organização [${team.tag}] ${team.name} foi convocada pelo Ranking VRS Regional para disputar a ${tour.name} ($${tour.prizePool.toLocaleString('pt-BR')}). Revise suas táticas e a rotatividade do elenco antes da abertura das partidas.`,
               now
             );
           }
@@ -5719,30 +5768,44 @@ export class CSWorldEngine {
       }
     }
 
-    // 1b. Daily ApexCS Masters — 21:00 BRT on Day 3 (before 22:15 Regional Cups), 22:00 BRT on other days
-    const regDateKey =
-      typeof this.world.majorDirector.regionalCupsScheduledAt === 'number'
-        ? getBrtParts(this.world.majorDirector.regionalCupsScheduledAt).dateKey
-        : null;
-    const isRegionalCupsDay = Boolean(regDateKey && regDateKey === brt.dateKey);
-    const mastersTargetHour = isRegionalCupsDay ? 21 : 22;
+    const isRmrOrMajorDay = isRmrOrMajorDayKey(
+      brt.dateKey,
+      this.world.majorDirector.rmrScheduledAt,
+      this.world.majorDirector.scheduledAt
+    );
+    const rmrOrMajorLiveOrSoon = Object.values(this.world.tournaments).some(
+      (t) =>
+        (t.tier === 'Major' || t.tier === 'RMR') &&
+        (t.status === 'live' || (t.status === 'upcoming' && t.scheduledAt - now <= 2 * 60 * 60 * 1000))
+    );
+
+    // 1b. Daily ApexCS Masters — 21:00 BRT every day (skipped on RMR & Major days)
     const mastersKey = `Masters:${brt.dateKey}`;
     if (
-      brt.hour === mastersTargetHour &&
+      brt.hour === 21 &&
+      !isRmrOrMajorDay &&
+      !rmrOrMajorLiveOrSoon &&
       this.world.lastDailyCupDateKey[mastersKey] !== brt.dateKey &&
       this.world.lastDailyCupDateKey['22:Masters'] !== brt.dateKey
     ) {
       this.world.lastDailyCupDateKey[mastersKey] = brt.dateKey;
       this.world.lastDailyCupDateKey['22:Masters'] = brt.dateKey;
-      const majorLiveOrSoon = Object.values(this.world.tournaments).some(
-        (t) =>
-          t.tier === 'Major' &&
-          (t.status === 'live' || (t.status === 'upcoming' && t.scheduledAt - now <= 2 * 60 * 60 * 1000))
-      );
-      if (!majorLiveOrSoon) {
-        this.spawnShowdownOrMasters('Masters', now + 3 * 60 * 1000, false, mastersTargetHour);
-        this.dirty = true;
-      }
+      this.spawnShowdownOrMasters('Masters', now + 3 * 60 * 1000, false, 21);
+      this.dirty = true;
+    }
+
+    // 1c. Daily Simultaneous Regional Cups — 22:15 BRT right after Masters (skipped on RMR & Major days)
+    const regionalDayKey = `RegionalCups:${brt.dateKey}`;
+    if (
+      brt.hour === 22 &&
+      brt.minute >= 15 &&
+      !isRmrOrMajorDay &&
+      !rmrOrMajorLiveOrSoon &&
+      this.world.lastDailyCupDateKey[regionalDayKey] !== brt.dateKey
+    ) {
+      this.world.lastDailyCupDateKey[regionalDayKey] = brt.dateKey;
+      this.spawnSeasonRegionalCups(now + 2 * 60 * 1000, false, now);
+      this.dirty = true;
     }
 
     // 2. Per-Division Synchronized Circuit Cycles
@@ -5823,18 +5886,12 @@ export class CSWorldEngine {
         this.world.majorDirector.scheduledAt ?? dates.majorScheduledAt;
     }
 
-    // 3a. Simultaneous Regional Cups (Day 3 at 20:00 BRT: Copa das Américas, Euro Championship, APAC Cup)
-    const regAt = this.world.majorDirector.regionalCupsScheduledAt;
-    if (
-      this.world.majorDirector.status === 'evaluating' &&
-      this.world.majorDirector.regionalCupsSpawnedSeason !== this.world.seasonNumber &&
-      typeof regAt === 'number' &&
-      now >= regAt - 3 * 60 * 1000 &&
-      now < (this.world.majorDirector.rmrScheduledAt ?? Number.MAX_SAFE_INTEGER) - 60 * 60 * 1000
-    ) {
-      this.spawnSeasonRegionalCups(Math.max(now + 60 * 1000, regAt), false, now);
-      this.dirty = true;
-    }
+    // Keep next daily Regional Cups timestamp synced (always 22:15 BRT on non-RMR / non-Major days)
+    this.world.majorDirector.regionalCupsScheduledAt = getNextRegionalCupsTimestamp(
+      now,
+      this.world.majorDirector.rmrScheduledAt,
+      this.world.majorDirector.scheduledAt
+    );
 
     // 3b. Fixed-Schedule RMR Play-In (Day 5 at 20:00 BRT) -> Major Championship (Day 6 at 20:00 BRT)
     if (this.world.majorDirector.status === 'evaluating') {
@@ -6507,7 +6564,7 @@ export class CSWorldEngine {
       rmrTournamentId: null,
       stabilityScore: 70,
       seasonProgressPct: 0,
-      rationale: `Temporada ${this.world.seasonNumber}: Copas Regionais em ${getBrtParts(nextDates.regionalCupsScheduledAt).label}, RMR Regional em ${getBrtParts(nextDates.rmrScheduledAt).label} e Major em ${getBrtParts(nextDates.majorScheduledAt).label}.`,
+      rationale: `Temporada ${this.world.seasonNumber}: Masters às 21:00 BRT e Copas Regionais às 22:15 BRT todo dia (exceto RMR/Major). RMR em ${getBrtParts(nextDates.rmrScheduledAt).label} e Major em ${getBrtParts(nextDates.majorScheduledAt).label}.`,
       invitedTeamIds: [],
     };
 
@@ -6515,7 +6572,7 @@ export class CSWorldEngine {
     this.pushNews(
       'TEMPORADA',
       `Temporada ${prevSeason} encerrada! ${div1Champ?.name ?? 'Campeão'} conquista a Divisão 1`,
-      `Promoções e rebaixamentos aplicados nas 5 divisões. A Temporada ${this.world.seasonNumber} já está no ar com novas Etapas Estilo Argentino (Zona A & B)!`,
+      `Promoções e rebaixamentos aplicados nas 5 divisões. A Temporada ${this.world.seasonNumber} já está no ar com novas Etapas de Divisão (Zona A & B)!`,
       div1Champ ? [div1Champ.id] : [],
       now
     );
@@ -6596,8 +6653,19 @@ export class CSWorldEngine {
       nextCircuitCycleAt: this.world.nextCircuitCycleAt ?? null,
       divisionCycles: this.getPublicDivisionCycles(),
       nextRelegationAt: getNextRelegationTimestamp(now),
-      nextMastersAt: getNextMastersTimestamp(now, this.world.majorDirector.regionalCupsScheduledAt),
-      majorDirector: this.world.majorDirector,
+      nextMastersAt: getNextMastersTimestamp(
+        now,
+        this.world.majorDirector.rmrScheduledAt,
+        this.world.majorDirector.scheduledAt
+      ),
+      majorDirector: {
+        ...this.world.majorDirector,
+        regionalCupsScheduledAt: getNextRegionalCupsTimestamp(
+          now,
+          this.world.majorDirector.rmrScheduledAt,
+          this.world.majorDirector.scheduledAt
+        ),
+      },
       teams: Object.values(this.world.teams).sort((a, b) => a.vrsRank - b.vrsRank),
       freeAgents,
       transferListed,
