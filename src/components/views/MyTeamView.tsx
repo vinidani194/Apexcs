@@ -409,13 +409,42 @@ export const MyTeamView: React.FC<MyTeamViewProps> = ({
           )}
 
           <div className="bg-[#121722] border border-slate-800 rounded-lg overflow-hidden">
-            <div className="px-5 py-3.5 border-b border-slate-800 flex flex-wrap items-center justify-between gap-2">
-              <h2 className="text-xl font-display font-bold text-white">
-                Lineup Titular ({starters.length}/5)
-              </h2>
-              <span className="text-xs font-mono text-slate-400">
-                Clique em qualquer jogador para ver Radar, Periféricos e Negociação
-              </span>
+            <div className="px-5 py-3.5 border-b border-slate-800 flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <h2 className="text-xl font-display font-bold text-white">
+                  Elenco Principal ({starters.length + bench.length}/10 · {starters.length} Titulares · {bench.length} Reservas)
+                </h2>
+                <span className="text-xs font-mono text-slate-400">
+                  Reservas descansam no banco (-10 a -14% fadiga/jogo) · Clique no atleta para negociar ou rotacione direto na linha
+                </span>
+              </div>
+              {bench.length > 0 && (
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={async () => {
+                    setBusy(true);
+                    setFeedback(null);
+                    try {
+                      const res = await authFetch('/api/team/lineup/rotate', { method: 'POST' });
+                      const data = await res.json();
+                      if (!res.ok) throw new Error(data.error || 'Erro ao rotacionar.');
+                      setFeedback({ type: 'ok', text: data.summary || 'Rotatividade aplicada!' });
+                      onRefresh();
+                    } catch (err: unknown) {
+                      setFeedback({
+                        type: 'err',
+                        text: err instanceof Error ? err.message : 'Erro ao rotacionar.',
+                      });
+                    } finally {
+                      setBusy(false);
+                    }
+                  }}
+                  className="px-3.5 py-2 bg-amber-500 hover:bg-amber-400 disabled:opacity-50 text-slate-950 text-xs font-semibold rounded transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  Rotacionar Cansados (Auto)
+                </button>
+              )}
             </div>
             <div className="overflow-x-auto">
               <table className="w-full text-left border-collapse">
@@ -426,9 +455,9 @@ export const MyTeamView: React.FC<MyTeamViewProps> = ({
                     <th className="py-2.5 px-3 text-right">OVR</th>
                     <th className="py-2.5 px-3 text-right">Setup</th>
                     <th className="py-2.5 px-3 text-right">Moral / Fadiga</th>
-                    <th className="py-2.5 px-3 text-right">Contrato / Multa</th>
+                    <th className="py-2.5 px-3 text-right">Passe / Multa</th>
                     <th className="py-2.5 px-3 text-right">Salário/sem</th>
-                    <th className="py-2.5 px-4 text-right">Status</th>
+                    <th className="py-2.5 px-4 text-right">Status & Rotação</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-800/70 text-xs font-mono">
@@ -441,6 +470,9 @@ export const MyTeamView: React.FC<MyTeamViewProps> = ({
                     const perkLabels = (p.perks ?? [])
                       .map((id) => PLAYER_PERKS_CATALOG[id]?.shortLabel)
                       .filter(Boolean);
+                    const buyoutVal = p.buyoutClause ?? Math.round(p.marketValue * 1.75);
+                    const fmtShortUsd = (v: number) =>
+                      v >= 1_000_000 ? `$${(v / 1_000_000).toFixed(2)}M` : `$${Math.round(v / 1000)}k`;
                     return (
                       <tr
                         key={p.id}
@@ -450,9 +482,14 @@ export const MyTeamView: React.FC<MyTeamViewProps> = ({
                         <td className="py-3 px-4 font-sans">
                           <div className="font-semibold text-white">
                             {p.nickname}{' '}
-                            <span className="text-[11px] font-mono text-amber-400">
+                            <span className={p.isStarter ? 'text-[11px] font-mono text-amber-400' : 'text-[11px] font-mono text-slate-400'}>
                               {p.isStarter ? '· TITULAR' : '· RESERVA'}
                             </span>
+                            {p.isWonderkid && (
+                              <span className="text-[11px] font-mono text-emerald-400 font-semibold ml-1.5">
+                                · JOIA DA BASE
+                              </span>
+                            )}
                             {perkLabels.length > 0 && (
                               <span className="text-[11px] font-mono text-sky-400 font-normal ml-1.5">
                                 · {perkLabels.join(' / ')}
@@ -467,29 +504,50 @@ export const MyTeamView: React.FC<MyTeamViewProps> = ({
                         <td className="py-3 px-3 text-slate-300">{p.role}</td>
                         <td className="py-3 px-3 text-right font-bold text-amber-400 tabular-nums">{p.overall}</td>
                         <td className="py-3 px-3 text-right text-sky-400 tabular-nums">{proGearCount}/4 Pro</td>
-                        <td className="py-3 px-3 text-right text-slate-300 tabular-nums">
-                          {p.morale}% / {p.fatigue}%
+                        <td className="py-3 px-3 text-right tabular-nums">
+                          <span className="text-slate-300">{p.morale}%</span>
+                          <span className="text-slate-600"> / </span>
+                          <span className={p.fatigue >= 55 ? 'text-rose-400 font-semibold' : 'text-slate-300'}>
+                            {p.fatigue}%
+                          </span>
                         </td>
                         <td className="py-3 px-3 text-right tabular-nums">
-                          <span className={(p.contractSeasonsLeft ?? 2) <= 1 ? 'text-rose-400 font-semibold' : 'text-slate-200'}>
-                            {p.contractSeasonsLeft ?? 2}T
-                          </span>
+                          <span className="text-emerald-400">{fmtShortUsd(p.marketValue)}</span>
                           <span className="text-slate-500 ml-1">
-                            · ${Math.round((p.buyoutClause ?? p.marketValue * 2.2) / 1000)}k
+                            · {p.contractSeasonsLeft ?? 2}T · {fmtShortUsd(buyoutVal)}
                           </span>
                         </td>
                         <td className="py-3 px-3 text-right text-slate-300 tabular-nums">
                           ${p.salary.toLocaleString('pt-BR')}
                         </td>
                         <td className="py-3 px-4 text-right">
-                          {p.injury ? (
-                            <span className="text-rose-400 flex items-center justify-end gap-1">
-                              <HeartPulse className="w-3.5 h-3.5" />
-                              {p.injury.type}
-                            </span>
-                          ) : (
-                            <span className="text-emerald-400">Apto</span>
-                          )}
+                          <div className="flex items-center justify-end gap-2">
+                            {p.injury ? (
+                              <span className="text-rose-400 flex items-center gap-1">
+                                <HeartPulse className="w-3.5 h-3.5" />
+                                {p.injury.type}
+                              </span>
+                            ) : (
+                              <span className="text-emerald-400">Apto</span>
+                            )}
+                            {!p.isStarter && (
+                              <button
+                                type="button"
+                                disabled={busy}
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  runAction(
+                                    '/api/team/lineup/toggle',
+                                    { playerId: p.id },
+                                    `${p.nickname} entrou na lineup titular!`
+                                  );
+                                }}
+                                className="px-2 py-1 bg-[#1B2332] hover:bg-amber-500 hover:text-slate-950 border border-slate-700 text-slate-200 text-[10px] font-semibold rounded transition-colors cursor-pointer"
+                              >
+                                Escalar
+                              </button>
+                            )}
+                          </div>
                         </td>
                       </tr>
                     );
@@ -1132,11 +1190,20 @@ export const MyTeamView: React.FC<MyTeamViewProps> = ({
               {myTeam.academyPipeline.map((pr) => (
                 <div
                   key={pr.id}
-                  className="bg-[#0B0E14] border border-slate-800 rounded-lg p-4 space-y-3"
+                  className={`bg-[#0B0E14] border rounded-lg p-4 space-y-3 ${
+                    pr.isWonderkid ? 'border-amber-500/60' : 'border-slate-800'
+                  }`}
                 >
                   <div className="flex items-center justify-between">
                     <div>
-                      <div className="text-base font-semibold text-white">{pr.nickname}</div>
+                      <div className="text-base font-semibold text-white">
+                        {pr.nickname}
+                        {pr.isWonderkid && (
+                          <span className="ml-2 text-[11px] font-mono text-amber-400 font-bold">
+                            · JOIA GERACIONAL
+                          </span>
+                        )}
+                      </div>
                       <div className="text-[11px] font-mono text-slate-400">
                         {pr.age} anos · {pr.role} · {pr.potential}★ Potencial
                       </div>
@@ -1145,8 +1212,13 @@ export const MyTeamView: React.FC<MyTeamViewProps> = ({
                       {pr.overall}
                     </div>
                   </div>
-                  <div className="text-[11px] font-mono text-slate-400">
-                    Mira {pr.attributes.aim} · Refl {pr.attributes.reflex} · Noção {pr.attributes.gameSense} · Salário ${pr.salary}/sem
+                  <div className="text-[11px] font-mono text-slate-400 space-y-0.5">
+                    <div>
+                      Mira {pr.attributes.aim} · Refl {pr.attributes.reflex} · Noção {pr.attributes.gameSense} · Salário ${pr.salary.toLocaleString('pt-BR')}/sem
+                    </div>
+                    <div className="text-emerald-400">
+                      Valor de Mercado: ${pr.marketValue.toLocaleString('pt-BR')}
+                    </div>
                   </div>
                   <button
                     disabled={busy}

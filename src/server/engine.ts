@@ -10,6 +10,8 @@ import {
 import {
   ACADEMY_SCOUT_BASE_COSTS,
   AdminActionLog,
+  ArgentineStageState,
+  ArgentineZoneRow,
   BracketSlot,
   BuyType,
   CLUB_STORE_CATALOG,
@@ -17,6 +19,7 @@ import {
   DailyMissionItem,
   DailyMissionMetric,
   DirectMessage,
+  MAX_ROSTER_SIZE,
   STAFF_LEVEL_COSTS,
   TRAINING_BASE_COSTS,
   CSMap,
@@ -71,6 +74,8 @@ import { realtimeHub } from './realtime.ts';
 import {
   INVESTOR_GROUPS,
   assignPlayerPersonalityAndPerks,
+  calculatePlayerMarketValue,
+  calculatePlayerSalary,
   computeBuyoutClause,
   createDefaultFanbase,
   createDefaultJersey,
@@ -144,33 +149,33 @@ const DIVISION_CIRCUIT_CONFIG: Record<
 > = {
   5: {
     tier: 'Open',
-    prizePool: 35000,
+    prizePool: 45000,
     cities: ['São Paulo', 'Buenos Aires', 'Santiago', 'Bogotá', 'Lima', 'Montevidéu', 'Curitiba', 'Rosário', 'Assunção', 'Quito'],
-    description: 'Etapa sincronizada da Divisão 5: Fase Suíça de 8 clubes (2V classifica / 2D elimina) + Semifinais e Grande Final MD3.',
+    description: 'Etapa Estilo Argentino da Divisão 5 (16 clubes · Zona A & Zona B): 7 rodadas + Clássicos Interzonais com pontuação OT (3/2/1/0) + Playoffs Chave Ouro & Chave Prata.',
   },
   4: {
     tier: 'Contender',
-    prizePool: 55000,
+    prizePool: 70000,
     cities: ['Lisboa', 'Madri', 'Paris', 'Milão', 'Porto', 'Amsterdã', 'Bruxelas', 'Valência', 'Lyon', 'Turim'],
-    description: 'Etapa sincronizada da Divisão 4: Fase Suíça de 8 clubes (2V/2D) + Playoffs Top 4 em MD3 valendo caixa e VRS.',
+    description: 'Etapa Estilo Argentino da Divisão 4 (16 clubes · Zona A & Zona B): 8 rodadas com pontuação OT (3/2/1/0) + Playoffs Chave Ouro (Top 4) & Sobrevivência.',
   },
   3: {
     tier: 'Brawl',
-    prizePool: 80000,
+    prizePool: 105000,
     cities: ['Varsóvia', 'Praga', 'Bucareste', 'Budapeste', 'Cracóvia', 'Sofia', 'Zagreb', 'Tallin', 'Riga', 'Vilnius'],
-    description: 'Etapa sincronizada da Divisão 3: Fase Suíça de 8 clubes (2V/2D) + Semifinais e Final MD3.',
+    description: 'Etapa Estilo Argentino da Divisão 3 (16 clubes · Zona A & Zona B): 8 rodadas + Mata-Mata Ouro & Prata valendo pontos na Divisão e Ranking VRS.',
   },
   2: {
     tier: 'Showdown',
-    prizePool: 135000,
+    prizePool: 165000,
     cities: ['Belgrado', 'Berlim', 'Viena', 'Hamburgo', 'Zurique', 'Munique', 'Copenhague', 'Oslo', 'Helsinque', 'Atenas'],
-    description: 'Etapa sincronizada da Divisão 2: Fase Suíça de 8 clubes (2V/2D) + Playoffs Top 4 em MD3 rumo à elite e ao RMR.',
+    description: 'Etapa Estilo Argentino da Divisão 2 (16 clubes · Zona A & Zona B): pontos corridos com OT (3/2/1/0) + Playoffs Chave Ouro (Final MD3) rumo à elite e ao RMR.',
   },
   1: {
     tier: 'Premier',
-    prizePool: 190000,
+    prizePool: 240000,
     cities: ['Estocolmo', 'Dallas', 'Sydney', 'Colônia', 'Londres', 'Seul', 'Tóquio', 'Toronto', 'Melbourne', 'Frankfurt'],
-    description: 'Circuito contínuo da Divisão 1 (Tier-1): Fase Suíça de 8 clubes (2V/2D) + Playoffs Top 4 MD3 entre a elite mundial.',
+    description: 'Etapa Estilo Argentino da Divisão 1 (Tier-1 · Zona A & Zona B): 8 rodadas + Clássicos Interzonais com OT (3/2/1/0) + Playoffs Chave Ouro & Prata.',
   },
 };
 
@@ -189,24 +194,24 @@ function getBrtDayAtHour(baseMs: number, addDays: number, hourBrt: number): numb
 }
 
 function computeSeasonMajorDates(seasonStartedAt: number, seasonEndsAt: number, now: number) {
-  // Day 3 of the 7-day season at 20:00 BRT -> Simultaneous Regional Cups (Americas, Europe, APAC)
+  // Day 3 of the 7-day season: 21:00 BRT Masters -> 22:15 BRT Simultaneous Regional Cups (Americas, Europe, APAC)
   // Day 5 of the 7-day season at 20:00 BRT -> RMR Play-In
   // Day 6 of the 7-day season at 20:00 BRT -> Major Championship
-  let regionalCupsAt = getBrtDayAtHour(seasonStartedAt, 3, 20);
+  let regionalCupsAt = getBrtDayAtHourMin(seasonStartedAt, 3, 22, 15);
   let rmrAt = getBrtDayAtHour(seasonStartedAt, 5, 20);
   let majorAt = getBrtDayAtHour(seasonStartedAt, 6, 20);
   // Ensure Regional Cups -> RMR -> Major order before season end with margin
   if (majorAt >= seasonEndsAt - 4 * 60 * 60 * 1000) {
     majorAt = getBrtDayAtHour(seasonEndsAt, -1, 20);
     rmrAt = getBrtDayAtHour(seasonEndsAt, -2, 20);
-    regionalCupsAt = getBrtDayAtHour(seasonEndsAt, -4, 20);
+    regionalCupsAt = getBrtDayAtHourMin(seasonEndsAt, -4, 22, 15);
   }
   if (rmrAt < now + 15 * 60 * 1000 && seasonEndsAt - now > 30 * 60 * 60 * 1000) {
     rmrAt = getBrtDayAtHour(now, 1, 20);
     majorAt = getBrtDayAtHour(now, 2, 20);
   }
   if (regionalCupsAt >= rmrAt - 6 * 60 * 60 * 1000) {
-    regionalCupsAt = rmrAt - 24 * 60 * 60 * 1000;
+    regionalCupsAt = getBrtDayAtHourMin(rmrAt, -1, 22, 15);
   }
   return { regionalCupsScheduledAt: regionalCupsAt, rmrScheduledAt: rmrAt, majorScheduledAt: majorAt };
 }
@@ -245,9 +250,15 @@ function getNextRelegationTimestamp(now: number): number {
   return now < today1930 ? today1930 : getBrtDayAtHourMin(now, 1, 19, 30);
 }
 
-function getNextMastersTimestamp(now: number): number {
-  const today22 = getBrtDayAtHour(now, 0, 22);
-  return now < today22 ? today22 : getBrtDayAtHour(now, 1, 22);
+function getNextMastersTimestamp(now: number, regionalCupsScheduledAt?: number | null): number {
+  const todayKey = getBrtParts(now).dateKey;
+  const regKey = typeof regionalCupsScheduledAt === 'number' ? getBrtParts(regionalCupsScheduledAt).dateKey : null;
+  const todayHour = regKey && regKey === todayKey ? 21 : 22;
+  const todaySlot = getBrtDayAtHour(now, 0, todayHour);
+  if (now < todaySlot) return todaySlot;
+  const tomorrowKey = getBrtParts(now + 24 * 60 * 60 * 1000).dateKey;
+  const tomorrowHour = regKey && regKey === tomorrowKey ? 21 : 22;
+  return getBrtDayAtHour(now, 1, tomorrowHour);
 }
 
 function getInterRoundDelayMs(tier: TournamentTier, isPlayoffs: boolean): number {
@@ -256,7 +267,7 @@ function getInterRoundDelayMs(tier: TournamentTier, isPlayoffs: boolean): number
   if (tier === 'Regional') return isPlayoffs ? 5 * 60 * 1000 : 4 * 60 * 1000;
   if (tier === 'Relegation') return 4 * 60 * 1000;
   if (tier === 'Masters') return isPlayoffs ? 6 * 60 * 1000 : 4 * 60 * 1000;
-  return isPlayoffs ? 5 * 60 * 1000 : 3 * 60 * 1000;
+  return isPlayoffs ? 4 * 60 * 1000 : 2 * 60 * 1000;
 }
 
 function shuffleFisherYates<T>(items: T[]): T[] {
@@ -399,16 +410,36 @@ function computeOverall(attrs: PlayerAttributes): number {
   );
 }
 
+function refreshPlayerValuation(pl: Player) {
+  pl.overall = computeOverall(pl.attributes);
+  pl.marketValue = calculatePlayerMarketValue({
+    overall: pl.overall,
+    age: pl.age,
+    potential: pl.potential,
+    perks: pl.perks,
+    isWonderkid: pl.isWonderkid,
+  });
+  pl.salary = calculatePlayerSalary(pl.marketValue, pl.overall, pl.isAcademy);
+  pl.buyoutClause = computeBuyoutClause(pl);
+  if (!pl.listedForTransfer) {
+    pl.askingPrice = Math.round((pl.marketValue * 1.15) / 1000) * 1000;
+  } else if (pl.askingPrice < Math.round(pl.marketValue * 0.7)) {
+    pl.askingPrice = Math.round((pl.marketValue * 1.05) / 1000) * 1000;
+  }
+}
+
 function createPlayer(params: {
   baseOvr: number;
   role: PlayerRole;
   teamId: string | null;
   isStarter: boolean;
   isAcademy?: boolean;
+  isWonderkid?: boolean;
+  potentialOverride?: number;
   age?: number;
   nickSuffix?: string;
 }): Player {
-  const spread = 7;
+  const spread = params.isWonderkid ? 5 : 7;
   const roleBoost = (r: PlayerRole, stat: keyof PlayerAttributes): number => {
     if (r === 'AWPer' && (stat === 'reflex' || stat === 'aim')) return 5;
     if (r === 'IGL' && (stat === 'gameSense' || stat === 'utility')) return 6;
@@ -424,10 +455,10 @@ function createPlayer(params: {
     clutch: clamp(params.baseOvr + randInt(-spread, spread) + roleBoost(params.role, 'clutch'), 45, 99),
   };
   const overall = computeOverall(attrs);
-  const age = params.age ?? randInt(17, 29);
-  const potential = age <= 19 ? randInt(3, 5) : overall >= 84 ? 5 : overall >= 76 ? 4 : 3;
-  const marketValue = Math.round(Math.pow(Math.max(1, overall - 48), 2.35) * 42 + potential * 2500);
-  const salary = Math.round(marketValue * 0.045);
+  const age = params.age ?? (params.isWonderkid ? randInt(16, 17) : randInt(17, 29));
+  const potential =
+    params.potentialOverride ??
+    (params.isWonderkid ? 5 : age <= 19 ? randInt(3, 5) : overall >= 84 ? 5 : overall >= 76 ? 4 : 3);
 
   const baseNick = pick(NICK_PREFIXES);
   const suffix = params.nickSuffix ?? (Math.random() < 0.45 ? String(randInt(1, 99)) : '');
@@ -437,6 +468,20 @@ function createPlayer(params: {
     age,
     potential,
   });
+  if (params.isWonderkid && !perks.includes('prodigy')) {
+    perks.unshift('prodigy');
+    if (perks.length > 2) perks.length = 2;
+  }
+
+  const isWonderkid = Boolean(params.isWonderkid);
+  const marketValue = calculatePlayerMarketValue({
+    overall,
+    age,
+    potential,
+    perks,
+    isWonderkid,
+  });
+  const salary = calculatePlayerSalary(marketValue, overall, Boolean(params.isAcademy));
   const contractSeasonsLeft = params.teamId ? randInt(2, 4) : 2;
   const buyoutClause = computeBuyoutClause({
     overall,
@@ -444,6 +489,7 @@ function createPlayer(params: {
     potential,
     perks,
     contractSeasonsLeft,
+    isWonderkid,
   });
 
   return {
@@ -464,8 +510,9 @@ function createPlayer(params: {
     teamId: params.teamId,
     isStarter: params.isStarter,
     listedForTransfer: false,
-    askingPrice: Math.round(marketValue * 1.15),
+    askingPrice: Math.round((marketValue * 1.15) / 1000) * 1000,
     isAcademy: Boolean(params.isAcademy),
+    isWonderkid,
     gear: createDefaultGear(params.baseOvr),
     personality,
     perks,
@@ -558,6 +605,11 @@ export class CSWorldEngine {
             parsed.version = 6;
             this.world = parsed;
             this.upgradeWorldToV6(Date.now());
+          }
+          if ((parsed.version ?? 6) < 7) {
+            parsed.version = 7;
+            this.world = parsed;
+            this.upgradeWorldToV7(Date.now());
             this.ensureDivisionCyclesInitialized();
             this.saveNow(this.world);
             return this.world;
@@ -653,6 +705,79 @@ export class CSWorldEngine {
         if (retiredTourIds.has(m.tournamentId) && m.status !== 'finished') {
           delete this.world.matches[m.id];
         }
+      }
+    }
+  }
+
+  private upgradeWorldToV7(now: number) {
+    // 1. Apply new exponential OVR valuation & Wonderkid curve to all existing players
+    for (const pl of Object.values(this.world.players)) {
+      if (pl.age <= 19 && pl.potential === 5 && pl.overall >= 78 && pl.isWonderkid === undefined) {
+        pl.isWonderkid = true;
+      }
+      refreshPlayerValuation(pl);
+    }
+
+    // 2. Give AI clubs at least 8 athletes (5 starters + 3 bench) for 10-man rotation depth
+    for (const team of Object.values(this.world.teams)) {
+      if (typeof team.divisionRegWins !== 'number') team.divisionRegWins = team.divisionWins;
+      if (typeof team.divisionOtWins !== 'number') team.divisionOtWins = 0;
+      if (typeof team.divisionOtLosses !== 'number') team.divisionOtLosses = 0;
+      if (team.isHuman) continue;
+      const roster = Object.values(this.world.players).filter((p) => p.teamId === team.id);
+      const targetDepth = team.division <= 2 ? 9 : 8;
+      const baseOvr = team.division === 1 ? 82 : team.division === 2 ? 77 : team.division === 3 ? 72 : team.division === 4 ? 67 : 63;
+      while (roster.length < targetDepth) {
+        const extra = createPlayer({
+          baseOvr: baseOvr - randInt(2, 5),
+          role: pick(ROLES),
+          teamId: team.id,
+          isStarter: false,
+        });
+        this.world.players[extra.id] = extra;
+        roster.push(extra);
+      }
+    }
+
+    // 3. Re-align Day 3 Regional Cups schedule to 22:15 BRT (right after Day 3 21:00 Masters)
+    if (this.world.majorDirector && this.world.majorDirector.regionalCupsSpawnedSeason !== this.world.seasonNumber) {
+      const dates = computeSeasonMajorDates(this.world.seasonStartedAt, this.world.seasonEndsAt, now);
+      this.world.majorDirector.regionalCupsScheduledAt = dates.regionalCupsScheduledAt;
+    }
+
+    // 4. Transition active non-Argentine division cycle & legacy daily RoundRobin leagues cleanly to the new Argentine Zone A/B format
+    const retiredIds = new Set<string>();
+    for (const tour of Object.values(this.world.tournaments)) {
+      const isLegacyDivisionRoundRobin = tour.tier === 'Divisão' && tour.format === 'RoundRobin' && tour.status !== 'finished';
+      const isLegacyDivisionCycle = Boolean(
+        tour.divisionFilter &&
+          tour.cycleNumber &&
+          tour.format !== 'Argentino' &&
+          tour.status !== 'finished'
+      );
+      if (isLegacyDivisionRoundRobin || isLegacyDivisionCycle) {
+        tour.status = 'finished';
+        tour.finishedAt = now;
+        retiredIds.add(tour.id);
+      }
+    }
+    if (retiredIds.size > 0) {
+      for (const m of Object.values(this.world.matches)) {
+        if (retiredIds.has(m.tournamentId) && m.status !== 'finished') {
+          delete this.world.matches[m.id];
+        }
+      }
+    }
+
+    this.ensureDivisionCyclesInitialized();
+    for (let div = 1; div <= 5; div++) {
+      const hasArg = Object.values(this.world.tournaments).some(
+        (t) => t.divisionFilter === div && t.format === 'Argentino' && t.status !== 'finished'
+      );
+      if (!hasArg) {
+        this.world.divisionCycles![div].cycleNumber += 1;
+        this.world.divisionCycles![div].nextCycleAt = null;
+        this.spawnSingleDivisionCycle(div, now, true, true);
       }
     }
   }
@@ -1076,7 +1201,7 @@ export class CSWorldEngine {
       this.ensureTeamCompetitiveFields(team);
       teams[teamId] = team;
 
-      // 5 starters (one of each role) + 2 bench
+      // 5 starters (one of each role) + 3 bench (8 athletes for rotation)
       ROLES.forEach((role) => {
         const pl = createPlayer({
           baseOvr: cfg.ovr + randInt(-2, 3),
@@ -1086,9 +1211,10 @@ export class CSWorldEngine {
         });
         players[pl.id] = pl;
       });
-      for (let b = 0; b < 2; b++) {
+      const benchCount = cfg.div <= 2 ? 4 : 3;
+      for (let b = 0; b < benchCount; b++) {
         const pl = createPlayer({
-          baseOvr: cfg.ovr - 4,
+          baseOvr: cfg.ovr - randInt(2, 5),
           role: pick(ROLES),
           teamId,
           isStarter: false,
@@ -1097,14 +1223,17 @@ export class CSWorldEngine {
       }
     });
 
-    // Seed 36 Free Agents & Market Players
+    // Seed 36 Free Agents & Market Players (including 2 coveted Wonderkid gems!)
     for (let i = 0; i < 36; i++) {
-      const ovr = randInt(58, 86);
+      const isGem = i < 2;
+      const ovr = isGem ? randInt(79, 83) : randInt(58, 88);
       const pl = createPlayer({
         baseOvr: ovr,
         role: pick(ROLES),
         teamId: null,
         isStarter: false,
+        isWonderkid: isGem,
+        age: isGem ? randInt(16, 18) : undefined,
       });
       players[pl.id] = pl;
     }
@@ -1120,7 +1249,7 @@ export class CSWorldEngine {
     this.seedPriorSeasonHistories(teams, now);
 
     const world: PersistentWorld = {
-      version: 6,
+      version: 7,
       lastTickAt: now,
       lastMarketTickAt: now,
       lastScheduleCheckAt: now,
@@ -1147,7 +1276,7 @@ export class CSWorldEngine {
         rmrTournamentId: null,
         stabilityScore: 76,
         seasonProgressPct: 12,
-        rationale: `Vagas do Major via Ranking Regional VRS (6 Américas · 4 Europa · 2 Ásia/Oceania + 4 do RMR). Copas Regionais em ${getBrtParts(regionalCupsScheduledAt).label}, RMR em ${getBrtParts(rmrScheduledAt).label} e Major em ${getBrtParts(majorScheduledAt).label}.`,
+        rationale: `Vagas do Major via Ranking Regional VRS (6 Américas · 4 Europa · 2 Ásia/Oceania + 4 do RMR). No Dia 3: Masters às 21:00 BRT seguido das Copas Regionais às 22:15 BRT. RMR em ${getBrtParts(rmrScheduledAt).label} e Major em ${getBrtParts(majorScheduledAt).label}.`,
         invitedTeamIds: [],
       },
       teams,
@@ -1184,12 +1313,7 @@ export class CSWorldEngine {
     this.world = world;
     this.recomputeVrsRanks();
 
-    // Create the 5 Division Round-Robin Leagues (16 teams each)
-    for (let div = 1; div <= 5; div++) {
-      this.createDivisionLeague(div, now);
-    }
-
-    // Launch Synchronized Circuit Cycle #1 across all 5 divisions (10 simultaneous 8-team Swiss + Playoffs tournaments = all 80 clubs playing)
+    // Launch Argentine Division Stages across all 5 divisions (Zona A + Zona B + Parallel Gold/Silver Playoffs)
     this.spawnDivisionCircuitCycle(now, true);
     this.ensureLiveAuctions(now);
 
@@ -1199,14 +1323,14 @@ export class CSWorldEngine {
     // Initial News Headlines
     this.pushNews(
       'TEMPORADA',
-      'Temporada 1 em andamento nas 5 Divisões com Ciclo #1 aberto',
-      'Os 80 clubes disputam as etapas sincronizadas de Open, Contender, Brawl, Showdown e Premier, além do Masters diário às 22:00 BRT.',
+      'Temporada 1 aberta: Etapas Estilo Argentino (Zona A & B) com pontuação OT nas 5 Divisões!',
+      'Os 80 clubes disputam 8 rodadas (pontos corridos + Clássicos Interzonais, 3/2/1/0 pts) e Playoffs Chave Ouro & Prata o dia todo, além de Relegation às 19:30 BRT e Masters à noite.',
       []
     );
     this.pushNews(
       'MAJOR',
-      `Calendário oficial definido: RMR em ${getBrtParts(rmrScheduledAt).label} e Major em ${getBrtParts(majorScheduledAt).label}`,
-      'O Top 12 VRS avança direto ao Major Championship ($1.000.000), enquanto 8 desafiantes disputam a Fase Suíça do RMR Play-In pelas 4 últimas vagas.',
+      `Calendário oficial definido: Dia 3 Masters 21h → Regionais 22h15 · RMR ${getBrtParts(rmrScheduledAt).label} · Major ${getBrtParts(majorScheduledAt).label}`,
+      'Elencos agora comportam até 10 atletas para rotatividade entre Etapas, Masters e Copas Regionais!',
       Object.values(this.world.teams)
         .filter((t) => t.vrsRank <= 4)
         .map((t) => t.id)
@@ -2212,8 +2336,12 @@ export class CSWorldEngine {
       this.recordDailyMissionProgress(loser.id, 'play_matches', 1, now);
     }
 
-    // Update career stats, morale, fatigue (reduced by Bio-Lab & Psychologist), possible minor injury
+    // Update career stats, morale, fatigue (calibrated for Argentine stages + reduced by Bio-Lab), passive bench recovery & youth/wonderkid XP growth
+    const tourForMatch = this.world.tournaments[match.tournamentId];
+    const isArgentineStageMatch = tourForMatch?.format === 'Argentino';
     const totalRounds = match.maps.reduce((acc, m) => acc + m.currentRound, 0);
+    const playedPlayerIds = new Set<string>(Object.keys(match.playerStats));
+
     Object.values(match.playerStats).forEach((st) => {
       const pl = this.world.players[st.playerId];
       if (!pl) return;
@@ -2236,7 +2364,7 @@ export class CSWorldEngine {
       const moraleGain = won ? randInt(2, 5) + rivalryMorale : -Math.max(1, randInt(1, 4) - psychLvl);
       pl.morale = clamp(pl.morale + moraleGain, 25, 100);
 
-      const rawFatigue = randInt(5, 11);
+      const rawFatigue = isArgentineStageMatch ? randInt(4, 7) : randInt(6, 11);
       const reducedFatigue = Math.max(2, Math.round(rawFatigue * (1 - bioLvl * 0.13)));
       pl.fatigue = clamp(pl.fatigue + reducedFatigue, 0, 100);
 
@@ -2248,7 +2376,35 @@ export class CSWorldEngine {
           recoveryAt: now + Math.max(1, 6 - bioLvl) * 60 * 60 * 1000,
         };
       }
+
+      // Organic youth & Wonderkid development from official matches (drives exponential value rise!)
+      if (pl.age <= 22 && pl.overall < 95) {
+        const isProdigy = (pl.perks ?? []).includes('prodigy');
+        const perfBoost = st.rating >= 1.15 ? 0.12 : st.rating >= 1.0 ? 0.05 : 0;
+        const growthChance =
+          (pl.isWonderkid ? 0.28 : pl.potential >= 5 ? 0.16 : pl.potential === 4 ? 0.09 : 0.04) +
+          (isProdigy ? 0.08 : 0) +
+          perfBoost;
+        if (Math.random() < growthChance) {
+          const statKeys: (keyof PlayerAttributes)[] = ['aim', 'reflex', 'gameSense', 'utility', 'clutch'];
+          const chosenKey = pick(statKeys);
+          if (pl.attributes[chosenKey] < 99) {
+            pl.attributes[chosenKey] += 1;
+            refreshPlayerValuation(pl);
+          }
+        }
+      }
     });
+
+    // Passive recovery for bench teammates who rested during this match (rewards 10-man squad rotation!)
+    for (const pl of Object.values(this.world.players)) {
+      if ((pl.teamId === teamA.id || pl.teamId === teamB.id) && !playedPlayerIds.has(pl.id)) {
+        const plTeam = this.world.teams[pl.teamId];
+        const bioLvl = plTeam?.hq?.bioLab ?? 0;
+        const restRecovery = randInt(10, 14) + bioLvl * 2;
+        pl.fatigue = clamp(pl.fatigue - restRecovery, 0, 100);
+      }
+    }
 
     // Upset ("Zebra!") News Trigger
     if (loser.vrsPoints - winner.vrsPoints > 170) {
@@ -2261,7 +2417,7 @@ export class CSWorldEngine {
       );
     }
 
-    // Advance tournament state (Swiss / Knockout)
+    // Advance tournament state (Argentine / Swiss / Knockout)
     this.onMatchFinishedInTournament(match, now);
     this.dirty = true;
   }
@@ -2819,6 +2975,11 @@ export class CSWorldEngine {
     const tour = this.world.tournaments[match.tournamentId];
     if (!tour || tour.status === 'finished') return;
 
+    if (tour.format === 'Argentino' && tour.argentineStage) {
+      this.advanceArgentineTournament(tour, match, now);
+      return;
+    }
+
     if (tour.format === 'RoundRobin') {
       const allDone = tour.brackets.every((b) =>
         b.matchIds.every((id) => this.world.matches[id]?.status === 'finished')
@@ -3000,7 +3161,102 @@ export class CSWorldEngine {
     const totalTeams = Math.max(2, tour.participantIds.length);
     const placements = new Map<string, { placement: number; label: string; isTitle: boolean; prize: number }>();
 
-    if (tour.tier === 'Divisão' && tour.divisionFilter) {
+    if (tour.format === 'Argentino' && tour.argentineStage) {
+      const arg = tour.argentineStage;
+      const goldFinal = arg.goldBracketMatchIds.final ? this.world.matches[arg.goldBracketMatchIds.final] : null;
+      const silverFinal = arg.silverBracketMatchIds.final ? this.world.matches[arg.silverBracketMatchIds.final] : null;
+      const goldSfLosers = new Set(
+        arg.goldBracketMatchIds.sf
+          .map((id) => this.world.matches[id])
+          .filter((m): m is Match => Boolean(m && m.winnerId))
+          .map((m) => (m.winnerId === m.teamAId ? m.teamBId : m.teamAId))
+      );
+      const goldQfLosers = new Set(
+        arg.goldBracketMatchIds.qf
+          .map((id) => this.world.matches[id])
+          .filter((m): m is Match => Boolean(m && m.winnerId))
+          .map((m) => (m.winnerId === m.teamAId ? m.teamBId : m.teamAId))
+      );
+      const silverRunnerUp =
+        silverFinal && silverFinal.winnerId
+          ? silverFinal.winnerId === silverFinal.teamAId
+            ? silverFinal.teamBId
+            : silverFinal.teamAId
+          : null;
+
+      if (arg.goldChampionId) {
+        placements.set(arg.goldChampionId, {
+          placement: 1,
+          label: '1º (Campeão Chave Ouro)',
+          isTitle: true,
+          prize: Math.round(tour.prizePool * 0.45),
+        });
+      }
+      const goldRunner =
+        arg.goldRunnerUpId ??
+        (goldFinal && goldFinal.winnerId
+          ? goldFinal.winnerId === goldFinal.teamAId
+            ? goldFinal.teamBId
+            : goldFinal.teamAId
+          : null);
+      if (goldRunner && !placements.has(goldRunner)) {
+        placements.set(goldRunner, {
+          placement: 2,
+          label: '2º (Vice Chave Ouro)',
+          isTitle: false,
+          prize: Math.round(tour.prizePool * 0.22),
+        });
+      }
+      for (const tid of goldSfLosers) {
+        if (!placements.has(tid)) {
+          placements.set(tid, {
+            placement: 3,
+            label: '3º–4º (Semifinal Ouro)',
+            isTitle: false,
+            prize: Math.round(tour.prizePool * 0.09),
+          });
+        }
+      }
+      for (const tid of goldQfLosers) {
+        if (!placements.has(tid)) {
+          placements.set(tid, {
+            placement: 5,
+            label: '5º–8º (Quartas Ouro)',
+            isTitle: false,
+            prize: Math.round(tour.prizePool * 0.02),
+          });
+        }
+      }
+      if (arg.silverChampionId && !placements.has(arg.silverChampionId)) {
+        placements.set(arg.silverChampionId, {
+          placement: 9,
+          label: '9º (Campeão Sobrevivência)',
+          isTitle: false,
+          prize: Math.round(tour.prizePool * 0.07),
+        });
+      }
+      if (silverRunnerUp && !placements.has(silverRunnerUp)) {
+        placements.set(silverRunnerUp, {
+          placement: 10,
+          label: '10º (Final Sobrevivência)',
+          isTitle: false,
+          prize: 0,
+        });
+      }
+      const allSortedZones = [...this.sortArgentineZoneRows(arg.zoneA), ...this.sortArgentineZoneRows(arg.zoneB)].sort(
+        (a, b) => b.points - a.points || b.regWins - a.regWins || (b.roundsWon - b.roundsLost) - (a.roundsWon - a.roundsLost)
+      );
+      allSortedZones.forEach((row, idx) => {
+        if (!placements.has(row.teamId)) {
+          placements.set(row.teamId, {
+            placement: Math.max(11, idx + 1),
+            label: `Chave Prata (${row.points} pts)`,
+            isTitle: false,
+            prize: 0,
+          });
+        }
+      });
+    } else if (tour.tier === 'Divisão' && tour.divisionFilter) {
       const divTeams = tour.participantIds
         .map((id) => this.world.teams[id])
         .filter((t): t is Team => Boolean(t))
@@ -3489,6 +3745,410 @@ export class CSWorldEngine {
     tour.brackets.push({ name: `Suíça R${tour.swissRound}`, matchIds });
   }
 
+  private sortArgentineZoneRows(rows: ArgentineZoneRow[]): ArgentineZoneRow[] {
+    return [...rows].sort((a, b) => {
+      if (b.points !== a.points) return b.points - a.points;
+      if (b.regWins !== a.regWins) return b.regWins - a.regWins;
+      const rdA = a.roundsWon - a.roundsLost;
+      const rdB = b.roundsWon - b.roundsLost;
+      if (rdB !== rdA) return rdB - rdA;
+      const vrsA = this.world.teams[a.teamId]?.vrsPoints ?? 0;
+      const vrsB = this.world.teams[b.teamId]?.vrsPoints ?? 0;
+      return vrsB - vrsA;
+    });
+  }
+
+  private buildArgentineZonePairs(zoneIds: string[], roundNum: number): [string, string][] {
+    // Standard Circle Method for 8 teams (7 unique rounds, every team plays every other team once)
+    const n = zoneIds.length;
+    if (n < 2) return [];
+    const fixed = zoneIds[0];
+    const rotating = zoneIds.slice(1);
+    const shift = (roundNum - 1) % rotating.length;
+    const rotated = [...rotating.slice(shift), ...rotating.slice(0, shift)];
+    const arr = [fixed, ...rotated];
+    const pairs: [string, string][] = [];
+    for (let i = 0; i < Math.floor(n / 2); i++) {
+      pairs.push([arr[i], arr[n - 1 - i]]);
+    }
+    return pairs;
+  }
+
+  private spawnArgentineZoneRound(tour: Tournament, roundNum: number, scheduledAt: number) {
+    const arg = tour.argentineStage;
+    if (!arg) return;
+    arg.currentRound = roundNum;
+    const matchIds: string[] = [];
+
+    if (roundNum <= 7) {
+      const pairsA = this.buildArgentineZonePairs(arg.zoneAIds, roundNum);
+      const pairsB = this.buildArgentineZonePairs(arg.zoneBIds, roundNum);
+      for (const [teamAId, teamBId] of pairsA) {
+        const m = this.buildMatchObject({
+          tournamentId: tour.id,
+          tournamentName: tour.name,
+          tournamentTier: tour.tier,
+          stageLabel: `Zona A · Rodada ${roundNum}`,
+          format: 'MD1',
+          teamAId,
+          teamBId,
+          scheduledAt,
+        });
+        this.world.matches[m.id] = m;
+        matchIds.push(m.id);
+      }
+      for (const [teamAId, teamBId] of pairsB) {
+        const m = this.buildMatchObject({
+          tournamentId: tour.id,
+          tournamentName: tour.name,
+          tournamentTier: tour.tier,
+          stageLabel: `Zona B · Rodada ${roundNum}`,
+          format: 'MD1',
+          teamAId,
+          teamBId,
+          scheduledAt,
+        });
+        this.world.matches[m.id] = m;
+        matchIds.push(m.id);
+      }
+      tour.brackets.push({ name: `Rodada ${roundNum} (Zonas A & B)`, matchIds });
+    } else {
+      // Round 8: Rodada de Clássicos Interzonais (1ºA x 1ºB ... 8ºA x 8ºB)
+      const sortedA = this.sortArgentineZoneRows(arg.zoneA);
+      const sortedB = this.sortArgentineZoneRows(arg.zoneB);
+      const pairCount = Math.min(sortedA.length, sortedB.length);
+      for (let i = 0; i < pairCount; i++) {
+        const m = this.buildMatchObject({
+          tournamentId: tour.id,
+          tournamentName: tour.name,
+          tournamentTier: tour.tier,
+          stageLabel: `R8 Clássico Interzonal (${i + 1}ºA × ${i + 1}ºB)`,
+          format: 'MD1',
+          teamAId: sortedA[i].teamId,
+          teamBId: sortedB[i].teamId,
+          scheduledAt,
+        });
+        m.isRivalry = true; // Clássico Interzonal carries extra VRS & hype!
+        this.world.matches[m.id] = m;
+        matchIds.push(m.id);
+      }
+      tour.brackets.push({ name: 'Rodada 8 · Clássicos Interzonais', matchIds });
+    }
+  }
+
+  private spawnArgentinePlayoffsRound(tour: Tournament, playoffRound: number, scheduledAt: number) {
+    const arg = tour.argentineStage;
+    if (!arg) return;
+    arg.phase = 'playoffs';
+    arg.playoffRound = playoffRound;
+    const matchIds: string[] = [];
+
+    if (playoffRound === 1) {
+      // Parallel Quarterfinals: Gold Bracket (Top 4 A x Top 4 B) + Silver Survival Bracket (5th-8th A x 5th-8th B)
+      const sortedA = this.sortArgentineZoneRows(arg.zoneA);
+      const sortedB = this.sortArgentineZoneRows(arg.zoneB);
+      if (sortedA.length < 8 || sortedB.length < 8) return;
+
+      const goldPairs: [string, string, string][] = [
+        [sortedA[0].teamId, sortedB[3].teamId, 'Chave Ouro · Quartas (1ºA × 4ºB)'],
+        [sortedB[1].teamId, sortedA[2].teamId, 'Chave Ouro · Quartas (2ºB × 3ºA)'],
+        [sortedB[0].teamId, sortedA[3].teamId, 'Chave Ouro · Quartas (1ºB × 4ºA)'],
+        [sortedA[1].teamId, sortedB[2].teamId, 'Chave Ouro · Quartas (2ºA × 3ºB)'],
+      ];
+      const silverPairs: [string, string, string][] = [
+        [sortedA[4].teamId, sortedB[7].teamId, 'Sobrevivência · Quartas (5ºA × 8ºB)'],
+        [sortedB[5].teamId, sortedA[6].teamId, 'Sobrevivência · Quartas (6ºB × 7ºA)'],
+        [sortedB[4].teamId, sortedA[7].teamId, 'Sobrevivência · Quartas (5ºB × 8ºA)'],
+        [sortedA[5].teamId, sortedB[6].teamId, 'Sobrevivência · Quartas (6ºA × 7ºB)'],
+      ];
+
+      arg.goldBracketMatchIds.qf = [];
+      for (const [aId, bId, label] of goldPairs) {
+        const m = this.buildMatchObject({
+          tournamentId: tour.id,
+          tournamentName: tour.name,
+          tournamentTier: tour.tier,
+          stageLabel: label,
+          format: 'MD1',
+          teamAId: aId,
+          teamBId: bId,
+          scheduledAt,
+        });
+        this.world.matches[m.id] = m;
+        arg.goldBracketMatchIds.qf.push(m.id);
+        matchIds.push(m.id);
+      }
+
+      arg.silverBracketMatchIds.qf = [];
+      for (const [aId, bId, label] of silverPairs) {
+        const m = this.buildMatchObject({
+          tournamentId: tour.id,
+          tournamentName: tour.name,
+          tournamentTier: tour.tier,
+          stageLabel: label,
+          format: 'MD1',
+          teamAId: aId,
+          teamBId: bId,
+          scheduledAt,
+        });
+        this.world.matches[m.id] = m;
+        arg.silverBracketMatchIds.qf.push(m.id);
+        matchIds.push(m.id);
+      }
+
+      tour.brackets.push({ name: 'Playoffs · Quartas (Ouro & Prata)', matchIds });
+    } else if (playoffRound === 2) {
+      const goldWinners = arg.goldBracketMatchIds.qf
+        .map((id) => this.world.matches[id]?.winnerId)
+        .filter((id): id is string => Boolean(id));
+      const silverWinners = arg.silverBracketMatchIds.qf
+        .map((id) => this.world.matches[id]?.winnerId)
+        .filter((id): id is string => Boolean(id));
+
+      arg.goldBracketMatchIds.sf = [];
+      for (let i = 0; i + 1 < goldWinners.length; i += 2) {
+        const m = this.buildMatchObject({
+          tournamentId: tour.id,
+          tournamentName: tour.name,
+          tournamentTier: tour.tier,
+          stageLabel: `Chave Ouro · Semifinal ${i / 2 + 1}`,
+          format: 'MD1',
+          teamAId: goldWinners[i],
+          teamBId: goldWinners[i + 1],
+          scheduledAt,
+        });
+        this.world.matches[m.id] = m;
+        arg.goldBracketMatchIds.sf.push(m.id);
+        matchIds.push(m.id);
+      }
+
+      arg.silverBracketMatchIds.sf = [];
+      for (let i = 0; i + 1 < silverWinners.length; i += 2) {
+        const m = this.buildMatchObject({
+          tournamentId: tour.id,
+          tournamentName: tour.name,
+          tournamentTier: tour.tier,
+          stageLabel: `Sobrevivência · Semifinal ${i / 2 + 1}`,
+          format: 'MD1',
+          teamAId: silverWinners[i],
+          teamBId: silverWinners[i + 1],
+          scheduledAt,
+        });
+        this.world.matches[m.id] = m;
+        arg.silverBracketMatchIds.sf.push(m.id);
+        matchIds.push(m.id);
+      }
+
+      tour.brackets.push({ name: 'Playoffs · Semifinais (Ouro & Prata)', matchIds });
+    } else if (playoffRound === 3) {
+      const goldFinalists = arg.goldBracketMatchIds.sf
+        .map((id) => this.world.matches[id]?.winnerId)
+        .filter((id): id is string => Boolean(id));
+      const silverFinalists = arg.silverBracketMatchIds.sf
+        .map((id) => this.world.matches[id]?.winnerId)
+        .filter((id): id is string => Boolean(id));
+
+      if (goldFinalists.length >= 2) {
+        const gf = this.buildMatchObject({
+          tournamentId: tour.id,
+          tournamentName: tour.name,
+          tournamentTier: tour.tier,
+          stageLabel: 'Grande Final · Chave Ouro (MD3)',
+          format: 'MD3',
+          teamAId: goldFinalists[0],
+          teamBId: goldFinalists[1],
+          scheduledAt,
+        });
+        this.world.matches[gf.id] = gf;
+        arg.goldBracketMatchIds.final = gf.id;
+        matchIds.push(gf.id);
+      }
+
+      if (silverFinalists.length >= 2) {
+        const sf = this.buildMatchObject({
+          tournamentId: tour.id,
+          tournamentName: tour.name,
+          tournamentTier: tour.tier,
+          stageLabel: 'Final da Sobrevivência · Chave Prata',
+          format: 'MD1',
+          teamAId: silverFinalists[0],
+          teamBId: silverFinalists[1],
+          scheduledAt,
+        });
+        this.world.matches[sf.id] = sf;
+        arg.silverBracketMatchIds.final = sf.id;
+        matchIds.push(sf.id);
+      }
+
+      tour.brackets.push({ name: 'Finais da Etapa (Ouro MD3 & Prata)', matchIds });
+    }
+  }
+
+  private advanceArgentineTournament(tour: Tournament, match: Match, now: number) {
+    const arg = tour.argentineStage;
+    if (!arg || !match.winnerId) return;
+
+    if (arg.phase === 'zones') {
+      // Overtime 3 / 2 / 1 / 0 Scoring into both Zone Table AND Accumulated Division Table
+      const wentToOt = match.maps.some((m) => m.overtimeCount > 0);
+      const totalRoundsA = match.maps.reduce((s, m) => s + m.scoreA, 0);
+      const totalRoundsB = match.maps.reduce((s, m) => s + m.scoreB, 0);
+      const aWon = match.winnerId === match.teamAId;
+      const ptsA = aWon ? (wentToOt ? 2 : 3) : wentToOt ? 1 : 0;
+      const ptsB = !aWon ? (wentToOt ? 2 : 3) : wentToOt ? 1 : 0;
+
+      const applyZoneRow = (teamId: string, won: boolean, pts: number, rw: number, rl: number) => {
+        const row =
+          arg.zoneA.find((r) => r.teamId === teamId) ?? arg.zoneB.find((r) => r.teamId === teamId);
+        if (row) {
+          row.played += 1;
+          row.points += pts;
+          if (won) {
+            if (wentToOt) row.otWins += 1;
+            else row.regWins += 1;
+          } else {
+            if (wentToOt) row.otLosses += 1;
+            else row.regLosses += 1;
+          }
+          row.roundsWon += rw;
+          row.roundsLost += rl;
+        }
+
+        const team = this.world.teams[teamId];
+        if (team) {
+          team.divisionPlayed += 1;
+          team.divisionPoints += pts;
+          team.divisionRoundsWon += rw;
+          team.divisionRoundsLost += rl;
+          if (won) {
+            team.divisionWins += 1;
+            if (wentToOt) team.divisionOtWins = (team.divisionOtWins ?? 0) + 1;
+            else team.divisionRegWins = (team.divisionRegWins ?? 0) + 1;
+          } else {
+            team.divisionLosses += 1;
+            if (wentToOt) team.divisionOtLosses = (team.divisionOtLosses ?? 0) + 1;
+          }
+        }
+      };
+
+      applyZoneRow(match.teamAId, aWon, ptsA, totalRoundsA, totalRoundsB);
+      applyZoneRow(match.teamBId, !aWon, ptsB, totalRoundsB, totalRoundsA);
+      arg.zoneA = this.sortArgentineZoneRows(arg.zoneA);
+      arg.zoneB = this.sortArgentineZoneRows(arg.zoneB);
+
+      const latestBracket = tour.brackets[tour.brackets.length - 1];
+      const roundDone = latestBracket?.matchIds.every(
+        (id) => this.world.matches[id]?.status === 'finished'
+      );
+      if (!roundDone) return;
+
+      if (arg.currentRound < arg.totalZoneRounds) {
+        this.spawnArgentineZoneRound(tour, arg.currentRound + 1, now + getInterRoundDelayMs(tour.tier, false));
+      } else {
+        // Zone phase completed -> launch Parallel Gold & Silver Playoffs (all 16 teams play!)
+        this.spawnArgentinePlayoffsRound(tour, 1, now + getInterRoundDelayMs(tour.tier, true));
+      }
+      return;
+    }
+
+    if (arg.phase === 'playoffs') {
+      const latestBracket = tour.brackets[tour.brackets.length - 1];
+      const roundDone = latestBracket?.matchIds.every(
+        (id) => this.world.matches[id]?.status === 'finished'
+      );
+      if (!roundDone) return;
+
+      if (arg.playoffRound < 3) {
+        this.spawnArgentinePlayoffsRound(tour, arg.playoffRound + 1, now + getInterRoundDelayMs(tour.tier, true));
+      } else {
+        this.crownArgentineStage(tour, now);
+      }
+    }
+  }
+
+  private crownArgentineStage(tour: Tournament, now: number) {
+    const arg = tour.argentineStage;
+    if (!arg) return;
+    arg.phase = 'finished';
+    tour.status = 'finished';
+    tour.finishedAt = now;
+
+    const goldFinal = arg.goldBracketMatchIds.final ? this.world.matches[arg.goldBracketMatchIds.final] : null;
+    const silverFinal = arg.silverBracketMatchIds.final ? this.world.matches[arg.silverBracketMatchIds.final] : null;
+
+    const goldChampId = goldFinal?.winnerId ?? this.sortArgentineZoneRows(arg.zoneA)[0]?.teamId ?? null;
+    const goldRunnerId =
+      goldFinal && goldFinal.winnerId
+        ? goldFinal.winnerId === goldFinal.teamAId
+          ? goldFinal.teamBId
+          : goldFinal.teamAId
+        : null;
+    const silverChampId = silverFinal?.winnerId ?? null;
+    const silverRunnerId =
+      silverFinal && silverFinal.winnerId
+        ? silverFinal.winnerId === silverFinal.teamAId
+          ? silverFinal.teamBId
+          : silverFinal.teamAId
+        : null;
+
+    arg.goldChampionId = goldChampId;
+    arg.goldRunnerUpId = goldRunnerId;
+    arg.silverChampionId = silverChampId;
+    tour.winnerId = goldChampId;
+
+    const div = tour.divisionFilter ?? 5;
+    const vrsScale = div === 1 ? 1.0 : div === 2 ? 0.8 : div === 3 ? 0.62 : div === 4 ? 0.48 : 0.38;
+
+    const goldSfLosers = arg.goldBracketMatchIds.sf
+      .map((id) => this.world.matches[id])
+      .filter((m): m is Match => Boolean(m && m.winnerId))
+      .map((m) => (m.winnerId === m.teamAId ? m.teamBId : m.teamAId));
+    const goldQfLosers = arg.goldBracketMatchIds.qf
+      .map((id) => this.world.matches[id])
+      .filter((m): m is Match => Boolean(m && m.winnerId))
+      .map((m) => (m.winnerId === m.teamAId ? m.teamBId : m.teamAId));
+
+    // Top 4 of each Zone (Gold Bracket 8 clubs) receive strong Division Table & Global/Regional VRS points!
+    const awardTeam = (teamId: string | null, divPts: number, vrsBonus: number, cashPrize: number, isTitle = false) => {
+      if (!teamId) return;
+      const t = this.world.teams[teamId];
+      if (!t) return;
+      t.divisionPoints += divPts;
+      t.vrsPoints += Math.round(vrsBonus * vrsScale);
+      t.cash += cashPrize;
+      if (isTitle) {
+        t.titlesWon += 1;
+        t.poorTournamentsStreak = 0;
+        const fanSurge = div === 1 ? 3000 : div === 2 ? 2100 : div === 3 ? 1500 : 1000;
+        t.fanbase = Math.min(2_500_000, (t.fanbase ?? 2000) + fanSurge);
+      }
+    };
+
+    awardTeam(goldChampId, 12, 48, Math.round(tour.prizePool * 0.45), true);
+    awardTeam(goldRunnerId, 8, 28, Math.round(tour.prizePool * 0.22));
+    for (const id of goldSfLosers) awardTeam(id, 5, 16, Math.round(tour.prizePool * 0.09));
+    for (const id of goldQfLosers) awardTeam(id, 3, 9, Math.round(tour.prizePool * 0.02));
+
+    // Silver Survival Bracket awards crucial Division Table escape points + survival prize
+    awardTeam(silverChampId, 3, 4, Math.round(tour.prizePool * 0.07));
+    awardTeam(silverRunnerId, 1, 0, 0);
+
+    this.recomputeVrsRanks();
+    this.recordTournamentPlacements(tour, now, false);
+
+    const champ = goldChampId ? this.world.teams[goldChampId] : null;
+    const silverChamp = silverChampId ? this.world.teams[silverChampId] : null;
+    if (champ) {
+      this.pushNews(
+        'RANKING',
+        `${champ.name} conquista ${tour.name} na Chave Ouro!`,
+        `Com título na Final MD3, [${champ.tag}] soma +12 pts na tabela da Divisão ${div}, fatura $${Math.round(tour.prizePool * 0.45).toLocaleString('pt-BR')} e avança no VRS (#${champ.vrsRank}).${silverChamp ? ` Na Chave Prata (Sobrevivência), [${silverChamp.tag}] venceu e garantiu +3 pts vitais contra o Relegation.` : ''}`,
+        silverChamp ? [champ.id, silverChamp.id] : [champ.id],
+        now
+      );
+    }
+  }
+
   private spawnSingleDivisionCycle(
     div: number,
     now: number,
@@ -3514,67 +4174,78 @@ export class CSWorldEngine {
     const [groupA, groupB] = this.splitDivisionTeamsFreshly(divTeams, divState.lastGroupAIds);
     divState.lastGroupAIds = groupA.map((t) => t.id);
 
-    const groups = [groupA, groupB];
-    const spawned: Tournament[] = [];
-
-    groups.forEach((group, gIdx) => {
-      const cityIdx = ((cycleNum - 1) * 2 + gIdx) % cfg.cities.length;
-      const cityName = cfg.cities[cityIdx];
-      const orderedByVrs = [...group].sort((a, b) => a.vrsRank - b.vrsRank);
-      const tourId = uid(`${cfg.tier.toLowerCase()}_c${cycleNum}_${gIdx}`);
-
-      const tour: Tournament = {
-        id: tourId,
-        name: `${cfg.tier} ${cityName} #${cycleNum}`,
-        tier: cfg.tier,
-        format: 'SwissKnockout',
-        matchFormat: 'MD3',
-        status: startNow ? 'live' : 'upcoming',
-        divisionFilter: div,
-        cycleNumber: cycleNum,
-        maxTeams: 8,
-        prizePool: cfg.prizePool,
-        scheduledAt,
-        startedAt: startNow ? scheduledAt : null,
-        finishedAt: null,
-        participantIds: orderedByVrs.map((t) => t.id),
-        swissTable: orderedByVrs.map((t) => ({
-          teamId: t.id,
-          wins: 0,
-          losses: 0,
-          roundDiff: 0,
-          eliminated: false,
-          qualified: false,
-        })),
-        swissRound: 0,
-        winsToQualify: 2,
-        lossesToEliminate: 2,
-        hasDoubleElim: false,
-        bracketSlots: this.initTop4PlayoffSlots(),
-        brackets: [],
-        winnerId: null,
-        description: cfg.description,
-      };
-
-      if (startNow) {
-        this.spawnNextSwissRound(tour, scheduledAt);
-      }
-      this.world.tournaments[tourId] = tour;
-      spawned.push(tour);
+    const zoneAIds = groupA.map((t) => t.id);
+    const zoneBIds = groupB.map((t) => t.id);
+    const makeZoneRow = (teamId: string): ArgentineZoneRow => ({
+      teamId,
+      played: 0,
+      points: 0,
+      regWins: 0,
+      otWins: 0,
+      otLosses: 0,
+      regLosses: 0,
+      roundsWon: 0,
+      roundsLost: 0,
     });
 
-    if (spawned.length === 2 && !startNow && !suppressNews) {
+    const cityName = cfg.cities[(cycleNum - 1) % cfg.cities.length];
+    const tourId = uid(`${cfg.tier.toLowerCase()}_arg_d${div}_c${cycleNum}`);
+    const argentineStage: ArgentineStageState = {
+      phase: 'zones',
+      currentRound: 0,
+      totalZoneRounds: 8,
+      zoneAIds,
+      zoneBIds,
+      zoneA: zoneAIds.map(makeZoneRow),
+      zoneB: zoneBIds.map(makeZoneRow),
+      playoffRound: 0,
+      goldBracketMatchIds: { qf: [], sf: [], final: null },
+      silverBracketMatchIds: { qf: [], sf: [], final: null },
+      goldChampionId: null,
+      goldRunnerUpId: null,
+      silverChampionId: null,
+    };
+
+    const tour: Tournament = {
+      id: tourId,
+      name: `${cfg.tier} ${cityName} · Etapa #${cycleNum}`,
+      tier: cfg.tier,
+      format: 'Argentino',
+      matchFormat: 'MD1',
+      status: startNow ? 'live' : 'upcoming',
+      divisionFilter: div,
+      cycleNumber: cycleNum,
+      maxTeams: 16,
+      prizePool: cfg.prizePool,
+      scheduledAt,
+      startedAt: startNow ? scheduledAt : null,
+      finishedAt: null,
+      participantIds: [...zoneAIds, ...zoneBIds],
+      swissTable: [],
+      swissRound: 0,
+      argentineStage,
+      brackets: [],
+      winnerId: null,
+      description: cfg.description,
+    };
+
+    if (startNow) {
+      this.spawnArgentineZoneRound(tour, 1, scheduledAt);
+    }
+    this.world.tournaments[tourId] = tour;
+
+    if (!startNow && !suppressNews) {
       this.pushNews(
         'TEMPORADA',
-        `Divisão ${div} · Ciclo #${cycleNum} sorteado: ${spawned[0].name} e ${spawned[1].name}`,
-        `Os 16 clubes da Divisão ${div} foram reembaralhados em 2 campeonatos simultâneos de 8 equipes (Fase Suíça 2V/2D + Playoffs MD3).`,
+        `Divisão ${div} · Etapa #${cycleNum} (${tour.name}) sorteada em Zona A & Zona B!`,
+        `Os 16 clubes da Divisão ${div} foram reembaralhados em 2 zonas de 8 equipes (7 rodadas + Clássicos Interzonais com pontuação OT 3/2/1/0 + Playoffs Ouro & Prata).`,
         [],
         now
       );
     }
 
     this.syncLegacyCircuitSummary();
-    return spawned;
+    return [tour];
   }
 
   private spawnDivisionCircuitCycle(now: number, startNow: boolean) {
@@ -3588,8 +4259,8 @@ export class CSWorldEngine {
       const maxCycle = this.world.circuitCycleNumber ?? 1;
       this.pushNews(
         'TEMPORADA',
-        `Ciclo #${maxCycle} aberto nas 5 Divisões (${spawned.length} campeonatos sincronizados)`,
-        'Todas as organizações já receberam novos adversários na Fase Suíça (2V/2D) rumo aos Playoffs MD3.',
+        `Etapa #${maxCycle} aberta nas 5 Divisões (${spawned.length} campeonatos Estilo Argentino)`,
+        'Todas as organizações foram sorteadas em Zona A e Zona B (8 rodadas com pontuação OT 3/2/1/0 + Playoffs Paralelos Ouro & Prata).',
         [],
         now
       );
@@ -4011,6 +4682,8 @@ export class CSWorldEngine {
           }
         } else if (tour.format === 'SwissKnockout' && tour.brackets.length === 0) {
           this.spawnNextSwissRound(tour, now);
+        } else if (tour.format === 'Argentino' && tour.brackets.length === 0) {
+          this.spawnArgentineZoneRound(tour, 1, now);
         }
         if (!tour.cycleNumber || tour.tier === 'Major' || tour.tier === 'RMR' || tour.tier === 'Masters') {
           this.pushNews(
@@ -4106,7 +4779,59 @@ export class CSWorldEngine {
     }
   }
 
+  private autoRotateTeamSquad(teamId: string, now: number) {
+    const team = this.world.teams[teamId];
+    if (!team || team.isHuman) return;
+    const roster = Object.values(this.world.players).filter((p) => p.teamId === teamId);
+    if (roster.length <= 5) return;
+
+    const isInjured = (p: Player) => Boolean(p.injury && p.injury.recoveryAt > now);
+    const effectivePower = (p: Player) =>
+      p.overall - (isInjured(p) ? 18 : 0) - Math.max(0, p.fatigue - 38) * 0.38;
+
+    let starters = roster.filter((p) => p.isStarter);
+    let bench = roster.filter((p) => !p.isStarter);
+
+    // Ensure exactly 5 starters first
+    while (starters.length < 5 && bench.length > 0) {
+      bench.sort((a, b) => effectivePower(b) - effectivePower(a));
+      const promote = bench.shift()!;
+      promote.isStarter = true;
+      starters.push(promote);
+    }
+    while (starters.length > 5) {
+      starters.sort((a, b) => effectivePower(a) - effectivePower(b));
+      const demote = starters.shift()!;
+      demote.isStarter = false;
+      bench.push(demote);
+    }
+
+    // Rotate out injured or fatigued (>= 52%) starters with fresher bench players
+    for (const st of [...starters]) {
+      const needsRest = isInjured(st) || st.fatigue >= 52;
+      const candidates = bench
+        .filter((b) => !isInjured(b))
+        .sort((a, b) => effectivePower(b) - effectivePower(a));
+      const bestBench = candidates[0];
+      if (!bestBench) break;
+
+      const shouldSwapForRest = needsRest && bestBench.fatigue <= st.fatigue - 10;
+      const shouldRestoreStar =
+        !needsRest && bestBench.fatigue < 34 && bestBench.overall >= st.overall + 3;
+
+      if (shouldSwapForRest || shouldRestoreStar) {
+        st.isStarter = false;
+        bestBench.isStarter = true;
+        starters = starters.filter((p) => p.id !== st.id).concat(bestBench);
+        bench = bench.filter((p) => p.id !== bestBench.id).concat(st);
+      }
+    }
+  }
+
   private kickoffScheduledMatch(match: Match, now: number) {
+    // AI clubs automatically rotate fatigued/injured starters before kickoff using their 10-man squad!
+    this.autoRotateTeamSquad(match.teamAId, now);
+    this.autoRotateTeamSquad(match.teamBId, now);
     this.syncMatchPlayerStats(match);
     match.status = 'live';
     match.startedAt = now;
@@ -4323,24 +5048,21 @@ export class CSWorldEngine {
     if (!this.world.auctions) this.world.auctions = [];
     const active = this.world.auctions.filter((a) => a.status === 'active' && a.endsAt > now);
     while (active.length < 3) {
-      const hasSuperstar = active.some((a) => a.player.overall >= 88);
+      const hasSuperstar = active.some((a) => a.player.overall >= 88 || a.player.isWonderkid);
       const isSuperstarSlot = !hasSuperstar;
+      const isWonderkidAuction = isSuperstarSlot && Math.random() < 0.35;
       const star = createPlayer({
-        baseOvr: isSuperstarSlot ? randInt(88, 94) : randInt(81, 88),
+        baseOvr: isWonderkidAuction ? randInt(85, 90) : isSuperstarSlot ? randInt(88, 94) : randInt(80, 87),
         role: pick(ROLES),
         teamId: null,
         isStarter: false,
-        age: isSuperstarSlot ? randInt(18, 24) : randInt(19, 26),
+        isWonderkid: isWonderkidAuction,
+        age: isWonderkidAuction ? randInt(17, 19) : isSuperstarSlot ? randInt(19, 24) : randInt(19, 26),
       });
       star.gear = createDefaultGear(isSuperstarSlot ? 92 : 86);
-      const isMillionaireStar = isSuperstarSlot || star.overall >= 88;
-      if (isMillionaireStar) {
-        const floor = star.overall >= 91 ? 1_650_000 : star.overall >= 89 ? 1_250_000 : 950_000;
-        star.marketValue = Math.max(star.marketValue, randInt(floor, floor + 850_000));
-        star.buyoutClause = computeBuyoutClause(star);
-      }
+      const isMillionaireStar = isSuperstarSlot || star.overall >= 88 || Boolean(star.isWonderkid);
       const startBid = isMillionaireStar
-        ? Math.round((star.marketValue * 0.78) / 5000) * 5000
+        ? Math.round((star.marketValue * 0.72) / 10000) * 10000
         : Math.round((star.marketValue * 0.74) / 1000) * 1000;
       const auc: PlayerAuction = {
         id: uid('auc'),
@@ -4359,8 +5081,10 @@ export class CSWorldEngine {
       if (isSuperstarSlot) {
         this.pushNews(
           'MERCADO',
-          `LEILÃO MILIONÁRIO ABERTO: ${star.nickname} (${star.overall} OVR · ${star.role}) vai a martelo!`,
-          `Lance inicial de $${startBid.toLocaleString('pt-BR')}. Gigantes da elite e clubes com aporte milionário já monitoram o atleta.`,
+          isWonderkidAuction
+            ? `JOIA NO LEILÃO MILIONÁRIO: ${star.nickname} (${star.age} anos · ${star.overall} OVR · 5★)!`
+            : `LEILÃO MILIONÁRIO ABERTO: ${star.nickname} (${star.overall} OVR · ${star.role}) vai a martelo!`,
+          `Lance inicial de $${startBid.toLocaleString('pt-BR')} (valor estimado $${star.marketValue.toLocaleString('pt-BR')}). Gigantes da elite e clubes com aporte milionário já entram na briga!`,
           [],
           now
         );
@@ -4382,7 +5106,7 @@ export class CSWorldEngine {
           const roster = winnerTeam
             ? Object.values(this.world.players).filter((p) => p.teamId === winnerTeam.id)
             : [];
-          if (winnerTeam && winnerTeam.cash >= auc.currentBid && roster.length < 7) {
+          if (winnerTeam && winnerTeam.cash >= auc.currentBid && roster.length < MAX_ROSTER_SIZE) {
             winnerTeam.cash -= auc.currentBid;
             auc.player.teamId = winnerTeam.id;
             auc.player.isStarter = roster.filter((p) => p.isStarter).length < 5;
@@ -4616,6 +5340,9 @@ export class CSWorldEngine {
       if (sb.wins !== sa.wins) return sb.wins - sa.wins;
       if (sb.rd !== sa.rd) return sb.rd - sa.rd;
       if (b.divisionPoints !== a.divisionPoints) return b.divisionPoints - a.divisionPoints;
+      const regA = a.divisionRegWins ?? a.divisionWins;
+      const regB = b.divisionRegWins ?? b.divisionWins;
+      if (regB !== regA) return regB - regA;
       const divRdA = a.divisionRoundsWon - a.divisionRoundsLost;
       const divRdB = b.divisionRoundsWon - b.divisionRoundsLost;
       if (divRdB !== divRdA) return divRdB - divRdA;
@@ -4841,9 +5568,9 @@ export class CSWorldEngine {
         } else {
           target.isStarter = true;
         }
-        // Release excess bench if roster grew > 7
+        // Release excess bench if roster grew > MAX_ROSTER_SIZE
         const updatedRoster = Object.values(this.world.players).filter((p) => p.teamId === team.id);
-        if (updatedRoster.length > 7) {
+        if (updatedRoster.length > MAX_ROSTER_SIZE) {
           const excessBench = updatedRoster
             .filter((p) => !p.isStarter)
             .sort((a, b) => a.overall - b.overall)[0];
@@ -4992,17 +5719,28 @@ export class CSWorldEngine {
       }
     }
 
-    // 1b. Daily ApexCS Masters — 1x per day at 22:00 BRT (Top 16 VRS)
-    const mastersKey = `22:Masters`;
-    if (brt.hour === 22 && this.world.lastDailyCupDateKey[mastersKey] !== brt.dateKey) {
+    // 1b. Daily ApexCS Masters — 21:00 BRT on Day 3 (before 22:15 Regional Cups), 22:00 BRT on other days
+    const regDateKey =
+      typeof this.world.majorDirector.regionalCupsScheduledAt === 'number'
+        ? getBrtParts(this.world.majorDirector.regionalCupsScheduledAt).dateKey
+        : null;
+    const isRegionalCupsDay = Boolean(regDateKey && regDateKey === brt.dateKey);
+    const mastersTargetHour = isRegionalCupsDay ? 21 : 22;
+    const mastersKey = `Masters:${brt.dateKey}`;
+    if (
+      brt.hour === mastersTargetHour &&
+      this.world.lastDailyCupDateKey[mastersKey] !== brt.dateKey &&
+      this.world.lastDailyCupDateKey['22:Masters'] !== brt.dateKey
+    ) {
       this.world.lastDailyCupDateKey[mastersKey] = brt.dateKey;
+      this.world.lastDailyCupDateKey['22:Masters'] = brt.dateKey;
       const majorLiveOrSoon = Object.values(this.world.tournaments).some(
         (t) =>
           t.tier === 'Major' &&
           (t.status === 'live' || (t.status === 'upcoming' && t.scheduledAt - now <= 2 * 60 * 60 * 1000))
       );
       if (!majorLiveOrSoon) {
-        this.spawnShowdownOrMasters('Masters', now + 3 * 60 * 1000, false, 22);
+        this.spawnShowdownOrMasters('Masters', now + 3 * 60 * 1000, false, mastersTargetHour);
         this.dirty = true;
       }
     }
@@ -5138,18 +5876,18 @@ export class CSWorldEngine {
       const rounds = Math.random() < 0.45 ? 2 : 1;
       for (let r = 0; r < rounds; r++) {
         const auc = pick(activeAuctions);
-        const isSuperstar = auc.player.overall >= 88;
+        const isSuperstar = auc.player.overall >= 88 || Boolean(auc.player.isWonderkid);
         const maxWillingCap = isSuperstar
-          ? Math.max(2_200_000, Math.round(auc.player.marketValue * 2.85))
-          : Math.max(650_000, Math.round(auc.player.marketValue * 1.95));
+          ? Math.max(3_200_000, Math.round(auc.player.marketValue * 1.95))
+          : Math.max(750_000, Math.round(auc.player.marketValue * 1.65));
         if (auc.minNextBid > maxWillingCap) continue;
 
         const eligibleBidders = aiTeams.filter((t) => {
           if (t.id === auc.highestBidderTeamId) return false;
           const rosterSize = Object.values(this.world.players).filter((p) => p.teamId === t.id).length;
-          if (rosterSize >= 7) return false;
+          if (rosterSize >= MAX_ROSTER_SIZE) return false;
           const hasBacking = Boolean(t.investorBacking) || Boolean(t.promotedAt && now - t.promotedAt < 24 * 60 * 60 * 1000);
-          const cashBuffer = hasBacking || t.division <= 2 ? 1.08 : 1.3;
+          const cashBuffer = hasBacking || t.division <= 2 ? 1.05 : 1.25;
           return t.cash >= auc.minNextBid * cashBuffer;
         });
 
@@ -5425,59 +6163,143 @@ export class CSWorldEngine {
       }
     }
 
-    if (freeAgents.length === 0) return;
-
+    // 3. Competitive AI Transfer Market: Free Agents, Transfer-Listed Players & AI-to-AI Wonderkid Buyouts (up to 10-man squad!)
     const buyer =
-      recentlyPromotedAi.length > 0 && Math.random() < 0.45
+      investorBackedAi.length > 0 && Math.random() < 0.35
+        ? pick(investorBackedAi)
+        : recentlyPromotedAi.length > 0 && Math.random() < 0.35
         ? pick(recentlyPromotedAi)
         : pick(aiTeams);
     if (this.getRosterLockStatus(buyer.id, now).locked) return;
     const buyerPlayers = Object.values(this.world.players).filter((p) => p.teamId === buyer.id);
-    const isBuyerAmbitious = Boolean(buyer.promotedAt && now - buyer.promotedAt < 24 * 60 * 60 * 1000);
-    if (buyerPlayers.length < 7) {
-      const cashRatio = isBuyerAmbitious ? 0.65 : 0.45;
-      const minOvr = isBuyerAmbitious && buyer.division <= 2 ? 70 : 65;
-      const target = [...freeAgents]
-        .sort((a, b) => b.overall - a.overall)
-        .find((p) => p.marketValue <= buyer.cash * cashRatio && p.overall >= minOvr);
+    const isBuyerAmbitious =
+      Boolean(buyer.investorBacking) ||
+      buyer.division <= 2 ||
+      Boolean(buyer.promotedAt && now - buyer.promotedAt < 24 * 60 * 60 * 1000);
+
+    // 3a. Target hot Free Agents & Transfer-Listed Stars (higher OVR = fiercer bidding war!)
+    if (buyerPlayers.length < MAX_ROSTER_SIZE) {
+      const cashRatio = isBuyerAmbitious ? 0.72 : 0.48;
+      const minOvr = isBuyerAmbitious && buyer.division <= 2 ? 75 : 66;
+      const listedPlayers = Object.values(this.world.players).filter(
+        (p) =>
+          p.listedForTransfer &&
+          p.teamId !== null &&
+          p.teamId !== buyer.id &&
+          !this.getRosterLockStatus(p.teamId, now).locked
+      );
+      const marketPool = [...freeAgents, ...listedPlayers];
+      const target = marketPool
+        .filter((p) => {
+          const price = p.teamId ? p.askingPrice : p.marketValue;
+          if (price > buyer.cash * cashRatio) return false;
+          if (p.teamId) {
+            const sellerCount = Object.values(this.world.players).filter((x) => x.teamId === p.teamId).length;
+            if (sellerCount <= 5) return false;
+          }
+          return p.overall >= minOvr || Boolean(p.isWonderkid);
+        })
+        .sort((a, b) => Number(Boolean(b.isWonderkid)) * 4 + b.overall - (Number(Boolean(a.isWonderkid)) * 4 + a.overall))[0];
+
       if (target) {
-        buyer.cash -= target.marketValue;
+        const price = target.teamId ? target.askingPrice : target.marketValue;
+        const prevTeam = target.teamId ? this.world.teams[target.teamId] : null;
+        buyer.cash -= price;
+        if (prevTeam) {
+          prevTeam.cash += price;
+          if (prevTeam.isHuman) {
+            this.pushTeamNotification(
+              prevTeam.id,
+              {
+                category: 'market',
+                title: `Venda concluída: ${target.nickname} → [${buyer.tag}]`,
+                body: `${buyer.name} comprou seu jogador listado por $${price.toLocaleString('pt-BR')}!`,
+                actionTab: 'market',
+              },
+              now
+            );
+          }
+        }
         target.teamId = buyer.id;
+        target.listedForTransfer = false;
+        target.contractSeasonsLeft = randInt(2, 4);
+        target.buyoutClause = computeBuyoutClause(target);
         const starters = buyerPlayers.filter((p) => p.isStarter).sort((a, b) => a.overall - b.overall);
         if (starters.length < 5) {
           target.isStarter = true;
-        } else if (isBuyerAmbitious && target.overall >= starters[0].overall + 2) {
+        } else if (target.overall >= starters[0].overall + 2) {
           starters[0].isStarter = false;
-          starters[0].listedForTransfer = true;
-          starters[0].askingPrice = Math.round(starters[0].marketValue * 1.05);
           target.isStarter = true;
         } else {
           target.isStarter = false;
         }
-        target.listedForTransfer = false;
-        if (target.marketValue >= 38000) {
+        if (price >= 120_000 || target.isWonderkid) {
           this.pushNews(
             'MERCADO',
-            `${buyer.name} contrata ${target.nickname} por $${target.marketValue.toLocaleString('pt-BR')}`,
-            `O clube (#${buyer.vrsRank} VRS · Div. ${buyer.division}) reforça seu elenco com o ${target.role} de ${target.age} anos (${target.overall} OVR).`,
-            [buyer.id],
+            `${buyer.name} fecha com ${target.isWonderkid ? 'a joia ' : ''}${target.nickname} (${target.overall} OVR) por $${price.toLocaleString('pt-BR')}`,
+            `O clube (#${buyer.vrsRank} VRS · Div. ${buyer.division}) venceu a concorrência no mercado e reforçou seu elenco de rotatividade (${buyerPlayers.length + 1}/${MAX_ROSTER_SIZE}).`,
+            prevTeam ? [buyer.id, prevTeam.id] : [buyer.id],
             now
           );
         }
         this.dirty = true;
         return;
       }
+
+      // 3b. Rich / Investor-backed AI clubs occasionally activate Buyout Clause on AI Wonderkids or Tier-1 stars!
+      if (isBuyerAmbitious && buyer.cash >= 1_500_000 && Math.random() < 0.14) {
+        const buyoutTargets = Object.values(this.world.players)
+          .filter((p) => {
+            if (!p.teamId || p.teamId === buyer.id) return false;
+            const owner = this.world.teams[p.teamId];
+            if (!owner || owner.isHuman) return false;
+            const ownerRoster = Object.values(this.world.players).filter((x) => x.teamId === owner.id);
+            if (ownerRoster.length <= 6) return false;
+            const fee = p.buyoutClause ?? computeBuyoutClause(p);
+            return (p.isWonderkid || p.overall >= 84) && fee <= buyer.cash * 0.68;
+          })
+          .sort((a, b) => b.overall - a.overall);
+        const gem = buyoutTargets[0];
+        if (gem && gem.teamId) {
+          const seller = this.world.teams[gem.teamId];
+          const fee = gem.buyoutClause ?? computeBuyoutClause(gem);
+          if (seller && buyer.cash >= fee) {
+            buyer.cash -= fee;
+            seller.cash += Math.round(fee * 0.9);
+            gem.teamId = buyer.id;
+            gem.listedForTransfer = false;
+            gem.contractSeasonsLeft = 3;
+            gem.buyoutClause = computeBuyoutClause(gem);
+            const starters = buyerPlayers.filter((p) => p.isStarter).sort((a, b) => a.overall - b.overall);
+            if (starters.length >= 5 && gem.overall > starters[0].overall) {
+              starters[0].isStarter = false;
+              gem.isStarter = true;
+            } else {
+              gem.isStarter = starters.length < 5;
+            }
+            this.pushNews(
+              'MERCADO',
+              `BOMBA! ${buyer.name} paga multa de $${(fee / 1_000_000).toFixed(2)}M por ${gem.nickname}!`,
+              `[${buyer.tag}] ativou a cláusula rescisória junto à [${seller.tag}] e contratou o ${gem.role} (${gem.overall} OVR${gem.isWonderkid ? ' · JOIA DA BASE' : ''}).`,
+              [buyer.id, seller.id],
+              now
+            );
+            this.dirty = true;
+            return;
+          }
+        }
+      }
     }
 
     const bench = buyerPlayers.filter((p) => !p.isStarter && !p.listedForTransfer);
-    if (bench.length > 0 && Math.random() < 0.45) {
+    if (bench.length >= 3 && Math.random() < 0.35) {
       const p = pick(bench);
       p.listedForTransfer = true;
-      p.askingPrice = Math.round(p.marketValue * 1.1);
+      p.askingPrice = Math.round((p.marketValue * 1.12) / 1000) * 1000;
       this.dirty = true;
-    } else if (buyerPlayers.length > 6 && Math.random() < 0.25) {
-      const worst = [...buyerPlayers].sort((a, b) => a.overall - b.overall)[0];
-      if (worst && !worst.isStarter) {
+    } else if (buyerPlayers.length >= MAX_ROSTER_SIZE && Math.random() < 0.25) {
+      const worst = [...buyerPlayers].filter((p) => !p.isStarter).sort((a, b) => a.overall - b.overall)[0];
+      if (worst) {
         worst.teamId = null;
         worst.listedForTransfer = false;
         this.dirty = true;
@@ -5599,6 +6421,9 @@ export class CSWorldEngine {
       t.divisionPlayed = 0;
       t.divisionWins = 0;
       t.divisionLosses = 0;
+      t.divisionRegWins = 0;
+      t.divisionOtWins = 0;
+      t.divisionOtLosses = 0;
       t.divisionRoundsWon = 0;
       t.divisionRoundsLost = 0;
       t.weeklyMatchesPlayed = 0;
@@ -5686,15 +6511,11 @@ export class CSWorldEngine {
       invitedTeamIds: [],
     };
 
-    for (let div = 1; div <= 5; div++) {
-      this.createDivisionLeague(div, now);
-    }
-
     this.recomputeVrsRanks();
     this.pushNews(
       'TEMPORADA',
       `Temporada ${prevSeason} encerrada! ${div1Champ?.name ?? 'Campeão'} conquista a Divisão 1`,
-      `Promoções e rebaixamentos aplicados nas 5 divisões. A Temporada ${this.world.seasonNumber} já está no ar com novas tabelas de pontos corridos!`,
+      `Promoções e rebaixamentos aplicados nas 5 divisões. A Temporada ${this.world.seasonNumber} já está no ar com novas Etapas Estilo Argentino (Zona A & B)!`,
       div1Champ ? [div1Champ.id] : [],
       now
     );
@@ -5775,7 +6596,7 @@ export class CSWorldEngine {
       nextCircuitCycleAt: this.world.nextCircuitCycleAt ?? null,
       divisionCycles: this.getPublicDivisionCycles(),
       nextRelegationAt: getNextRelegationTimestamp(now),
-      nextMastersAt: getNextMastersTimestamp(now),
+      nextMastersAt: getNextMastersTimestamp(now, this.world.majorDirector.regionalCupsScheduledAt),
       majorDirector: this.world.majorDirector,
       teams: Object.values(this.world.teams).sort((a, b) => a.vrsRank - b.vrsRank),
       freeAgents,
@@ -6044,6 +6865,57 @@ export class CSWorldEngine {
     return { team, players: Object.values(this.world.players).filter((p) => p.teamId === team.id) };
   }
 
+  public autoRotateHumanLineup(ownerUid: string) {
+    const team = this.getHumanTeam(ownerUid);
+    const now = Date.now();
+    const roster = Object.values(this.world.players).filter((p) => p.teamId === team.id);
+    if (roster.length <= 5) {
+      throw new Error('Contrate reservas (até 10 jogadores no elenco) para usar a rotatividade automática.');
+    }
+
+    const isInjured = (p: Player) => Boolean(p.injury && p.injury.recoveryAt > now);
+    const effScore = (p: Player) =>
+      p.overall - (isInjured(p) ? 20 : 0) - Math.max(0, p.fatigue - 32) * 0.45;
+
+    let starters = roster.filter((p) => p.isStarter);
+    let bench = roster.filter((p) => !p.isStarter);
+    let swappedCount = 0;
+    const swappedNames: string[] = [];
+
+    for (const st of [...starters]) {
+      const needsRest = isInjured(st) || st.fatigue >= 50;
+      const freshCandidates = bench
+        .filter((b) => !isInjured(b))
+        .sort((a, b) => effScore(b) - effScore(a));
+      const bestBench = freshCandidates[0];
+      if (!bestBench) break;
+
+      const swapForRest = needsRest && bestBench.fatigue <= st.fatigue - 10;
+      const restoreFreshStar =
+        !needsRest && bestBench.fatigue < 35 && bestBench.overall >= st.overall + 3;
+
+      if (swapForRest || restoreFreshStar) {
+        st.isStarter = false;
+        bestBench.isStarter = true;
+        starters = starters.filter((p) => p.id !== st.id).concat(bestBench);
+        bench = bench.filter((p) => p.id !== bestBench.id).concat(st);
+        swappedCount += 1;
+        swappedNames.push(`${bestBench.nickname} ↔ ${st.nickname}`);
+      }
+    }
+
+    this.saveNow();
+    return {
+      team,
+      players: roster,
+      swappedCount,
+      summary:
+        swappedCount > 0
+          ? `Rotatividade aplicada (${swappedCount} troca${swappedCount > 1 ? 's' : ''}): ${swappedNames.join(', ')}.`
+          : 'Seus 5 titulares já estão descansados e otimizados para o próximo jogo.',
+    };
+  }
+
   private syncMatchPlayerStats(match: Match) {
     if (match.status !== 'scheduled') return;
     const playerStats: Record<string, PlayerMatchStat> = {};
@@ -6171,7 +7043,7 @@ export class CSWorldEngine {
           pl.attributes.gameSense = clamp(pl.attributes.gameSense + gain, 45, 99);
           pl.attributes.clutch = clamp(pl.attributes.clutch + (Math.random() < 0.5 || bootcampLvl >= 4 ? 1 : 0), 45, 99);
         }
-        pl.overall = computeOverall(pl.attributes);
+        refreshPlayerValuation(pl);
         const fatigueGain = Math.max(2, Math.round((mode === 'bootcamp' ? 10 : 5) * (1 - bioLvl * 0.1)));
         pl.fatigue = clamp(pl.fatigue + fatigueGain, 0, 100);
       }
@@ -6199,8 +7071,8 @@ export class CSWorldEngine {
     if (pl.teamId === team.id) throw new Error('Este atleta já pertence ao seu time.');
 
     const currentRoster = Object.values(this.world.players).filter((p) => p.teamId === team.id);
-    if (currentRoster.length >= 7) {
-      throw new Error('Limite máximo de 7 jogadores (5 titulares + 2 reservas) atingido.');
+    if (currentRoster.length >= MAX_ROSTER_SIZE) {
+      throw new Error(`Limite máximo de ${MAX_ROSTER_SIZE} jogadores (5 titulares + 5 reservas) atingido.`);
     }
 
     const price = pl.teamId ? pl.askingPrice : pl.marketValue;
@@ -6272,18 +7144,25 @@ export class CSWorldEngine {
     if (team.cash < cost) throw new Error('Caixa insuficiente para o programa de olheiros.');
     team.cash -= cost;
 
-    const baseOvr = (tier === 'elite' ? 66 : 58) + acadLvl * 2;
-    const prospects: Player[] = Array.from({ length: 3 }, () => {
+    const baseOvr = (tier === 'elite' ? 68 : 60) + acadLvl * 2;
+    const wonderkidChance =
+      tier === 'elite' ? Math.min(0.85, 0.42 + acadLvl * 0.08) : Math.min(0.34, 0.12 + acadLvl * 0.04);
+    let wonderkidSpawned = false;
+
+    const prospects: Player[] = Array.from({ length: 3 }, (_, idx) => {
+      const makeWonderkid = !wonderkidSpawned && idx === 0 && Math.random() < wonderkidChance;
+      if (makeWonderkid) wonderkidSpawned = true;
       const p = createPlayer({
-        baseOvr: baseOvr + randInt(-2, 4),
+        baseOvr: makeWonderkid ? clamp(76 + acadLvl * 2 + randInt(0, 4), 76, 86) : baseOvr + randInt(-2, 4),
         role: pick(ROLES),
         teamId: null,
         isStarter: false,
         isAcademy: true,
-        age: randInt(16, 18),
+        isWonderkid: makeWonderkid,
+        potentialOverride: makeWonderkid ? 5 : tier === 'elite' ? randInt(4, 5) : randInt(3, 5),
+        age: makeWonderkid ? randInt(16, 17) : randInt(16, 18),
       });
-      p.potential = tier === 'elite' ? randInt(4, 5) : randInt(3, 5);
-      p.salary = Math.round(p.salary * 0.45);
+      refreshPlayerValuation(p);
       return p;
     });
 
@@ -6296,8 +7175,8 @@ export class CSWorldEngine {
   public promoteAcademyProspect(ownerUid: string, prospectId: string) {
     const team = this.getHumanTeam(ownerUid);
     const currentRoster = Object.values(this.world.players).filter((p) => p.teamId === team.id);
-    if (currentRoster.length >= 7) {
-      throw new Error('Libere uma vaga no elenco (máximo 7 jogadores) antes de promover da base.');
+    if (currentRoster.length >= MAX_ROSTER_SIZE) {
+      throw new Error(`Libere uma vaga no elenco (máximo ${MAX_ROSTER_SIZE} jogadores) antes de promover da base.`);
     }
     const idx = team.academyPipeline.findIndex((p) => p.id === prospectId);
     if (idx === -1) throw new Error('Jovem promessa não encontrada na categoria de base.');
@@ -6305,7 +7184,17 @@ export class CSWorldEngine {
     prospect.teamId = team.id;
     prospect.isAcademy = false;
     prospect.isStarter = currentRoster.filter((p) => p.isStarter).length < 5;
+    prospect.contractSeasonsLeft = 4;
+    refreshPlayerValuation(prospect);
     this.world.players[prospect.id] = prospect;
+    if (prospect.isWonderkid) {
+      this.pushNews(
+        'MERCADO',
+        `JOIA DA BASE REVELADA! ${team.name} promove ${prospect.nickname} (${prospect.age} anos · ${prospect.overall} OVR · 5★)`,
+        `Avaliado em $${prospect.marketValue.toLocaleString('pt-BR')} (multa $${(prospect.buyoutClause ?? 0).toLocaleString('pt-BR')}), o jovem ${prospect.role} já chama atenção de investidores e gigantes da elite!`,
+        [team.id]
+      );
+    }
     this.saveNow();
     return { team, player: prospect };
   }
@@ -6611,7 +7500,7 @@ export class CSWorldEngine {
         pl.attributes.aim = clamp(pl.attributes.aim + 1, 45, 99);
         pl.attributes.gameSense = clamp(pl.attributes.gameSense + 1, 45, 99);
         pl.attributes.utility = clamp(pl.attributes.utility + 1, 45, 99);
-        pl.overall = computeOverall(pl.attributes);
+        refreshPlayerValuation(pl);
       });
     }
 
@@ -6627,8 +7516,8 @@ export class CSWorldEngine {
     if (lock.locked) throw new Error(lock.reason ?? 'Roster Lock ativo no momento.');
 
     const roster = Object.values(this.world.players).filter((p) => p.teamId === team.id);
-    if (roster.length >= 7) {
-      throw new Error('Limite máximo de 7 jogadores atingido. Libere uma vaga antes de dar lances.');
+    if (roster.length >= MAX_ROSTER_SIZE) {
+      throw new Error(`Limite máximo de ${MAX_ROSTER_SIZE} jogadores atingido. Libere uma vaga antes de dar lances.`);
     }
     const auc = (this.world.auctions ?? []).find((a) => a.id === auctionId);
     if (!auc || auc.status !== 'active' || now >= auc.endsAt) {
@@ -6930,8 +7819,7 @@ export class CSWorldEngine {
       changes.push('Atributos editados');
     }
 
-    pl.overall = computeOverall(pl.attributes);
-    pl.marketValue = Math.round(Math.pow(Math.max(1, pl.overall - 48), 2.35) * 42 + pl.potential * 2500);
+    refreshPlayerValuation(pl);
 
     if (params.heal) {
       pl.fatigue = 0;
@@ -6952,8 +7840,8 @@ export class CSWorldEngine {
         const targetRoster = Object.values(this.world.players).filter(
           (p) => p.teamId === target.id && p.id !== pl.id
         );
-        if (targetRoster.length >= 7) {
-          throw new Error(`${target.tag} já possui 7 jogadores. Dispense ou transfira um reserva antes.`);
+        if (targetRoster.length >= MAX_ROSTER_SIZE) {
+          throw new Error(`${target.tag} já possui ${MAX_ROSTER_SIZE} jogadores. Dispense ou transfira um reserva antes.`);
         }
         pl.teamId = target.id;
         pl.isStarter = targetRoster.filter((p) => p.isStarter).length < 5;
@@ -8010,8 +8898,8 @@ export class CSWorldEngine {
     }
 
     const buyerRoster = Object.values(this.world.players).filter((p) => p.teamId === buyer.id);
-    if (buyerRoster.length >= 7) {
-      throw new Error('Limite máximo de 7 jogadores no elenco atingido. Venda ou dispense um atleta antes.');
+    if (buyerRoster.length >= MAX_ROSTER_SIZE) {
+      throw new Error(`Limite máximo de ${MAX_ROSTER_SIZE} jogadores no elenco atingido. Venda ou dispense um atleta antes.`);
     }
 
     const sellerRoster = Object.values(this.world.players).filter((p) => p.teamId === seller.id);

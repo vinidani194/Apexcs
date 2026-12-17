@@ -19,6 +19,8 @@ export const OFFICIAL_MAPS: CSMap[] = [
 
 export type PlayerRole = 'IGL' | 'AWPer' | 'Entry' | 'Rifler' | 'Lurker';
 
+export const MAX_ROSTER_SIZE = 10;
+
 export type BuyType =
   | 'Pistol'
   | 'Eco'
@@ -324,6 +326,7 @@ export interface Player {
   listedForTransfer: boolean;
   askingPrice: number;
   isAcademy: boolean;
+  isWonderkid?: boolean;
   gear?: PlayerGear;
   personality?: PlayerPersonality;
   perks?: PlayerPerkId[];
@@ -596,6 +599,9 @@ export interface Team {
   divisionPlayed: number;
   divisionWins: number;
   divisionLosses: number;
+  divisionRegWins?: number;
+  divisionOtWins?: number;
+  divisionOtLosses?: number;
   divisionRoundsWon: number;
   divisionRoundsLost: number;
   vrsPoints: number;
@@ -766,7 +772,43 @@ export type TournamentTier =
   | 'Scrim'
   | 'Divisão';
 
-export type TournamentFormat = 'RoundRobin' | 'SwissKnockout' | 'DoubleElim' | 'Knockout';
+export type TournamentFormat = 'RoundRobin' | 'SwissKnockout' | 'DoubleElim' | 'Knockout' | 'Argentino';
+
+export interface ArgentineZoneRow {
+  teamId: string;
+  played: number;
+  points: number; // 3 = V Normal, 2 = V OT, 1 = D OT, 0 = D Normal
+  regWins: number;
+  otWins: number;
+  otLosses: number;
+  regLosses: number;
+  roundsWon: number;
+  roundsLost: number;
+}
+
+export interface ArgentineStageState {
+  phase: 'zones' | 'playoffs' | 'finished';
+  currentRound: number; // 1..8 (1..7 intra-zone + 8 Interzonal Clássicos)
+  totalZoneRounds: number; // 8
+  zoneAIds: string[];
+  zoneBIds: string[];
+  zoneA: ArgentineZoneRow[];
+  zoneB: ArgentineZoneRow[];
+  playoffRound: number; // 0 = none, 1 = Quartas (Ouro+Prata), 2 = Semis (Ouro+Prata), 3 = Finais (Ouro MD3 + Prata MD1)
+  goldBracketMatchIds: {
+    qf: string[];
+    sf: string[];
+    final: string | null;
+  };
+  silverBracketMatchIds: {
+    qf: string[];
+    sf: string[];
+    final: string | null;
+  };
+  goldChampionId: string | null;
+  goldRunnerUpId: string | null;
+  silverChampionId: string | null;
+}
 
 export interface SwissStanding {
   teamId: string;
@@ -817,6 +859,7 @@ export interface Tournament {
   lossesToEliminate?: number;
   hasDoubleElim?: boolean;
   bracketSlots?: BracketSlot[];
+  argentineStage?: ArgentineStageState | null;
   brackets: BracketRound[];
   winnerId: string | null;
   description: string;

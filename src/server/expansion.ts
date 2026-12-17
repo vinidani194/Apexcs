@@ -111,17 +111,98 @@ export function assignPlayerPersonalityAndPerks(params: {
   return { personality, perks };
 }
 
-export function computeBuyoutClause(player: Pick<Player, 'overall' | 'marketValue' | 'potential' | 'perks' | 'contractSeasonsLeft'>): number {
+export function calculatePlayerMarketValue(params: {
+  overall: number;
+  age: number;
+  potential: number;
+  perks?: PlayerPerkId[];
+  isWonderkid?: boolean;
+}): number {
+  const ovr = Math.max(50, Math.min(99, params.overall));
+
+  // Smooth exponential curve tied tightly to OVR tier:
+  // 65 -> ~$32k | 72 -> ~$80k | 78 -> ~$245k | 83 -> ~$700k
+  // 86 -> ~$1.45M | 88 -> ~$2.4M | 90 -> ~$4.1M | 92 -> ~$6.8M | 94 -> ~$10.6M
+  let baseValue: number;
+  if (ovr <= 74) {
+    baseValue = 16_000 * Math.pow(1.135, Math.max(0, ovr - 58));
+  } else if (ovr <= 83) {
+    const anchor74 = 16_000 * Math.pow(1.135, 16); // ~121k
+    baseValue = anchor74 * Math.pow(1.22, ovr - 74);
+  } else if (ovr <= 90) {
+    const anchor83 = 16_000 * Math.pow(1.135, 16) * Math.pow(1.22, 9); // ~725k
+    baseValue = anchor83 * Math.pow(1.28, ovr - 83);
+  } else {
+    const anchor90 =
+      16_000 * Math.pow(1.135, 16) * Math.pow(1.22, 9) * Math.pow(1.28, 7); // ~4.08M
+    baseValue = anchor90 * Math.pow(1.25, ovr - 90);
+  }
+
+  // Age & Potential multiplier
+  let ageFactor = 1.0;
+  if (params.age <= 18) ageFactor = 1.24;
+  else if (params.age <= 20) ageFactor = 1.16;
+  else if (params.age <= 23) ageFactor = 1.06;
+  else if (params.age >= 29) ageFactor = 0.84;
+  else if (params.age >= 27) ageFactor = 0.92;
+
+  const potFactor =
+    params.potential >= 5
+      ? 1.28
+      : params.potential === 4
+      ? 1.1
+      : params.potential === 3
+      ? 1.0
+      : 0.9;
+
+  // Wonderkid ("Joia da Base") generational valuation premium
+  let wonderkidFactor = 1.0;
+  if (params.isWonderkid) {
+    wonderkidFactor = params.age <= 21 ? 1.55 : 1.32;
+  } else if (params.age <= 19 && params.potential === 5 && ovr >= 76) {
+    wonderkidFactor = 1.28;
+  }
+
+  // Perks premium
+  const perks = params.perks ?? [];
+  let perkFactor = 1 + perks.length * 0.05;
+  if (perks.includes('prodigy')) perkFactor += 0.1;
+  if (perks.includes('lan_monster') || perks.includes('clutch_minister')) perkFactor += 0.06;
+
+  const raw = baseValue * ageFactor * potFactor * wonderkidFactor * perkFactor;
+  const roundingStep = raw >= 1_000_000 ? 25_000 : raw >= 200_000 ? 5_000 : 1_000;
+  return Math.max(15_000, Math.round(raw / roundingStep) * roundingStep);
+}
+
+export function calculatePlayerSalary(
+  marketValue: number,
+  overall: number,
+  isAcademy = false
+): number {
+  const baseWeekly =
+    overall >= 90
+      ? 16_000 + (overall - 90) * 3_500
+      : overall >= 84
+      ? 7_500 + (overall - 84) * 1_400
+      : overall >= 76
+      ? 2_800 + (overall - 76) * 550
+      : 900 + Math.max(0, overall - 60) * 115;
+  const valueShare = Math.min(22_000, Math.round(marketValue * 0.0022));
+  const raw = (baseWeekly + valueShare) * (isAcademy ? 0.45 : 1);
+  return Math.max(600, Math.round(raw / 100) * 100);
+}
+
+export function computeBuyoutClause(
+  player: Pick<Player, 'overall' | 'marketValue' | 'potential' | 'perks' | 'contractSeasonsLeft' | 'isWonderkid'>
+): number {
   const ovr = player.overall;
   const mult =
-    ovr >= 90 ? 2.75 : ovr >= 85 ? 2.3 : ovr >= 80 ? 2.0 : ovr >= 74 ? 1.75 : 1.55;
-  const potFactor = 1 + Math.max(0, player.potential - 3) * 0.1;
-  const perkFactor = 1 + (player.perks?.length ?? 0) * 0.12;
-  const contractFactor = 1 + Math.max(0, (player.contractSeasonsLeft ?? 2) - 1) * 0.12;
-  const raw = player.marketValue * mult * potFactor * perkFactor * contractFactor;
-  // Elite stars cleanly scale into millions
-  const starPremium = ovr >= 88 ? (ovr - 87) * 320_000 : 0;
-  return Math.max(85_000, Math.round((raw + starPremium) / 5_000) * 5_000);
+    ovr >= 90 ? 1.95 : ovr >= 85 ? 1.8 : ovr >= 80 ? 1.68 : ovr >= 74 ? 1.55 : 1.45;
+  const wonderkidBoost = player.isWonderkid ? 1.25 : 1.0;
+  const contractFactor = 1 + Math.max(0, (player.contractSeasonsLeft ?? 2) - 1) * 0.1;
+  const raw = player.marketValue * mult * wonderkidBoost * contractFactor;
+  const step = raw >= 1_000_000 ? 25_000 : 5_000;
+  return Math.max(45_000, Math.round(raw / step) * step);
 }
 
 export function createDefaultJersey(primaryColor: string, secondaryColor: string, sponsorText?: string): TeamJersey {

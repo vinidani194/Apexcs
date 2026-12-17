@@ -194,7 +194,14 @@ export const PlayerModal: React.FC<PlayerModalProps> = ({
             {/* Right: Bio, Career & Status */}
             <div className="space-y-4">
               <div className="text-xs text-slate-400 space-y-1">
-                <div className="text-sm font-semibold text-white">{player.realName}</div>
+                <div className="text-sm font-semibold text-white">
+                  {player.realName}
+                  {player.isWonderkid && (
+                    <span className="ml-2 text-xs font-mono text-emerald-400 font-semibold">
+                      · JOIA DA BASE
+                    </span>
+                  )}
+                </div>
                 <div className="font-mono">
                   {player.nationality} · {player.age} anos · Potencial {player.potential}★
                   {player.personality ? ` · Perfil: ${player.personality}` : ''}

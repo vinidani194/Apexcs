@@ -230,6 +230,11 @@ export const MarketView: React.FC<MarketViewProps> = ({
                           className="text-xl font-display font-bold text-white hover:text-amber-400 transition-colors cursor-pointer text-left"
                         >
                           {p.nickname}
+                          {p.isWonderkid && (
+                            <span className="ml-2 text-xs font-mono text-emerald-400 font-semibold">
+                              · JOIA 5★
+                            </span>
+                          )}
                         </button>
                         <div className="text-xs font-mono text-slate-400">
                           {p.role} · {p.age} anos · {p.nationality} · {p.potential}★
@@ -385,6 +390,11 @@ export const MarketView: React.FC<MarketViewProps> = ({
                         <td className="py-2.5 px-4 font-sans">
                           <div className="font-semibold text-white">
                             {p.nickname}
+                            {p.isWonderkid && (
+                              <span className="ml-2 text-[11px] font-mono font-semibold text-emerald-400">
+                                · JOIA 5★
+                              </span>
+                            )}
                             {p.perks && p.perks.length > 0 && (
                               <span className="ml-2 text-[11px] font-mono font-normal text-amber-400">
                                 · {p.perks.map((id) => PLAYER_PERKS_CATALOG[id]?.shortLabel).filter(Boolean).join(' / ')}

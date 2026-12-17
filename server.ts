@@ -186,6 +186,15 @@ async function startServer() {
     }
   });
 
+  app.post('/api/team/lineup/rotate', requireAuth, (req: AuthRequest, res: Response) => {
+    try {
+      const result = worldEngine.autoRotateHumanLineup(req.user!.uid);
+      res.json(result);
+    } catch (err: unknown) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Erro ao rotacionar elenco.' });
+    }
+  });
+
   app.post('/api/team/tactics', requireAuth, (req: AuthRequest, res: Response) => {
     try {
       const {

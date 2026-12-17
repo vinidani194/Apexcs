@@ -2,6 +2,7 @@ import React, { useMemo, useState } from 'react';
 import { Match, Team, Tournament, WorldSnapshot } from '../../types/game.ts';
 import { TeamLogo } from '../TeamLogo.tsx';
 import { BracketTree } from '../BracketTree.tsx';
+import { ArgentineStagePanel } from '../ArgentineStagePanel.tsx';
 import { authFetch } from '../../lib/firebase.ts';
 import { useI18n } from '../../lib/i18n.tsx';
 import { Trophy, Calendar, Users } from 'lucide-react';
@@ -41,13 +42,21 @@ export const TournamentsView: React.FC<TournamentsViewProps> = ({
     .sort(
       (a, b) =>
         b.divisionPoints - a.divisionPoints ||
+        (b.divisionRegWins ?? b.divisionWins) - (a.divisionRegWins ?? a.divisionWins) ||
         b.divisionRoundsWon - b.divisionRoundsLost - (a.divisionRoundsWon - a.divisionRoundsLost) ||
         b.vrsPoints - a.vrsPoints
     );
 
-  const divTournament = world.tournaments.find(
-    (t) => t.tier === 'Divisão' && t.divisionFilter === selectedDiv && t.status !== 'finished'
-  );
+  const activeArgentineStage =
+    world.tournaments.find(
+      (t) =>
+        t.divisionFilter === selectedDiv &&
+        t.format === 'Argentino' &&
+        t.status !== 'finished'
+    ) ??
+    world.tournaments
+      .filter((t) => t.divisionFilter === selectedDiv && t.format === 'Argentino')
+      .sort((a, b) => (b.startedAt ?? b.scheduledAt) - (a.startedAt ?? a.scheduledAt))[0];
 
   const allCups = world.tournaments.filter((t) => t.tier !== 'Divisão');
   const cups = useMemo(() => {
@@ -170,11 +179,19 @@ export const TournamentsView: React.FC<TournamentsViewProps> = ({
               ))}
             </div>
             <div className="text-xs font-mono text-slate-400">
-              {t('tour.divRules')}
+              Etapas Estilo Argentino (24/7) · OT: 3V / 2 V-OT / 1 D-OT / 0 D · 19:30 BRT Relegation
             </div>
           </div>
 
           <div className="bg-[#121722] border border-slate-800 rounded-lg overflow-hidden">
+            <div className="px-5 py-3 border-b border-slate-800 flex flex-wrap items-center justify-between gap-2">
+              <h2 className="text-base font-display font-bold text-white">
+                Tabela Acumulada — Divisão {selectedDiv}
+              </h2>
+              <span className="text-[11px] font-mono text-slate-400">
+                Top 3 desafiam acesso · Bottom 3 defendem vaga no Relegation (19:30 BRT)
+              </span>
+            </div>
             <div className="overflow-x-auto">
               <table className="w-full text-left border-collapse">
                 <thead>
@@ -182,7 +199,9 @@ export const TournamentsView: React.FC<TournamentsViewProps> = ({
                     <th className="py-3 px-4">#</th>
                     <th className="py-3 px-3">{t('tour.colOrg')}</th>
                     <th className="py-3 px-3 text-right">J</th>
-                    <th className="py-3 px-3 text-right">V</th>
+                    <th className="py-3 px-3 text-right" title="Vitórias no Tempo Normal (3 pts)">V</th>
+                    <th className="py-3 px-3 text-right" title="Vitórias no Overtime (2 pts)">V-OT</th>
+                    <th className="py-3 px-3 text-right" title="Derrotas no Overtime (1 pt)">D-OT</th>
                     <th className="py-3 px-3 text-right">D</th>
                     <th className="py-3 px-3 text-right">SG</th>
                     <th className="py-3 px-3 text-right">VRS</th>
@@ -190,7 +209,7 @@ export const TournamentsView: React.FC<TournamentsViewProps> = ({
                     <th className="py-3 px-4 text-right">{t('tour.colZone')}</th>
                   </tr>
                 </thead>
-                <tbody className="divide-y divide-slate-800/70 text-xs font-mono">
+                <tbody className="divide-y divide-slate-800/70 text-xs font-mono tabular-nums">
                   {divTeams.map((team, idx) => {
                     const pos = idx + 1;
                     const sg = team.divisionRoundsWon - team.divisionRoundsLost;
@@ -201,6 +220,10 @@ export const TournamentsView: React.FC<TournamentsViewProps> = ({
                     const recentlyPromoted = Boolean(
                       team.promotedAt && world.serverTime - team.promotedAt < 24 * 60 * 60 * 1000
                     );
+                    const regWins = team.divisionRegWins ?? team.divisionWins;
+                    const otWins = team.divisionOtWins ?? 0;
+                    const otLosses = team.divisionOtLosses ?? 0;
+                    const regLosses = Math.max(0, team.divisionLosses - otLosses);
 
                     return (
                       <tr
@@ -235,8 +258,10 @@ export const TournamentsView: React.FC<TournamentsViewProps> = ({
                           </div>
                         </td>
                         <td className="py-2.5 px-3 text-right text-slate-300">{team.divisionPlayed}</td>
-                        <td className="py-2.5 px-3 text-right text-emerald-400">{team.divisionWins}</td>
-                        <td className="py-2.5 px-3 text-right text-rose-400">{team.divisionLosses}</td>
+                        <td className="py-2.5 px-3 text-right text-emerald-400">{regWins}</td>
+                        <td className="py-2.5 px-3 text-right text-sky-400">{otWins}</td>
+                        <td className="py-2.5 px-3 text-right text-amber-300/80">{otLosses}</td>
+                        <td className="py-2.5 px-3 text-right text-rose-400">{regLosses}</td>
                         <td className="py-2.5 px-3 text-right text-slate-300">
                           {sg >= 0 ? `+${sg}` : sg}
                         </td>
@@ -265,54 +290,30 @@ export const TournamentsView: React.FC<TournamentsViewProps> = ({
             </div>
           </div>
 
-          {divTournament && (
+          {activeArgentineStage && (
             <div className="bg-[#121722] border border-slate-800 rounded-lg p-5 space-y-4">
-              <div className="flex items-center justify-between">
-                <h3 className="text-lg font-display font-bold text-white">
-                  Jogos da Divisão {selectedDiv} — Ao Vivo & Próximas Rodadas
-                </h3>
-                <span className="text-xs font-mono text-slate-400">
-                  15 rodadas semanais
-                </span>
+              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 pb-3">
+                <div>
+                  <div className="text-[11px] font-mono text-amber-400">
+                    ETAPA ESTILO ARGENTINO · DIVISÃO {selectedDiv} · PREMIAÇÃO ${activeArgentineStage.prizePool.toLocaleString('pt-BR')}
+                  </div>
+                  <h3 className="text-lg font-display font-bold text-white">
+                    {activeArgentineStage.name}
+                  </h3>
+                </div>
+                <div className="text-xs font-mono text-slate-400">
+                  {world.divisionCycles?.[selectedDiv]?.nextCycleAt
+                    ? `Próximo sorteio: ${formatBrt(world.divisionCycles[selectedDiv].nextCycleAt!)}`
+                    : 'Todos os 16 clubes em atividade simultânea'}
+                </div>
               </div>
-              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-3">
-                {[
-                  ...world.liveMatches.filter((m) => m.tournamentId === divTournament.id),
-                  ...world.upcomingMatches.filter((m) => m.tournamentId === divTournament.id),
-                ]
-                  .slice(0, 8)
-                  .map((m) => {
-                    const activeMap = m.maps[m.currentMapIndex] ?? m.maps[0];
-                    return (
-                      <button
-                        key={m.id}
-                        onClick={() => onOpenMatch(m.id)}
-                        className="text-left bg-[#0B0E14] hover:bg-[#161E2B] border border-slate-800 rounded p-3 space-y-1.5 transition-colors cursor-pointer"
-                      >
-                        <div className="flex items-center justify-between text-[11px] font-mono">
-                          <span className={m.status === 'live' ? 'text-rose-400 font-semibold' : 'text-amber-400'}>
-                            {m.status === 'live'
-                              ? `AO VIVO · R${activeMap?.currentRound ?? 0}`
-                              : m.stageLabel}
-                          </span>
-                          <span className="text-slate-500">
-                            {m.status === 'live' ? activeMap?.mapName : formatBrt(m.scheduledAt)}
-                          </span>
-                        </div>
-                        <div className="flex items-center justify-between text-xs font-semibold text-white">
-                          <span>
-                            {teamsMap[m.teamAId]?.tag} vs {teamsMap[m.teamBId]?.tag}
-                          </span>
-                          {m.status !== 'scheduled' && (
-                            <span className="font-mono font-bold text-amber-400 tabular-nums">
-                              {activeMap?.scoreA ?? 0} : {activeMap?.scoreB ?? 0}
-                            </span>
-                          )}
-                        </div>
-                      </button>
-                    );
-                  })}
-              </div>
+              <ArgentineStagePanel
+                tournament={activeArgentineStage}
+                teamsMap={teamsMap}
+                matchesMap={matchesMap}
+                myTeamId={world.myTeamId}
+                onOpenMatch={onOpenMatch}
+              />
             </div>
           )}
         </div>
@@ -329,20 +330,20 @@ export const TournamentsView: React.FC<TournamentsViewProps> = ({
               </div>
               <div className="text-xs font-mono text-slate-300 space-y-1.5 leading-relaxed">
                 <div>
-                  <span className="text-emerald-400 font-semibold">Ciclos por Divisão (24/7):</span>{' '}
-                  2×8 clubes simultâneos em cada divisão (Div 5 Open · Div 4 Contender · Div 3 Brawl · Div 2 Showdown · Div 1 Premier) · Suíça 2V/2D + Top 4 MD3 · Quando os 2 torneios da divisão acabam, há 10 min de intervalo e novo sorteio dos 16 clubes.
+                  <span className="text-emerald-400 font-semibold">Etapas Estilo Argentino (24/7):</span>{' '}
+                  16 clubes por divisão em Zona A (8) + Zona B (8) · 7 rodadas + Rodada 8 Clássicos Interzonais com OT (3V / 2 V-OT / 1 D-OT / 0 D) + Playoffs paralelos Chave Ouro (Top 4 · Final MD3) & Chave Prata (Sobrevivência) · Ninguém fica parado!
                 </div>
                 <div>
                   <span className="text-violet-400 font-semibold">19:30 BRT (Diário) · Relegation:</span>{' '}
                   Top 3 do dia vs Bottom 3 da divisão acima (Div 5↔4, 4↔3, 3↔2 e 2↔1) · Suíça 6 clubes 2V/2D · Acesso imediato + Bônus em caixa.
                 </div>
                 <div>
-                  <span className="text-amber-400 font-semibold">22:00 BRT (Diário):</span>{' '}
+                  <span className="text-amber-400 font-semibold">22:00 BRT (21:00 no Dia 3) · Masters:</span>{' '}
                   ApexCS Masters Top 16 VRS Global · Suíça 3V/3D + Winner/Lower ($350.000).
                 </div>
                 <div>
-                  <span className="text-teal-400 font-semibold">Dia 3 · 20:00 BRT · Copas Regionais:</span>{' '}
-                  Copa das Américas · Euro Championship · APAC Cup (Top 8 da região · $180.000 · peso 1.65x VRS).
+                  <span className="text-teal-400 font-semibold">Dia 3 · 22:15 BRT (pós-Masters) · Copas Regionais:</span>{' '}
+                  Copa das Américas · Euro Championship · APAC Cup (Top 8 da região · $180.000 · peso 1.65x VRS · use seu elenco de 10 atletas!).
                 </div>
                 <div>
                   <span className="text-sky-400 font-semibold">Dia 5 · 20:00 BRT · RMR Regional:</span>{' '}
@@ -421,7 +422,9 @@ export const TournamentsView: React.FC<TournamentsViewProps> = ({
                     <div className="text-[11px] font-mono text-slate-400">
                       {c.tier}
                       {c.divisionFilter ? ` (Div ${c.divisionFilter})` : ''} ·{' '}
-                      {c.tier === 'RMR'
+                      {c.format === 'Argentino'
+                        ? 'Zona A & B (OT) + Ouro/Prata'
+                        : c.tier === 'RMR'
                         ? 'Suíça 2V/2D'
                         : c.hasDoubleElim
                         ? 'Suíça + Winner/Lower'
@@ -445,7 +448,9 @@ export const TournamentsView: React.FC<TournamentsViewProps> = ({
                     <div className="text-xs font-mono text-amber-400">
                       {activeCup.tier}
                       {activeCup.divisionFilter ? ` · Divisão ${activeCup.divisionFilter}` : ''} ·{' '}
-                      {activeCup.tier === 'RMR'
+                      {activeCup.format === 'Argentino'
+                        ? 'Estilo Argentino · Zona A & B (OT 3/2/1/0) + Playoffs Ouro & Prata'
+                        : activeCup.tier === 'RMR'
                         ? `Fase Suíça (${activeCup.winsToQualify ?? 2}V/${activeCup.lossesToEliminate ?? 2}D) · 4 vagas ao Major`
                         : activeCup.tier === 'Relegation'
                         ? `Fase Suíça 6 clubes (${activeCup.winsToQualify ?? 2}V garante Div. ${activeCup.relegationUpperDiv ?? 1} / ${activeCup.lossesToEliminate ?? 2}D vai para Div. ${(activeCup.relegationUpperDiv ?? 1) + 1})`
@@ -489,7 +494,15 @@ export const TournamentsView: React.FC<TournamentsViewProps> = ({
                   <span className="tabular-nums">{t('tour.start')}: {formatBrt(activeCup.scheduledAt)}</span>
                 </div>
 
-                {(activeCup.bracketSlots && activeCup.bracketSlots.length > 0) ||
+                {activeCup.format === 'Argentino' && activeCup.argentineStage ? (
+                  <ArgentineStagePanel
+                    tournament={activeCup}
+                    teamsMap={teamsMap}
+                    matchesMap={matchesMap}
+                    myTeamId={world.myTeamId}
+                    onOpenMatch={onOpenMatch}
+                  />
+                ) : (activeCup.bracketSlots && activeCup.bracketSlots.length > 0) ||
                 activeCup.swissTable.length > 0 ? (
                   <BracketTree
                     key={activeCup.id}
@@ -602,11 +615,11 @@ export const TournamentsView: React.FC<TournamentsViewProps> = ({
             </p>
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 font-mono text-xs bg-[#0B0E14] border border-slate-800 rounded p-3.5">
               <div>
-                <div className="text-slate-500">COPAS REGIONAIS</div>
+                <div className="text-slate-500">COPAS REGIONAIS (PÓS-MASTERS)</div>
                 <div className="text-sm font-bold text-teal-400 mt-0.5 tabular-nums">
                   {world.majorDirector.regionalCupsScheduledAt
                     ? formatBrt(world.majorDirector.regionalCupsScheduledAt)
-                    : 'Dia 3 às 20:00 BRT'}
+                    : 'Dia 3 às 22:15 BRT'}
                 </div>
                 <div className="text-[11px] text-slate-400 mt-0.5">AM · EU · APAC ($180k · 1.65x VRS)</div>
               </div>
