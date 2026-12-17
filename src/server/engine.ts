@@ -29,8 +29,13 @@ import {
   HQ_BUILDINGS_CATALOG,
   HQBuildingKey,
   HallOfFameEntry,
+  JerseyPattern,
   KillfeedEvent,
+  LiveVetoState,
+  LiveVetoTurn,
   MajorDirectorState,
+  MajorStickerCapsule,
+  ManagerDilemma,
   Match,
   MatchMapState,
   NewsItem,
@@ -52,6 +57,7 @@ import {
   Team,
   TeamDailyActivityState,
   TeamHQ,
+  TeamJersey,
   TeamNotification,
   TeamSponsor,
   TeamStaff,
@@ -62,6 +68,15 @@ import {
   VetoStep,
 } from '../types/game.ts';
 import { realtimeHub } from './realtime.ts';
+import {
+  INVESTOR_GROUPS,
+  assignPlayerPersonalityAndPerks,
+  computeBuyoutClause,
+  createDefaultFanbase,
+  createDefaultJersey,
+  generateManagerDilemma,
+  pickCoachName,
+} from './expansion.ts';
 import {
   FIRST_NAMES,
   INJURY_TYPES,
@@ -416,6 +431,21 @@ function createPlayer(params: {
 
   const baseNick = pick(NICK_PREFIXES);
   const suffix = params.nickSuffix ?? (Math.random() < 0.45 ? String(randInt(1, 99)) : '');
+  const { personality, perks } = assignPlayerPersonalityAndPerks({
+    role: params.role,
+    overall,
+    age,
+    potential,
+  });
+  const contractSeasonsLeft = params.teamId ? randInt(2, 4) : 2;
+  const buyoutClause = computeBuyoutClause({
+    overall,
+    marketValue,
+    potential,
+    perks,
+    contractSeasonsLeft,
+  });
+
   return {
     id: uid('pl'),
     nickname: `${baseNick}${suffix}`,
@@ -437,6 +467,10 @@ function createPlayer(params: {
     askingPrice: Math.round(marketValue * 1.15),
     isAcademy: Boolean(params.isAcademy),
     gear: createDefaultGear(params.baseOvr),
+    personality,
+    perks,
+    contractSeasonsLeft,
+    buyoutClause,
     careerStats: {
       mapsPlayed: randInt(6, 48),
       kills: randInt(90, 820),
@@ -624,14 +658,62 @@ export class CSWorldEngine {
   }
 
   private ensureDivisionCyclesInitialized() {
+    const now = Date.now();
     if (!this.world.notificationsByTeam) this.world.notificationsByTeam = {};
     if (!Array.isArray(this.world.directMessages)) this.world.directMessages = [];
     if (!this.world.dailyActivityByTeam) this.world.dailyActivityByTeam = {};
+
+    // Backward-compatible hydration for fanbase, jersey, coach, sticker capsules, dilemmas, perks & contracts
+    for (const team of Object.values(this.world.teams)) {
+      if (typeof team.fanbase !== 'number') {
+        team.fanbase = createDefaultFanbase(team.division, team.titlesWon);
+      }
+      if (!team.jersey) {
+        team.jersey = createDefaultJersey(
+          team.primaryColor,
+          team.secondaryColor,
+          team.activeSponsor?.name
+        );
+      }
+      if (typeof team.merchRevenueTotal !== 'number') team.merchRevenueTotal = 0;
+      if (typeof team.lastMerchPayout !== 'number') team.lastMerchPayout = 0;
+      if (!Array.isArray(team.stickerCapsules)) team.stickerCapsules = [];
+      if (!team.coachName) team.coachName = pickCoachName();
+      if (typeof team.coachChangesCount !== 'number') team.coachChangesCount = 0;
+      if (!Array.isArray(team.recentForm)) team.recentForm = [];
+      if (typeof team.poorTournamentsStreak !== 'number') team.poorTournamentsStreak = 0;
+      if (!team.hq) team.hq = createDefaultHQ(team.division, team.isHuman);
+      if (!team.staff) team.staff = createDefaultStaff(team.division, team.isHuman);
+      if (team.isHuman && !team.activeDilemma && !team.lastDilemmaAt) {
+        team.activeDilemma = generateManagerDilemma(team, now);
+        team.lastDilemmaAt = now;
+      }
+    }
+
+    for (const pl of Object.values(this.world.players)) {
+      if (!pl.personality || !Array.isArray(pl.perks) || pl.perks.length === 0) {
+        const assigned = assignPlayerPersonalityAndPerks({
+          role: pl.role,
+          overall: pl.overall,
+          age: pl.age,
+          potential: pl.potential,
+        });
+        if (!pl.personality) pl.personality = assigned.personality;
+        if (!Array.isArray(pl.perks) || pl.perks.length === 0) pl.perks = assigned.perks;
+      }
+      if (typeof pl.contractSeasonsLeft !== 'number') {
+        pl.contractSeasonsLeft = randInt(2, 4);
+      }
+      if (typeof pl.buyoutClause !== 'number' || pl.buyoutClause <= 0) {
+        pl.buyoutClause = computeBuyoutClause(pl);
+      }
+    }
+
     if (this.world.majorDirector && !this.world.majorDirector.regionalCupsScheduledAt) {
       const dates = computeSeasonMajorDates(
         this.world.seasonStartedAt,
         this.world.seasonEndsAt,
-        Date.now()
+        now
       );
       this.world.majorDirector.regionalCupsScheduledAt = dates.regionalCupsScheduledAt;
     }
@@ -1574,11 +1656,22 @@ export class CSWorldEngine {
       oppBuy: BuyType,
       side: 'CT' | 'TR'
     ): number => {
+      const isBigStage =
+        Boolean(match.isLanStage) ||
+        match.tournamentTier === 'Major' ||
+        match.tournamentTier === 'Masters' ||
+        match.tournamentTier === 'RMR' ||
+        match.tournamentTier === 'Regional';
+      const isClutchRound = isOt || mapState.scoreA >= 10 || mapState.scoreB >= 10;
+
       const avgOvr =
         starters.reduce((acc, p) => {
+          const perks = p.perks ?? [];
+          const hasIceVeins = perks.includes('ice_veins');
           const injPenalty = p.injury && p.injury.recoveryAt > roundTimestamp ? 10 : 0;
           const fatiguePenalty = p.fatigue > 70 ? 5 : 0;
-          const moraleBonus = (p.morale - 70) * 0.08;
+          const rawMoraleBonus = (p.morale - 70) * 0.08;
+          const moraleBonus = hasIceVeins && rawMoraleBonus < 0 ? 0 : rawMoraleBonus;
           // Player Peripherals Bonus
           const gb = getGearBonuses(p.gear);
           const gearOvr =
@@ -1587,24 +1680,41 @@ export class CSWorldEngine {
             gb.gameSense * 0.2 +
             gb.utility * 0.14 +
             gb.clutch * 0.14;
-          // LAN Stage Pressure (veterans shine, young low-clutch rookies feel nerves unless Psychologist helps)
-          const effClutch = p.attributes.clutch + gb.clutch;
+          // LAN Stage Pressure (veterans shine, young low-clutch rookies feel nerves unless Psychologist or Ice Veins helps)
+          const effClutch = p.attributes.clutch + gb.clutch + (perks.includes('clutch_minister') ? 6 : 0);
           const psychLvl = team.staff?.psychologistLevel ?? 0;
-          const stageDelta = match.isLanStage
+          const rawStageDelta = match.isLanStage
             ? effClutch >= 80 || p.age >= 24
               ? 1.8
               : effClutch < 70 && p.age <= 20
               ? Math.min(0, -1.6 + psychLvl * 0.5)
               : 0
             : 0;
-          return acc + (p.overall + gearOvr - injPenalty - fatiguePenalty + moraleBonus + stageDelta);
+          const stageDelta = hasIceVeins && rawStageDelta < 0 ? 0 : rawStageDelta;
+
+          // Unique Player Perks Combat Impact
+          let perkDelta = 0;
+          if (perks.includes('lan_monster') && isBigStage) perkDelta += 3.5;
+          if (perks.includes('clutch_minister') && isClutchRound) perkDelta += 2.2;
+          if (perks.includes('pistol_king') && buy === 'Pistol') perkDelta += 4.5;
+          if (perks.includes('eco_cobra') && (buy === 'Eco' || buy === 'Forçado')) perkDelta += 4.2;
+          if (perks.includes('entry_fragger') && side === 'TR') perkDelta += 2.6;
+          if (perks.includes('tilt_prone')) {
+            if (p.morale >= 85) perkDelta += 3.0;
+            else if (p.morale < 55) perkDelta -= 2.5;
+          }
+
+          return acc + (p.overall + gearOvr - injPenalty - fatiguePenalty + moraleBonus + stageDelta + perkDelta);
         }, 0) / Math.max(1, starters.length);
 
-      // Role balance penalties
+      // Role balance penalties & IGL Mentor perk
       const hasIgl = starters.some((p) => p.role === 'IGL');
       const hasAwper = starters.some((p) => p.role === 'AWPer');
+      const hasIglMentor = starters.some((p) => (p.perks ?? []).includes('igl_mentor'));
       const rolePenalty =
-        (!hasIgl ? -3.4 : 0) + (!hasAwper && buy === 'Armado Completo' ? -2.2 : 0);
+        (!hasIgl ? -3.4 : 0) +
+        (!hasAwper && buy === 'Armado Completo' ? -2.2 : 0) +
+        (hasIglMentor ? 1.6 : 0);
 
       // HQ & Staff Bonuses
       const warRoomLvl = team.hq?.warRoom ?? 0;
@@ -1997,8 +2107,62 @@ export class CSWorldEngine {
         : 4500;
     const mediaBonusW = (winner.hq?.mediaHouse ?? 0) * 3500;
     const mediaBonusL = (loser.hq?.mediaHouse ?? 0) * 3500;
-    winner.cash += matchCash + mediaBonusW;
-    loser.cash += Math.round(matchCash * 0.25) + mediaBonusL;
+
+    // Fanbase growth & recurring Merchandising (Jersey) revenue
+    const winnerStarters = this.getTeamStarters(winner.id);
+    const loserStarters = this.getTeamStarters(loser.id);
+    const wFanFavMult = winnerStarters.some((p) => (p.perks ?? []).includes('fan_favorite')) ? 1.2 : 1.0;
+    const lFanFavMult = loserStarters.some((p) => (p.perks ?? []).includes('fan_favorite')) ? 1.2 : 1.0;
+    const baseFanGain =
+      match.tournamentTier === 'Major'
+        ? 4200
+        : match.tournamentTier === 'Masters'
+        ? 1500
+        : match.tournamentTier === 'Regional' || match.tournamentTier === 'RMR'
+        ? 1100
+        : match.tournamentTier === 'Premier'
+        ? 620
+        : match.tournamentTier === 'Showdown'
+        ? 440
+        : match.tournamentTier === 'Brawl'
+        ? 300
+        : 210;
+    const rivalryFanMult = match.isRivalry ? 1.45 : 1.0;
+    const wFanGain = Math.round(baseFanGain * wFanFavMult * rivalryFanMult * (1 + (winner.hq?.mediaHouse ?? 0) * 0.12));
+    winner.fanbase = Math.min(2_500_000, (winner.fanbase ?? createDefaultFanbase(winner.division, winner.titlesWon)) + wFanGain);
+    loser.fanbase = Math.max(
+      500,
+      (loser.fanbase ?? createDefaultFanbase(loser.division, loser.titlesWon)) +
+        (match.tournamentTier === 'Major' || match.tournamentTier === 'Masters' ? Math.round(baseFanGain * 0.25) : -Math.round(baseFanGain * 0.12))
+    );
+
+    const merchTierMult =
+      match.tournamentTier === 'Major'
+        ? 3.2
+        : match.tournamentTier === 'Masters'
+        ? 1.9
+        : match.tournamentTier === 'Regional' || match.tournamentTier === 'RMR'
+        ? 1.5
+        : 1.0;
+    const merchW = Math.min(
+      85_000,
+      Math.round(((winner.fanbase ?? 2000) / 1000) * (175 + (winner.hq?.mediaHouse ?? 0) * 55) * wFanFavMult * merchTierMult)
+    );
+    const merchL = Math.min(
+      55_000,
+      Math.round(((loser.fanbase ?? 2000) / 1000) * (115 + (loser.hq?.mediaHouse ?? 0) * 40) * lFanFavMult * merchTierMult)
+    );
+    winner.lastMerchPayout = merchW;
+    winner.merchRevenueTotal = (winner.merchRevenueTotal ?? 0) + merchW;
+    loser.lastMerchPayout = merchL;
+    loser.merchRevenueTotal = (loser.merchRevenueTotal ?? 0) + merchL;
+
+    winner.cash += matchCash + mediaBonusW + merchW;
+    loser.cash += Math.round(matchCash * 0.25) + mediaBonusL + merchL;
+
+    // Track recent form (last 8 matches) for AI crisis detection & Team Profile form strip
+    winner.recentForm = [...(winner.recentForm ?? []).slice(-7), 'W'];
+    loser.recentForm = [...(loser.recentForm ?? []).slice(-7), 'L'];
 
     if ((winner.hq?.warRoom ?? 0) >= 1 && match.maps[0]) {
       const mName = match.maps[0].mapName;
@@ -3115,6 +3279,39 @@ export class CSWorldEngine {
       if (distributeRunnerUpPrizes && info.placement >= 2 && info.prize > 0) {
         team.cash += info.prize;
       }
+
+      // Track tournament performance streak for AI coach/roster shakeups
+      if (tour.tier !== 'Relegation') {
+        if (info.placement <= 3) {
+          team.poorTournamentsStreak = 0;
+        } else if (info.placement > Math.ceil(totalTeams / 2)) {
+          team.poorTournamentsStreak = (team.poorTournamentsStreak ?? 0) + 1;
+        }
+      }
+
+      // Major Sticker Capsule tier upgrade + bonus royalties for Playoffs (Legends) & Champion
+      if (tour.tier === 'Major' && info.placement <= 8) {
+        const cap = (team.stickerCapsules ?? []).find((c) => c.tournamentId === tour.id);
+        const bonusRoyalty = info.isTitle ? 380_000 : info.placement <= 4 ? 220_000 : 140_000;
+        if (cap) {
+          cap.tier = info.isTitle ? 'Champions' : 'Legends';
+          cap.royaltyEarned += bonusRoyalty;
+          team.cash += bonusRoyalty;
+          if (team.isHuman) {
+            this.pushTeamNotification(
+              team.id,
+              {
+                category: 'club',
+                title: `Bônus de Stickers ${cap.tier} do Major!`,
+                body: `A venda da cápsula ${cap.tier} da [${team.tag}] rendeu mais +$${bonusRoyalty.toLocaleString('pt-BR')} em royalties!`,
+                actionTab: 'team',
+              },
+              now
+            );
+          }
+        }
+      }
+
       this.appendTeamTournamentRecord(team, {
         tournamentId: tour.id,
         tournamentName: tour.name,
@@ -3137,6 +3334,18 @@ export class CSWorldEngine {
     const champ = this.world.teams[winnerId];
     if (champ) {
       champ.titlesWon += 1;
+      champ.poorTournamentsStreak = 0;
+      const titleFanSurge =
+        tour.tier === 'Major'
+          ? 18_500
+          : tour.tier === 'Masters'
+          ? 6_500
+          : tour.tier === 'Regional'
+          ? 4_500
+          : tour.tier === 'Premier'
+          ? 2_600
+          : 1_200;
+      champ.fanbase = Math.min(2_500_000, (champ.fanbase ?? 2000) + titleFanSurge);
       champ.cash += Math.round(tour.prizePool * 0.55);
       champ.vrsPoints +=
         tour.tier === 'Major'
@@ -3152,7 +3361,7 @@ export class CSWorldEngine {
       this.pushNews(
         tour.tier === 'Major' ? 'MAJOR' : 'RANKING',
         `${champ.name} é campeão do ${tour.name}!`,
-        `Com campanha dominante, a ${champ.tag} fatura $${Math.round(tour.prizePool * 0.55).toLocaleString('pt-BR')} e consolida sua posição (#${champ.vrsRank} VRS).`,
+        `Com campanha dominante, a ${champ.tag} fatura $${Math.round(tour.prizePool * 0.55).toLocaleString('pt-BR')}, ganha +${titleFanSurge.toLocaleString('pt-BR')} torcedores e consolida sua posição (#${champ.vrsRank} VRS).`,
         [champ.id],
         now
       );
@@ -3816,42 +4025,40 @@ export class CSWorldEngine {
       }
     }
 
-    // 2. Start scheduled matches whose scheduledAt arrived (and refresh active starters in playerStats)
+    // 2. Live Map Veto (Human vs Human) & Start scheduled matches whose scheduledAt arrived
     for (const match of Object.values(this.world.matches)) {
-      if (match.status === 'scheduled' && now >= match.scheduledAt) {
-        this.syncMatchPlayerStats(match);
-        match.status = 'live';
-        match.startedAt = now;
-        match.lastRoundAt = now - ROUND_DURATION_MS + 4000; // First round pops in 4s
-        if (match.maps[0]) match.maps[0].status = 'live';
-        const teamA = this.world.teams[match.teamAId];
-        const teamB = this.world.teams[match.teamBId];
-        if (teamA?.isHuman && teamB) {
-          this.pushTeamNotification(
-            teamA.id,
-            {
-              category: 'match',
-              title: `Sua partida começou ao vivo!`,
-              body: `[${teamA.tag}] vs [${teamB.tag}] ${teamB.name} · ${match.tournamentName} (${match.format}).`,
-              actionTab: 'live',
-              actionMatchId: match.id,
-            },
-            now
-          );
+      if (match.status !== 'scheduled') continue;
+      const teamA = this.world.teams[match.teamAId];
+      const teamB = this.world.teams[match.teamBId];
+      const bothHuman = Boolean(teamA?.isHuman && teamB?.isHuman);
+      const isForcedScrim =
+        match.tournamentTier === 'Scrim' &&
+        match.vetoLog.length === 1 &&
+        match.vetoLog[0].teamId === 'SERVER';
+
+      // Open Live Map Veto up to 90s before kickoff for Human vs Human matches
+      if (
+        bothHuman &&
+        !isForcedScrim &&
+        !match.liveVeto &&
+        now >= match.scheduledAt - 90 * 1000
+      ) {
+        this.startLiveVeto(match, now);
+        this.dirty = true;
+      }
+
+      // Advance Live Veto if a human manager lets the 15s turn timer expire
+      if (match.liveVeto && match.liveVeto.status === 'active') {
+        if (now >= match.liveVeto.turnDeadlineAt) {
+          this.autoPlayCurrentVetoTurn(match, now);
+          this.dirty = true;
         }
-        if (teamB?.isHuman && teamA) {
-          this.pushTeamNotification(
-            teamB.id,
-            {
-              category: 'match',
-              title: `Sua partida começou ao vivo!`,
-              body: `[${teamB.tag}] vs [${teamA.tag}] ${teamA.name} · ${match.tournamentName} (${match.format}).`,
-              actionTab: 'live',
-              actionMatchId: match.id,
-            },
-            now
-          );
-        }
+        // Hold match kickoff while live veto is still active
+        continue;
+      }
+
+      if (now >= match.scheduledAt) {
+        this.kickoffScheduledMatch(match, now);
         this.dirty = true;
       }
     }
@@ -3882,7 +4089,7 @@ export class CSWorldEngine {
       this.runTournamentSchedulerAndDirector(now);
     }
 
-    // 6. 24/7 Autonomous AI Transfer Market, HQ, Gear, Auctions & Tactics (every 45s)
+    // 6. 24/7 Autonomous AI Transfer Market, HQ, Gear, Auctions, Crisis & Investors (every 45s)
     if (now - this.world.lastMarketTickAt >= 45000) {
       this.world.lastMarketTickAt = now;
       this.runAutonomousMarketActivity(now);
@@ -3899,19 +4106,242 @@ export class CSWorldEngine {
     }
   }
 
+  private kickoffScheduledMatch(match: Match, now: number) {
+    this.syncMatchPlayerStats(match);
+    match.status = 'live';
+    match.startedAt = now;
+    match.lastRoundAt = now - ROUND_DURATION_MS + 4000; // First round pops in 4s
+    if (match.maps[0]) match.maps[0].status = 'live';
+    const teamA = this.world.teams[match.teamAId];
+    const teamB = this.world.teams[match.teamBId];
+    if (teamA?.isHuman && teamB) {
+      this.pushTeamNotification(
+        teamA.id,
+        {
+          category: 'match',
+          title: `Sua partida começou ao vivo!`,
+          body: `[${teamA.tag}] vs [${teamB.tag}] ${teamB.name} · ${match.tournamentName} (${match.format}).`,
+          actionTab: 'live',
+          actionMatchId: match.id,
+        },
+        now
+      );
+    }
+    if (teamB?.isHuman && teamA) {
+      this.pushTeamNotification(
+        teamB.id,
+        {
+          category: 'match',
+          title: `Sua partida começou ao vivo!`,
+          body: `[${teamB.tag}] vs [${teamA.tag}] ${teamA.name} · ${match.tournamentName} (${match.format}).`,
+          actionTab: 'live',
+          actionMatchId: match.id,
+        },
+        now
+      );
+    }
+  }
+
+  private startLiveVeto(match: Match, now: number) {
+    const teamA = this.world.teams[match.teamAId];
+    const teamB = this.world.teams[match.teamBId];
+    if (!teamA || !teamB) return;
+
+    const turnDurationMs = 15_000;
+    const sequence: LiveVetoTurn[] =
+      match.format === 'MD3'
+        ? [
+            { step: 1, teamId: teamA.id, action: 'ban' },
+            { step: 2, teamId: teamB.id, action: 'ban' },
+            { step: 3, teamId: teamA.id, action: 'pick' },
+            { step: 4, teamId: teamB.id, action: 'pick' },
+            { step: 5, teamId: teamA.id, action: 'ban' },
+            { step: 6, teamId: teamB.id, action: 'ban' },
+          ]
+        : [
+            { step: 1, teamId: teamA.id, action: 'ban' },
+            { step: 2, teamId: teamB.id, action: 'ban' },
+            { step: 3, teamId: teamA.id, action: 'ban' },
+            { step: 4, teamId: teamB.id, action: 'ban' },
+            { step: 5, teamId: teamA.id, action: 'ban' },
+            { step: 6, teamId: teamB.id, action: 'ban' },
+          ];
+
+    match.vetoLog = [];
+    match.liveVeto = {
+      status: 'active',
+      startedAt: now,
+      turnStartedAt: now,
+      turnDeadlineAt: now + turnDurationMs,
+      turnDurationMs,
+      currentStepIndex: 0,
+      sequence,
+      remainingMaps: [...OFFICIAL_MAPS],
+      bannedMaps: [],
+      pickedMaps: [],
+      deciderMap: null,
+    };
+
+    for (const [mine, opp] of [
+      [teamA, teamB],
+      [teamB, teamA],
+    ] as const) {
+      if (mine.isHuman) {
+        this.pushTeamNotification(
+          mine.id,
+          {
+            category: 'match',
+            title: `MAP VETO AO VIVO vs [${opp.tag}]!`,
+            body: `Entre agora para banir e escolher mapas contra ${opp.name} (${match.format} · 15s por turno).`,
+            actionTab: 'live',
+            actionMatchId: match.id,
+          },
+          now
+        );
+        realtimeHub.sendToTeam(mine.id, {
+          type: 'veto:update',
+          matchId: match.id,
+          liveVeto: match.liveVeto,
+          vetoLog: match.vetoLog,
+          maps: match.maps,
+          status: match.status,
+        });
+      }
+    }
+  }
+
+  private autoPlayCurrentVetoTurn(match: Match, now: number) {
+    const lv = match.liveVeto;
+    if (!lv || lv.status !== 'active') return;
+    const turn = lv.sequence[lv.currentStepIndex];
+    if (!turn) return;
+    const actor = this.world.teams[turn.teamId];
+    if (!actor || lv.remainingMaps.length === 0) return;
+
+    const remSet = new Set(lv.remainingMaps);
+    const sortedByMastery = [...lv.remainingMaps].sort(
+      (a, b) => (actor.mapMastery[b] ?? 65) - (actor.mapMastery[a] ?? 65)
+    );
+    let chosen: CSMap;
+    if (turn.action === 'ban') {
+      if (actor.tactics.vetoBanPriority && remSet.has(actor.tactics.vetoBanPriority)) {
+        chosen = actor.tactics.vetoBanPriority;
+      } else {
+        chosen = sortedByMastery[sortedByMastery.length - 1];
+      }
+    } else {
+      if (actor.tactics.vetoPickPriority && remSet.has(actor.tactics.vetoPickPriority)) {
+        chosen = actor.tactics.vetoPickPriority;
+      } else if (actor.tactics.mapFocus && remSet.has(actor.tactics.mapFocus)) {
+        chosen = actor.tactics.mapFocus;
+      } else {
+        chosen = sortedByMastery[0];
+      }
+    }
+    this.applyLiveVetoStep(match, chosen, now);
+  }
+
+  private applyLiveVetoStep(match: Match, mapName: CSMap, now: number) {
+    const lv = match.liveVeto;
+    if (!lv || lv.status !== 'active') return;
+    const turn = lv.sequence[lv.currentStepIndex];
+    if (!turn) return;
+    const actor = this.world.teams[turn.teamId];
+    if (!actor) return;
+
+    lv.remainingMaps = lv.remainingMaps.filter((m) => m !== mapName);
+    if (turn.action === 'ban') {
+      lv.bannedMaps.push(mapName);
+    } else {
+      lv.pickedMaps.push({ map: mapName, pickedByTeamId: actor.id });
+    }
+    match.vetoLog.push({
+      step: turn.step,
+      teamId: actor.id,
+      teamTag: actor.tag,
+      action: turn.action,
+      map: mapName,
+    });
+
+    lv.currentStepIndex += 1;
+
+    if (lv.currentStepIndex >= lv.sequence.length || lv.remainingMaps.length <= 1) {
+      const decider = lv.remainingMaps[0] ?? OFFICIAL_MAPS[0];
+      lv.deciderMap = decider;
+      lv.remainingMaps = [];
+      lv.status = 'completed';
+      match.vetoLog.push({
+        step: 7,
+        teamId: 'SERVER',
+        teamTag: 'DEC',
+        action: 'decider',
+        map: decider,
+      });
+
+      const finalMapsList: { mapName: CSMap; pickedBy: string | 'Decider' }[] =
+        match.format === 'MD3'
+          ? [
+              ...lv.pickedMaps.map((p) => ({ mapName: p.map, pickedBy: p.pickedByTeamId })),
+              { mapName: decider, pickedBy: 'Decider' },
+            ]
+          : [{ mapName: decider, pickedBy: 'Decider' }];
+
+      match.maps = finalMapsList.map((pm, idx) => ({
+        mapName: pm.mapName,
+        pickedByTeamId: pm.pickedBy,
+        scoreA: 0,
+        scoreB: 0,
+        currentRound: 0,
+        sideA: idx % 2 === 0 ? 'CT' : 'TR',
+        economyA: 800,
+        economyB: 800,
+        lossStreakA: 0,
+        lossStreakB: 0,
+        overtimeCount: 0,
+        status: 'pending',
+        winnerId: null,
+      }));
+      this.kickoffScheduledMatch(match, now);
+    } else {
+      lv.turnStartedAt = now;
+      lv.turnDeadlineAt = now + lv.turnDurationMs;
+    }
+
+    for (const tid of [match.teamAId, match.teamBId]) {
+      realtimeHub.sendToTeam(tid, {
+        type: 'veto:update',
+        matchId: match.id,
+        liveVeto: lv,
+        vetoLog: match.vetoLog,
+        maps: match.maps,
+        status: match.status,
+      });
+    }
+  }
+
   private ensureLiveAuctions(now: number) {
     if (!this.world.auctions) this.world.auctions = [];
     const active = this.world.auctions.filter((a) => a.status === 'active' && a.endsAt > now);
     while (active.length < 3) {
+      const hasSuperstar = active.some((a) => a.player.overall >= 88);
+      const isSuperstarSlot = !hasSuperstar;
       const star = createPlayer({
-        baseOvr: randInt(81, 89),
+        baseOvr: isSuperstarSlot ? randInt(88, 94) : randInt(81, 88),
         role: pick(ROLES),
         teamId: null,
         isStarter: false,
-        age: randInt(19, 25),
+        age: isSuperstarSlot ? randInt(18, 24) : randInt(19, 26),
       });
-      star.gear = createDefaultGear(86);
-      const startBid = Math.round(star.marketValue * 0.72);
+      star.gear = createDefaultGear(isSuperstarSlot ? 92 : 86);
+      const isMillionaireStar = isSuperstarSlot || star.overall >= 88;
+      if (isMillionaireStar) {
+        const floor = star.overall >= 91 ? 1_650_000 : star.overall >= 89 ? 1_250_000 : 950_000;
+        star.marketValue = Math.max(star.marketValue, randInt(floor, floor + 850_000));
+        star.buyoutClause = computeBuyoutClause(star);
+      }
+      const startBid = isMillionaireStar
+        ? Math.round((star.marketValue * 0.78) / 5000) * 5000
+        : Math.round((star.marketValue * 0.74) / 1000) * 1000;
       const auc: PlayerAuction = {
         id: uid('auc'),
         player: star,
@@ -3920,12 +4350,21 @@ export class CSWorldEngine {
         highestBidderTeamId: null,
         highestBidderTag: null,
         startedAt: now,
-        endsAt: now + randInt(12, 22) * 60 * 1000,
+        endsAt: now + randInt(14, 24) * 60 * 1000,
         status: 'active',
         bidCount: 0,
       };
       this.world.auctions.push(auc);
       active.push(auc);
+      if (isSuperstarSlot) {
+        this.pushNews(
+          'MERCADO',
+          `LEILÃO MILIONÁRIO ABERTO: ${star.nickname} (${star.overall} OVR · ${star.role}) vai a martelo!`,
+          `Lance inicial de $${startBid.toLocaleString('pt-BR')}. Gigantes da elite e clubes com aporte milionário já monitoram o atleta.`,
+          [],
+          now
+        );
+      }
       this.dirty = true;
     }
   }
@@ -4086,31 +4525,55 @@ export class CSWorldEngine {
     };
 
     const qTags = rmrQualifiers.map((id) => this.world.teams[id]?.tag ?? id).join(', ');
+    const rmrSet = new Set(rmrQualifiers);
+    let totalStickersDistributed = 0;
+
     for (const tid of invited) {
       const team = this.world.teams[tid];
-      if (team?.isHuman) {
+      if (!team) continue;
+
+      // Award Major Sticker Capsule & Million-Dollar Sticker Royalties
+      const fanbaseNow = team.fanbase ?? createDefaultFanbase(team.division, team.titlesWon);
+      const royalty = Math.round(450_000 + Math.min(450_000, fanbaseNow * 4.5));
+      const capsuleTier: MajorStickerCapsule['tier'] = rmrSet.has(tid) ? 'Contenders' : 'Challengers';
+      const capsule: MajorStickerCapsule = {
+        id: uid('stk'),
+        seasonNumber: this.world.seasonNumber,
+        tournamentId: tourId,
+        tournamentName: majorTour.name,
+        tier: capsuleTier,
+        royaltyEarned: royalty,
+        awardedAt: now,
+      };
+      if (!Array.isArray(team.stickerCapsules)) team.stickerCapsules = [];
+      team.stickerCapsules.unshift(capsule);
+      team.cash += royalty;
+      team.fanbase = Math.min(2_500_000, fanbaseNow + 3_500);
+      totalStickersDistributed += royalty;
+
+      if (team.isHuman) {
         this.pushTeamNotification(
           tid,
           {
             category: 'tournament',
-            title: `Convite Oficial · ApexCS Major Championship`,
-            body: `Seu clube está confirmado entre os 16 participantes do Major ($1.000.000). Abertura em ${getBrtParts(majorStart).label}.`,
-            actionTab: 'tournaments',
+            title: `Major + Cápsula de Stickers (+$${royalty.toLocaleString('pt-BR')})!`,
+            body: `Confirmado entre os 16 do Major! Sua Cápsula ${capsuleTier} já rendeu $${royalty.toLocaleString('pt-BR')} em royalties e +3.500 torcedores.`,
+            actionTab: 'team',
           },
           now
         );
         this.pushSystemMail(
           tid,
-          `Convocação Oficial · Major Championship (Temp. ${this.world.seasonNumber})`,
-          `${team.managerName}, [${team.tag}] ${team.name} está oficialmente confirmado no ApexCS Major Championship ($1.000.000)! Prepare seu elenco para a Fase Suíça (3V/3D) e Playoffs LAN.`,
+          `Convocação Major + Royalties de Stickers (Temp. ${this.world.seasonNumber})`,
+          `${team.managerName}, [${team.tag}] ${team.name} está oficialmente confirmado no ApexCS Major Championship ($1.000.000)!\n\nSua Cápsula Oficial de Stickers (${capsuleTier}) foi lançada na loja global e rendeu imediatamente $${royalty.toLocaleString('pt-BR')} em royalties ao caixa do clube (além de +3.500 novos torcedores). Chegar aos Playoffs (Legends) ou vencer o Major libera royalties extras!`,
           now
         );
       }
     }
     this.pushNews(
       'MAJOR',
-      `MAJOR CONFIRMADO: 12 Regionais (6 AM · 4 EU · 2 APAC) + [${qTags}] fecham o elenco da Temporada ${this.world.seasonNumber}!`,
-      `Com o fim do RMR Play-In, começa a contagem regressiva para o torneio de $1.000.000 em Palco LAN (${getBrtParts(majorStart).label}) com Roster Lock oficial.`,
+      `MAJOR & STICKERS CONFIRMADOS: 16 clubes faturam $${(totalStickersDistributed / 1_000_000).toFixed(1)}M em Cápsulas!`,
+      `12 Regionais (6 AM · 4 EU · 2 APAC) + [${qTags}] fecham o elenco da Temp. ${this.world.seasonNumber} (${getBrtParts(majorStart).label}). Cada classificado recebeu royalties da Cápsula Oficial de Stickers do Major!`,
       invited.slice(0, 6),
       now
     );
@@ -4664,61 +5127,227 @@ export class CSWorldEngine {
     const recentlyPromotedAi = aiTeams.filter(
       (t) => t.promotedAt && now - t.promotedAt < 24 * 60 * 60 * 1000
     );
+    const investorBackedAi = aiTeams.filter((t) => Boolean(t.investorBacking));
 
-    // 1. AI Teams bid on active auctions (recently promoted teams bid aggressively to survive upper div)
+    // 1. Competitive Multi-Million AI Bidding Wars on Active Auctions
     const activeAuctions = (this.world.auctions ?? []).filter(
       (a) => a.status === 'active' && a.endsAt > now
     );
-    if (activeAuctions.length > 0 && Math.random() < 0.55) {
-      const auc = pick(activeAuctions);
-      const promoBidders = recentlyPromotedAi.filter(
-        (t) =>
-          t.id !== auc.highestBidderTeamId &&
-          t.cash >= auc.minNextBid * 1.2 &&
-          Object.values(this.world.players).filter((p) => p.teamId === t.id).length < 7
-      );
-      const regularBidders = aiTeams.filter(
-        (t) =>
-          t.id !== auc.highestBidderTeamId &&
-          t.cash >= auc.minNextBid * 1.45 &&
-          Object.values(this.world.players).filter((p) => p.teamId === t.id).length < 7
-      );
-      const bidder =
-        promoBidders.length > 0 && Math.random() < 0.65
-          ? pick(promoBidders)
-          : pick(regularBidders);
-      if (bidder && Math.random() < 0.72) {
-        const increment = Math.max(1500, Math.round(auc.currentBid * 0.08));
-        const bidAmount = auc.bidCount === 0 ? auc.minNextBid : auc.currentBid + increment;
-        if (bidder.cash >= bidAmount) {
-          const prevBidderId = auc.highestBidderTeamId;
-          auc.currentBid = bidAmount;
-          auc.minNextBid = bidAmount + Math.max(1500, Math.round(bidAmount * 0.06));
-          auc.highestBidderTeamId = bidder.id;
-          auc.highestBidderTag = bidder.tag;
-          auc.bidCount += 1;
-          if (auc.endsAt - now < 60000) auc.endsAt += 45000;
-          if (prevBidderId && prevBidderId !== bidder.id && this.world.teams[prevBidderId]?.isHuman) {
-            this.pushTeamNotification(
-              prevBidderId,
-              {
-                category: 'market',
-                title: `Seu lance em ${auc.player.nickname} foi superado!`,
-                body: `[${bidder.tag}] ${bidder.name} cobriu sua oferta com $${bidAmount.toLocaleString('pt-BR')}. Próximo lance mínimo: $${auc.minNextBid.toLocaleString('pt-BR')}.`,
-                actionTab: 'market',
-              },
-              now
-            );
+    if (activeAuctions.length > 0 && Math.random() < 0.82) {
+      // Allow up to 2 rival bids per tick for elite stars so bidding wars escalate into millions
+      const rounds = Math.random() < 0.45 ? 2 : 1;
+      for (let r = 0; r < rounds; r++) {
+        const auc = pick(activeAuctions);
+        const isSuperstar = auc.player.overall >= 88;
+        const maxWillingCap = isSuperstar
+          ? Math.max(2_200_000, Math.round(auc.player.marketValue * 2.85))
+          : Math.max(650_000, Math.round(auc.player.marketValue * 1.95));
+        if (auc.minNextBid > maxWillingCap) continue;
+
+        const eligibleBidders = aiTeams.filter((t) => {
+          if (t.id === auc.highestBidderTeamId) return false;
+          const rosterSize = Object.values(this.world.players).filter((p) => p.teamId === t.id).length;
+          if (rosterSize >= 7) return false;
+          const hasBacking = Boolean(t.investorBacking) || Boolean(t.promotedAt && now - t.promotedAt < 24 * 60 * 60 * 1000);
+          const cashBuffer = hasBacking || t.division <= 2 ? 1.08 : 1.3;
+          return t.cash >= auc.minNextBid * cashBuffer;
+        });
+
+        const prioritized = eligibleBidders.filter(
+          (t) => t.division <= 2 || Boolean(t.investorBacking) || recentlyPromotedAi.some((p) => p.id === t.id)
+        );
+        const bidder =
+          prioritized.length > 0 && Math.random() < 0.78
+            ? pick(prioritized)
+            : eligibleBidders.length > 0
+            ? pick(eligibleBidders)
+            : undefined;
+
+        if (bidder) {
+          const pctBump = isSuperstar ? 0.09 + Math.random() * 0.07 : 0.07 + Math.random() * 0.05;
+          const increment = Math.max(5000, Math.round((auc.currentBid * pctBump) / 1000) * 1000);
+          const bidAmount = auc.bidCount === 0 ? auc.minNextBid : Math.max(auc.minNextBid, auc.currentBid + increment);
+          if (bidder.cash >= bidAmount && bidAmount <= maxWillingCap) {
+            const prevBidderId = auc.highestBidderTeamId;
+            auc.currentBid = bidAmount;
+            auc.minNextBid = bidAmount + Math.max(5000, Math.round((bidAmount * 0.06) / 1000) * 1000);
+            auc.highestBidderTeamId = bidder.id;
+            auc.highestBidderTag = bidder.tag;
+            auc.bidCount += 1;
+            if (auc.endsAt - now < 50000) auc.endsAt += 30000;
+            if (prevBidderId && prevBidderId !== bidder.id && this.world.teams[prevBidderId]?.isHuman) {
+              this.pushTeamNotification(
+                prevBidderId,
+                {
+                  category: 'market',
+                  title: `Seu lance em ${auc.player.nickname} foi superado!`,
+                  body: `[${bidder.tag}] ${bidder.name} cobriu sua oferta com $${bidAmount.toLocaleString('pt-BR')}. Próximo lance mínimo: $${auc.minNextBid.toLocaleString('pt-BR')}.`,
+                  actionTab: 'market',
+                },
+                now
+              );
+            }
+            if (bidAmount >= 1_500_000 && auc.bidCount % 4 === 0) {
+              this.pushNews(
+                'MERCADO',
+                `DISPUTA MILIONÁRIA: ${bidder.tag} sobe lance por ${auc.player.nickname} para $${(bidAmount / 1_000_000).toFixed(2)}M!`,
+                `Leilão acirrado já soma ${auc.bidCount} lances pelo ${auc.player.role} (${auc.player.overall} OVR).`,
+                [bidder.id],
+                now
+              );
+            }
+            this.dirty = true;
           }
-          this.dirty = true;
         }
       }
     }
 
+    // 1b. Millionaire Sponsors & Agents Investing in Smaller Clubs (Div 3-5)
+    const activeBackedThisSeason = aiTeams.filter(
+      (t) => t.investorBacking && t.investorBacking.seasonNumber === this.world.seasonNumber
+    );
+    if (activeBackedThisSeason.length < 7 && Math.random() < 0.16) {
+      const underdogCandidates = aiTeams.filter(
+        (t) => t.division >= 3 && !t.investorBacking
+      );
+      if (underdogCandidates.length > 0) {
+        const chosen = pick(underdogCandidates);
+        const inv = pick(INVESTOR_GROUPS);
+        const investment = Math.round(randInt(1_600_000, 4_200_000) / 50_000) * 50_000;
+        chosen.cash += investment;
+        chosen.fanbase = Math.min(2_500_000, (chosen.fanbase ?? 2000) + randInt(1800, 4200));
+        chosen.investorBacking = {
+          investorName: inv.name,
+          sector: inv.sector,
+          amountInvested: investment,
+          investedAt: now,
+          seasonNumber: this.world.seasonNumber,
+        };
+        // Immediately invest part of the takeover into HQ infrastructure
+        chosen.hq = chosen.hq ?? createDefaultHQ(chosen.division, false);
+        for (const bKey of ['bootcamp', 'warRoom', 'mediaHouse'] as HQBuildingKey[]) {
+          if (chosen.hq[bKey] < 3 && Math.random() < 0.7) {
+            chosen.hq[bKey] += 1;
+          }
+        }
+        this.pushNews(
+          'MERCADO',
+          `APORTE MILIONÁRIO! ${inv.name} injeta $${(investment / 1_000_000).toFixed(2)}M na ${chosen.name} [${chosen.tag}]`,
+          `Agentes e patrocinadores apostam no projeto da Divisão ${chosen.division}: o clube já modernizou seu QG e entra com força total nos leilões e buyouts!`,
+          [chosen.id],
+          now
+        );
+        this.dirty = true;
+      }
+    }
+
+    // 1c. AI Crisis Engine: Firing Coach & Roster Shakeups after consecutive bad tournaments / losing streaks
+    const crisisTeams = aiTeams.filter((t) => {
+      const form = t.recentForm ?? [];
+      const recentLosses = form.slice(-6).filter((r) => r === 'L').length;
+      return (t.poorTournamentsStreak ?? 0) >= 2 || (form.length >= 6 && recentLosses >= 5);
+    });
+    if (crisisTeams.length > 0 && Math.random() < 0.55) {
+      const crisisClub = pick(crisisTeams);
+      const oldCoach = crisisClub.coachName ?? pickCoachName();
+      const newCoach = pickCoachName(oldCoach);
+      crisisClub.coachName = newCoach;
+      crisisClub.coachChangesCount = (crisisClub.coachChangesCount ?? 0) + 1;
+      crisisClub.poorTournamentsStreak = 0;
+      crisisClub.recentForm = (crisisClub.recentForm ?? []).slice(-2);
+      crisisClub.tactics.style = pick([
+        'Equilibrado',
+        'Execute Rápido',
+        'Default Controlado',
+        'Retake Coordenado',
+        'Double AWP',
+      ]);
+      crisisClub.tactics.preMatchStance = pick(PRE_MATCH_STANCES);
+      crisisClub.tactics.ctFocus = pick(CT_FOCUSES);
+      crisisClub.tactics.trFocus = pick(TR_FOCUSES);
+      crisisClub.staff = crisisClub.staff ?? createDefaultStaff(crisisClub.division, false);
+      if (crisisClub.staff.coachLevel < 3 && crisisClub.cash >= 160_000) {
+        crisisClub.cash -= 120_000;
+        crisisClub.staff.coachLevel += 1;
+      }
+      const clubPlayers = Object.values(this.world.players).filter((p) => p.teamId === crisisClub.id);
+      clubPlayers.forEach((p) => {
+        p.morale = clamp(p.morale + 10, 45, 95);
+      });
+
+      // Roster shakeup: bench/list weakest starter and try to sign an upgrade from free agents
+      let shakeupDetail = '';
+      if (!this.getRosterLockStatus(crisisClub.id, now).locked) {
+        const starters = clubPlayers.filter((p) => p.isStarter).sort((a, b) => a.overall - b.overall);
+        const weakest = starters[0];
+        if (weakest) {
+          const upgrade = [...freeAgents]
+            .sort((a, b) => b.overall - a.overall)
+            .find((fa) => fa.overall >= weakest.overall + 2 && fa.marketValue <= crisisClub.cash * 0.72);
+          if (upgrade) {
+            crisisClub.cash -= upgrade.marketValue;
+            upgrade.teamId = crisisClub.id;
+            upgrade.isStarter = true;
+            upgrade.listedForTransfer = false;
+            upgrade.contractSeasonsLeft = 3;
+            upgrade.buyoutClause = computeBuyoutClause(upgrade);
+            weakest.isStarter = false;
+            weakest.listedForTransfer = true;
+            weakest.askingPrice = Math.round(weakest.marketValue * 0.95);
+            shakeupDetail = ` A diretoria também reformulou a lineup contratando ${upgrade.nickname} (${upgrade.overall} OVR) no lugar de ${weakest.nickname}.`;
+          } else {
+            weakest.listedForTransfer = true;
+            weakest.askingPrice = Math.round(weakest.marketValue * 0.92);
+            shakeupDetail = ` ${weakest.nickname} foi colocado na lista de transferências após baixo rendimento.`;
+          }
+        }
+      }
+
+      this.pushNews(
+        'TEMPORADA',
+        `CRISE NA ${crisisClub.tag}: ${crisisClub.name} demite o técnico ${oldCoach} e contrata ${newCoach}!`,
+        `Após sequência negativa nos campeonatos da Divisão ${crisisClub.division}, o clube mudou o comando técnico e a filosofia tática (${crisisClub.tactics.style}).${shakeupDetail}`,
+        [crisisClub.id],
+        now
+      );
+      this.dirty = true;
+    }
+
+    // 1d. Periodic Backstage Manager Dilemmas for Human Clubs (every ~3h if none active)
+    for (const hTeam of Object.values(this.world.teams)) {
+      if (!hTeam.isHuman) continue;
+      if (hTeam.activeDilemma && now >= hTeam.activeDilemma.expiresAt) {
+        hTeam.activeDilemma = null;
+        this.dirty = true;
+      }
+      const lastDil = hTeam.lastDilemmaAt ?? 0;
+      if (!hTeam.activeDilemma && now - lastDil >= 3 * 60 * 60 * 1000) {
+        const dil = generateManagerDilemma(hTeam, now);
+        hTeam.activeDilemma = dil;
+        hTeam.lastDilemmaAt = now;
+        this.pushTeamNotification(
+          hTeam.id,
+          {
+            category: 'club',
+            title: `Dilema de Bastidores: ${dil.title}`,
+            body: `Uma decisão importante aguarda sua escolha na gestão do [${hTeam.tag}].`,
+            actionTab: 'team',
+          },
+          now
+        );
+        realtimeHub.sendToTeam(hTeam.id, {
+          type: 'dilemma:new',
+          dilemma: dil,
+        });
+        this.dirty = true;
+      }
+    }
+
     // 2. AI Teams adjust pre-match tactics & upgrade HQ/Staff/Gear organically
-    // Recently promoted clubs get prioritized for infrastructure & roster upgrades
     const actor =
-      recentlyPromotedAi.length > 0 && Math.random() < 0.45
+      investorBackedAi.length > 0 && Math.random() < 0.35
+        ? pick(investorBackedAi)
+        : recentlyPromotedAi.length > 0 && Math.random() < 0.45
         ? pick(recentlyPromotedAi)
         : pick(aiTeams);
     if (actor) {
@@ -4981,6 +5610,54 @@ export class CSWorldEngine {
       if (t.activeSponsor) {
         t.activeSponsor = null;
       }
+
+      // Advance player contracts by 1 season
+      for (const pl of roster) {
+        const left = (pl.contractSeasonsLeft ?? 2) - 1;
+        if (left <= 0) {
+          if (t.isHuman) {
+            // Auto-extend by 1 season with 15% salary bump so human managers never lose a starter overnight, and notify them
+            pl.contractSeasonsLeft = 1;
+            pl.salary = Math.round(pl.salary * 1.15);
+            pl.buyoutClause = computeBuyoutClause(pl);
+            this.pushTeamNotification(
+              t.id,
+              {
+                category: 'club',
+                title: `Contrato de ${pl.nickname} renovado em emergência`,
+                body: `O vínculo expirou na virada de temporada e foi estendido por 1 temporada (+15% salário). Renove na aba Meu Time para blindar a multa!`,
+                actionTab: 'team',
+              },
+              now
+            );
+          } else if (pl.isStarter || roster.length <= 5) {
+            pl.contractSeasonsLeft = randInt(2, 3);
+            pl.buyoutClause = computeBuyoutClause(pl);
+          } else {
+            // AI releases expiring bench player to Free Agents
+            pl.teamId = null;
+            pl.isStarter = false;
+            pl.listedForTransfer = false;
+            pl.contractSeasonsLeft = 2;
+            pl.buyoutClause = computeBuyoutClause(pl);
+          }
+        } else {
+          pl.contractSeasonsLeft = left;
+          pl.buyoutClause = computeBuyoutClause(pl);
+          if (t.isHuman && left === 1) {
+            this.pushTeamNotification(
+              t.id,
+              {
+                category: 'club',
+                title: `Contrato próximo do fim: ${pl.nickname}`,
+                body: `${pl.nickname} entra na última temporada de contrato. Renove agora para aumentar a multa rescisória.`,
+                actionTab: 'team',
+              },
+              now
+            );
+          }
+        }
+      }
     }
 
     // Finish old division tournaments cleanly
@@ -5118,6 +5795,17 @@ export class CSWorldEngine {
       unreadNotificationsCount: myTeam ? this.getUnreadNotificationsCount(myTeam.id) : 0,
       unreadMessagesCount: myTeam ? this.getUnreadMessagesCount(myTeam.id) : 0,
       claimableMissionsCount: myTeam ? this.getClaimableMissionsCount(myTeam.id, now) : 0,
+      hasActiveDilemma: Boolean(myTeam?.activeDilemma && myTeam.activeDilemma.expiresAt > now),
+      activeVetoMatchIds: myTeam
+        ? allMatches
+            .filter(
+              (m) =>
+                m.status === 'scheduled' &&
+                m.liveVeto?.status === 'active' &&
+                (m.teamAId === myTeam.id || m.teamBId === myTeam.id)
+            )
+            .map((m) => m.id)
+        : [],
       onlineTeamIds: realtimeHub.getOnlineTeamIds(),
       isAdmin,
       adminLogs: isAdmin ? (this.world.adminLogs ?? []).slice(0, 25) : undefined,
@@ -5189,6 +5877,18 @@ export class CSWorldEngine {
       replacedBot.hq = createDefaultHQ(5, true);
       replacedBot.staff = createDefaultStaff(5, true);
       replacedBot.rivalries = {};
+      replacedBot.fanbase = 1800;
+      replacedBot.jersey = createDefaultJersey(replacedBot.primaryColor, replacedBot.secondaryColor);
+      replacedBot.merchRevenueTotal = 0;
+      replacedBot.lastMerchPayout = 0;
+      replacedBot.stickerCapsules = [];
+      replacedBot.coachName = pickCoachName();
+      replacedBot.coachChangesCount = 0;
+      replacedBot.recentForm = [];
+      replacedBot.poorTournamentsStreak = 0;
+      replacedBot.investorBacking = null;
+      replacedBot.activeDilemma = generateManagerDilemma(replacedBot, now);
+      replacedBot.lastDilemmaAt = now;
       replacedBot.tactics = {
         ...replacedBot.tactics,
         lastTrainedAt: 0,
@@ -5459,7 +6159,8 @@ export class CSWorldEngine {
         }
       } else {
         const extraBootcamp = bootcampLvl >= 2 ? 1 : 0;
-        const gain = (mode === 'bootcamp' ? 2 : 1) + extraBootcamp;
+        const prodigyBonus = (pl.perks ?? []).includes('prodigy') ? 1 : 0;
+        const gain = (mode === 'bootcamp' ? 2 : 1) + extraBootcamp + prodigyBonus;
         if (focus === 'Mira & Reflexo') {
           pl.attributes.aim = clamp(pl.attributes.aim + gain, 45, 99);
           pl.attributes.reflex = clamp(pl.attributes.reflex + (Math.random() < 0.6 || bootcampLvl >= 4 ? 1 : 0), 45, 99);
@@ -5974,12 +6675,16 @@ export class CSWorldEngine {
     return auc;
   }
 
-  public challengeScrim(ownerUid: string, targetTeamId: string, mapName: CSMap) {
+  public challengeScrim(ownerUid: string, targetTeamId: string, mapName: CSMap | 'LIVE_VETO') {
     const team = this.getHumanTeam(ownerUid);
     const target = this.world.teams[targetTeamId];
     if (!target) throw new Error('Equipe adversária não encontrada.');
     if (target.id === team.id) throw new Error('Você não pode desafiar sua própria equipe.');
-    if (!OFFICIAL_MAPS.includes(mapName)) throw new Error('Mapa oficial inválido.');
+    const useLiveVeto = mapName === 'LIVE_VETO';
+    if (useLiveVeto && !target.isHuman) {
+      throw new Error('Map Veto ao Vivo está disponível em confrontos contra outros managers reais.');
+    }
+    if (!useLiveVeto && !OFFICIAL_MAPS.includes(mapName)) throw new Error('Mapa oficial inválido.');
 
     const now = Date.now();
     const cooldownMs = 2 * 60 * 1000;
@@ -5999,17 +6704,19 @@ export class CSWorldEngine {
     team.lastScrimAt = now;
     const m = this.buildMatchObject({
       tournamentId: 'scrim_network',
-      tournamentName: `Treino Scrim · ${mapName}`,
+      tournamentName: useLiveVeto ? 'Treino Scrim · Map Veto ao Vivo' : `Treino Scrim · ${mapName}`,
       tournamentTier: 'Scrim',
-      stageLabel: 'Amistoso Tático MD1',
-      format: 'MD1',
+      stageLabel: useLiveVeto ? 'Amistoso MD3 (Veto ao Vivo)' : 'Amistoso Tático MD1',
+      format: useLiveVeto ? 'MD3' : 'MD1',
       teamAId: team.id,
       teamBId: target.id,
-      scheduledAt: now + 5000,
-      forcedMap: mapName,
+      scheduledAt: useLiveVeto ? now + 90_000 : now + 5000,
+      forcedMap: useLiveVeto ? undefined : mapName,
     });
     this.world.matches[m.id] = m;
-    if (target.isHuman) {
+    if (useLiveVeto) {
+      this.startLiveVeto(m, now);
+    } else if (target.isHuman) {
       this.pushTeamNotification(
         target.id,
         {
@@ -7113,6 +7820,308 @@ export class CSWorldEngine {
       activity: act,
       claimableCount,
     };
+  }
+
+  // ===================== JERSEY, DILEMMAS, CONTRACTS, BUYOUTS & LIVE VETO APIS =====================
+
+  public updateTeamJersey(
+    ownerUid: string,
+    payload: {
+      pattern: JerseyPattern;
+      primaryColor: string;
+      secondaryColor: string;
+      accentColor: string;
+      collarColor: string;
+      sponsorText?: string;
+    }
+  ) {
+    const team = this.getHumanTeam(ownerUid);
+    const validPatterns: JerseyPattern[] = ['classic', 'stripes', 'chevron', 'diagonal', 'split', 'gradient'];
+    if (!validPatterns.includes(payload.pattern)) {
+      throw new Error('Modelo de camisa inválido.');
+    }
+    const hexRe = /^#[0-9A-Fa-f]{6}$/;
+    if (
+      !hexRe.test(payload.primaryColor) ||
+      !hexRe.test(payload.secondaryColor) ||
+      !hexRe.test(payload.accentColor) ||
+      !hexRe.test(payload.collarColor)
+    ) {
+      throw new Error('Cor de camisa inválida.');
+    }
+    const cleanSponsor =
+      typeof payload.sponsorText === 'string'
+        ? payload.sponsorText.replace(/[\u0000-\u001F\u007F]/g, '').trim().slice(0, 22)
+        : '';
+
+    const jersey: TeamJersey = {
+      pattern: payload.pattern,
+      primaryColor: payload.primaryColor,
+      secondaryColor: payload.secondaryColor,
+      accentColor: payload.accentColor,
+      collarColor: payload.collarColor,
+      sponsorText: cleanSponsor || undefined,
+    };
+    team.jersey = jersey;
+    this.recordDailyMissionProgress(team.id, 'club_action', 1);
+    this.saveNow();
+    return { team };
+  }
+
+  public resolveManagerDilemma(ownerUid: string, dilemmaId: string, choiceId: string) {
+    const team = this.getHumanTeam(ownerUid);
+    const now = Date.now();
+    const dilemma = team.activeDilemma;
+    if (!dilemma || dilemma.id !== dilemmaId) {
+      throw new Error('Este dilema de bastidores já foi resolvido ou expirou.');
+    }
+    const choice = dilemma.choices.find((c) => c.id === choiceId);
+    if (!choice) {
+      throw new Error('Opção de decisão inválida.');
+    }
+    if (choice.cashDelta && choice.cashDelta < 0 && team.cash < Math.abs(choice.cashDelta)) {
+      throw new Error('Saldo em caixa insuficiente para custear esta decisão.');
+    }
+
+    // Apply all deltas atomically
+    if (choice.cashDelta) {
+      team.cash = Math.max(0, team.cash + choice.cashDelta);
+    }
+    if (choice.fanbaseDelta) {
+      team.fanbase = Math.max(500, Math.min(2_500_000, (team.fanbase ?? 1800) + choice.fanbaseDelta));
+    }
+    if (choice.chemistryDelta) {
+      team.chemistry = clamp(team.chemistry + choice.chemistryDelta, 0, 100);
+    }
+    if (choice.mapMasteryDelta) {
+      const mFocus = team.tactics.mapFocus;
+      team.mapMastery[mFocus] = clamp((team.mapMastery[mFocus] ?? 65) + choice.mapMasteryDelta, 50, 99);
+    }
+    if (choice.vrsDelta) {
+      team.vrsPoints = Math.max(0, team.vrsPoints + choice.vrsDelta);
+      team.vrsDelta = choice.vrsDelta;
+      this.recomputeVrsRanks();
+    }
+
+    const roster = Object.values(this.world.players).filter((p) => p.teamId === team.id);
+    if (choice.moraleDelta) {
+      for (const pl of roster) {
+        pl.morale = clamp(pl.morale + choice.moraleDelta, 20, 100);
+      }
+    }
+    if (choice.fatigueDelta) {
+      for (const pl of roster) {
+        pl.fatigue = clamp(pl.fatigue + choice.fatigueDelta, 0, 100);
+      }
+    }
+
+    // If this was a Millionaire Investor offer and the manager accepted cash, record InvestorBacking & publish News!
+    if (dilemma.category === 'Investidor' && (choice.cashDelta ?? 0) >= 500_000) {
+      const invName = dilemma.title.replace(/^Proposta de Aporte:\s*/i, '').trim() || 'Fundo de Esports';
+      team.investorBacking = {
+        investorName: invName,
+        sector: 'Aporte Estratégico',
+        amountInvested: choice.cashDelta!,
+        investedAt: now,
+        seasonNumber: this.world.seasonNumber,
+      };
+      this.pushNews(
+        'MERCADO',
+        `APORTE MILIONÁRIO! ${invName} investe $${((choice.cashDelta ?? 0) / 1_000_000).toFixed(2)}M na ${team.name} [${team.tag}]`,
+        `A organização gerenciada por ${team.managerName} fechou acordo de investimento para acelerar o projeto competitivo.`,
+        [team.id],
+        now
+      );
+    }
+
+    team.activeDilemma = null;
+    team.lastDilemmaAt = now;
+    this.recordDailyMissionProgress(team.id, 'club_action', 1, now);
+    this.saveNow();
+
+    return {
+      team,
+      resolvedTitle: dilemma.title,
+      chosenLabel: choice.label,
+      effectPreview: choice.effectPreview,
+    };
+  }
+
+  public renewPlayerContract(
+    ownerUid: string,
+    playerId: string,
+    tier: 'standard' | 'protected' | 'armored'
+  ) {
+    const team = this.getHumanTeam(ownerUid);
+    const player = this.world.players[playerId];
+    if (!player || player.teamId !== team.id) {
+      throw new Error('Jogador não encontrado no seu elenco.');
+    }
+
+    const cfg =
+      tier === 'armored'
+        ? { seasonsAdd: 3, buyoutMult: 1.55, salaryMult: 1.22, bonusFactor: 0.2 }
+        : tier === 'protected'
+        ? { seasonsAdd: 2, buyoutMult: 1.25, salaryMult: 1.1, bonusFactor: 0.12 }
+        : { seasonsAdd: 2, buyoutMult: 1.0, salaryMult: 1.03, bonusFactor: 0.06 };
+
+    const signingBonus = Math.max(12_000, Math.round((player.marketValue * cfg.bonusFactor) / 1000) * 1000);
+    if (team.cash < signingBonus) {
+      throw new Error(`Saldo insuficiente. Luvas de renovação: $${signingBonus.toLocaleString('pt-BR')}.`);
+    }
+
+    team.cash -= signingBonus;
+    player.contractSeasonsLeft = clamp((player.contractSeasonsLeft ?? 1) + cfg.seasonsAdd, 2, 5);
+    player.salary = Math.round(player.salary * cfg.salaryMult);
+    player.buyoutClause = Math.round((computeBuyoutClause(player) * cfg.buyoutMult) / 5000) * 5000;
+    player.morale = clamp(player.morale + 8, 25, 100);
+
+    this.recordDailyMissionProgress(team.id, 'club_action', 1);
+    this.saveNow();
+    return {
+      team,
+      player,
+      signingBonus,
+    };
+  }
+
+  public buyoutPlayer(ownerUid: string, playerId: string) {
+    const buyer = this.getHumanTeam(ownerUid);
+    const now = Date.now();
+    const lock = this.getRosterLockStatus(buyer.id, now);
+    if (lock.locked) {
+      throw new Error(lock.reason || 'Elencos bloqueados por Roster Lock.');
+    }
+
+    const player = this.world.players[playerId];
+    if (!player || !player.teamId) {
+      throw new Error('Jogador não possui contrato ativo com clube. Use o mercado de Agentes Livres.');
+    }
+    if (player.teamId === buyer.id) {
+      throw new Error('Este atleta já pertence ao seu clube.');
+    }
+
+    const seller = this.world.teams[player.teamId];
+    if (!seller) {
+      throw new Error('Clube atual do atleta não encontrado.');
+    }
+    if (this.getRosterLockStatus(seller.id, now).locked) {
+      throw new Error(`O clube [${seller.tag}] está sob Roster Lock no momento.`);
+    }
+
+    const buyerRoster = Object.values(this.world.players).filter((p) => p.teamId === buyer.id);
+    if (buyerRoster.length >= 7) {
+      throw new Error('Limite máximo de 7 jogadores no elenco atingido. Venda ou dispense um atleta antes.');
+    }
+
+    const sellerRoster = Object.values(this.world.players).filter((p) => p.teamId === seller.id);
+    if (seller.isHuman && sellerRoster.length <= 5) {
+      throw new Error(
+        `[${seller.tag}] possui apenas 5 jogadores no elenco. Não é permitido pagar multa deixando um manager real sem lineup completa.`
+      );
+    }
+
+    const buyoutFee = player.buyoutClause ?? computeBuyoutClause(player);
+    if (buyer.cash < buyoutFee) {
+      throw new Error(
+        `Saldo insuficiente para pagar a multa rescisória de $${buyoutFee.toLocaleString('pt-BR')}.`
+      );
+    }
+
+    buyer.cash -= buyoutFee;
+    const sellerReceives = Math.round(buyoutFee * 0.9);
+    seller.cash += sellerReceives;
+
+    const wasStarterOnSeller = player.isStarter;
+    player.teamId = buyer.id;
+    player.isStarter = buyerRoster.filter((p) => p.isStarter).length < 5;
+    player.listedForTransfer = false;
+    player.contractSeasonsLeft = 3;
+    player.buyoutClause = computeBuyoutClause(player);
+    player.morale = clamp(player.morale + 10, 30, 100);
+    buyer.fanbase = Math.min(2_500_000, (buyer.fanbase ?? 1800) + Math.round(player.overall * 18));
+
+    // Ensure selling AI club immediately maintains 5 active starters
+    if (!seller.isHuman) {
+      const remaining = sellerRoster.filter((p) => p.id !== player.id);
+      if (wasStarterOnSeller) {
+        const bestBench = remaining.filter((p) => !p.isStarter).sort((a, b) => b.overall - a.overall)[0];
+        if (bestBench) {
+          bestBench.isStarter = true;
+        }
+      }
+      if (remaining.length < 5) {
+        const emergency = createPlayer({
+          baseOvr: clamp(66 + (5 - seller.division) * 4, 64, 84),
+          role: player.role,
+          teamId: seller.id,
+          isStarter: true,
+        });
+        this.world.players[emergency.id] = emergency;
+      }
+    } else {
+      // Promote bench player if a human club lost a starter via buyout
+      if (wasStarterOnSeller) {
+        const remainingBench = sellerRoster
+          .filter((p) => p.id !== player.id && !p.isStarter)
+          .sort((a, b) => b.overall - a.overall)[0];
+        if (remainingBench) remainingBench.isStarter = true;
+      }
+      this.pushTeamNotification(
+        seller.id,
+        {
+          category: 'market',
+          title: `MULTA PAGA: ${buyer.tag} contratou ${player.nickname}!`,
+          body: `[${buyer.tag}] ${buyer.name} ativou a cláusula de $${buyoutFee.toLocaleString('pt-BR')}. Você recebeu $${sellerReceives.toLocaleString('pt-BR')} (90%) em caixa.`,
+          actionTab: 'team',
+        },
+        now
+      );
+      this.pushSystemMail(
+        seller.id,
+        `Cláusula Rescisória Ativada · ${player.nickname}`,
+        `A organização [${buyer.tag}] ${buyer.name} depositou a multa rescisória integral de $${buyoutFee.toLocaleString('pt-BR')} por ${player.nickname} (${player.overall} OVR).\n\n$${sellerReceives.toLocaleString('pt-BR')} líquidos já foram creditados no caixa do seu clube. Use o Mercado ou Leilões para repor a peça!`,
+        now
+      );
+    }
+
+    this.pushNews(
+      'MERCADO',
+      `MULTA PAGA! ${buyer.name} [${buyer.tag}] ativa cláusula de $${buyoutFee.toLocaleString('pt-BR')} por ${player.nickname}!`,
+      `Transferência direta tirada da ${seller.name} [${seller.tag}]. O ${player.role} (${player.overall} OVR) assina por 3 temporadas.`,
+      [buyer.id, seller.id],
+      now
+    );
+
+    this.recordDailyMissionProgress(buyer.id, 'club_action', 1, now);
+    this.saveNow();
+    return {
+      team: buyer,
+      player,
+      buyoutFee,
+      sellerTag: seller.tag,
+    };
+  }
+
+  public submitLiveVetoAction(ownerUid: string, matchId: string, mapName: CSMap) {
+    const team = this.getHumanTeam(ownerUid);
+    const match = this.world.matches[matchId];
+    if (!match) throw new Error('Partida não encontrada.');
+    if (match.status !== 'scheduled' || !match.liveVeto || match.liveVeto.status !== 'active') {
+      throw new Error('O Map Veto ao vivo desta partida não está mais ativo.');
+    }
+    const turn = match.liveVeto.sequence[match.liveVeto.currentStepIndex];
+    if (!turn || turn.teamId !== team.id) {
+      throw new Error('Aguarde o turno do adversário no Map Veto.');
+    }
+    if (!match.liveVeto.remainingMaps.includes(mapName)) {
+      throw new Error('Este mapa já foi banido ou escolhido.');
+    }
+
+    const now = Date.now();
+    this.applyLiveVetoStep(match, mapName, now);
+    this.saveNow();
+    return { match };
   }
 }
 

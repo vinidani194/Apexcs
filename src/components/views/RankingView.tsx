@@ -1,6 +1,18 @@
-import React, { useMemo, useState } from 'react';
-import { CSMap, OFFICIAL_MAPS, Team, WorldSnapshot } from '../../types/game.ts';
+import React, { useEffect, useMemo, useState } from 'react';
+import {
+  CSMap,
+  HQ_BUILDINGS_CATALOG,
+  HQBuildingKey,
+  OFFICIAL_MAPS,
+  PLAYER_PERKS_CATALOG,
+  Player,
+  Team,
+  TeamFullDetail,
+  WorldSnapshot,
+} from '../../types/game.ts';
 import { TeamLogo } from '../TeamLogo.tsx';
+import { TeamJerseySvg } from '../TeamJerseySvg.tsx';
+import { PlayerModal } from '../PlayerModal.tsx';
 import { VrsSparkline } from '../PlayerCharts.tsx';
 import { authFetch } from '../../lib/firebase.ts';
 import { useI18n } from '../../lib/i18n.tsx';
@@ -12,12 +24,13 @@ import {
   getVrsMacroRegion,
   getVrsMacroRegionSpec,
 } from '../../lib/regions.ts';
-import { Mail, Search, Swords, Trophy, X } from 'lucide-react';
+import { Building2, Mail, Search, Sparkles, Swords, Trophy, Users, X } from 'lucide-react';
 
 interface RankingViewProps {
   world: WorldSnapshot;
   onRefresh?: () => void;
   onOpenMatch?: (matchId: string) => void;
+  onOpenLiveVeto?: (matchId: string) => void;
   onMessageTeam?: (teamId: string) => void;
 }
 
@@ -25,6 +38,7 @@ export const RankingView: React.FC<RankingViewProps> = ({
   world,
   onRefresh,
   onOpenMatch,
+  onOpenLiveVeto,
   onMessageTeam,
 }) => {
   const { lang, t } = useI18n();
@@ -32,14 +46,49 @@ export const RankingView: React.FC<RankingViewProps> = ({
   const [regionTab, setRegionTab] = useState<'GLOBAL' | VrsMacroRegion>('GLOBAL');
   const [divFilter, setDivFilter] = useState<number | 'ALL'>('ALL');
   const [selectedTeamId, setSelectedTeamId] = useState<string | null>(null);
-  const [scrimMap, setScrimMap] = useState<CSMap>('Mirage');
+  const [teamDetail, setTeamDetail] = useState<TeamFullDetail | null>(null);
+  const [detailLoading, setDetailLoading] = useState(false);
+  const [inspectedPlayer, setInspectedPlayer] = useState<Player | null>(null);
+  const [scrimMap, setScrimMap] = useState<CSMap | 'LIVE_VETO'>('Mirage');
   const [scrimBusy, setScrimBusy] = useState(false);
   const [scrimMsg, setScrimMsg] = useState<string | null>(null);
 
   const myTeam = world.myTeamId ? world.teams.find((team) => team.id === world.myTeamId) : null;
-  const selectedTeam: Team | null = selectedTeamId
+  const snapshotSelectedTeam: Team | null = selectedTeamId
     ? world.teams.find((team) => team.id === selectedTeamId) ?? null
     : null;
+  const selectedTeam: Team | null =
+    teamDetail && teamDetail.team.id === selectedTeamId
+      ? teamDetail.team
+      : snapshotSelectedTeam;
+
+  useEffect(() => {
+    if (!selectedTeamId) {
+      setTeamDetail(null);
+      setInspectedPlayer(null);
+      return;
+    }
+    let active = true;
+    setDetailLoading(true);
+    fetch(`/api/teams/${selectedTeamId}`)
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data: TeamFullDetail | null) => {
+        if (active && data) setTeamDetail(data);
+      })
+      .catch(() => {})
+      .finally(() => {
+        if (active) setDetailLoading(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [selectedTeamId, world.serverTime]);
+
+  useEffect(() => {
+    if (selectedTeam && !selectedTeam.isHuman && scrimMap === 'LIVE_VETO') {
+      setScrimMap('Mirage');
+    }
+  }, [selectedTeam?.id, selectedTeam?.isHuman, scrimMap]);
 
   // Compute Valve-style regional VRS rank & Major/RMR qualification zone per team
   const regionalMeta = useMemo(() => {
@@ -105,10 +154,16 @@ export const RankingView: React.FC<RankingViewProps> = ({
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || 'Erro ao agendar Scrim.');
       onRefresh?.();
-      if (data.match?.id && onOpenMatch) {
+      if (data.match?.liveVeto?.status === 'active' && data.match?.id && onOpenLiveVeto) {
+        onOpenLiveVeto(data.match.id);
+      } else if (data.match?.id && onOpenMatch) {
         onOpenMatch(data.match.id);
       } else {
-        setScrimMsg(`Treino Scrim em ${scrimMap} agendado para iniciar em segundos!`);
+        setScrimMsg(
+          scrimMap === 'LIVE_VETO'
+            ? 'Scrim MD3 com Map Veto ao Vivo iniciado!'
+            : `Treino Scrim em ${scrimMap} agendado para iniciar em segundos!`
+        );
       }
     } catch (err: unknown) {
       setScrimMsg(err instanceof Error ? err.message : 'Erro ao desafiar equipe.');
@@ -117,10 +172,42 @@ export const RankingView: React.FC<RankingViewProps> = ({
     }
   };
 
+  const handleBuyout = async (playerId: string) => {
+    const res = await authFetch('/api/market/buyout', {
+      method: 'POST',
+      body: JSON.stringify({ playerId }),
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || 'Erro ao pagar multa rescisória.');
+    setScrimMsg(
+      `Multa de $${Number(data.buyoutFee).toLocaleString('pt-BR')} paga! ${data.player.nickname} contratado da [${data.sellerTag}].`
+    );
+    setInspectedPlayer(null);
+    onRefresh?.();
+    if (selectedTeamId) {
+      fetch(`/api/teams/${selectedTeamId}`)
+        .then((r) => (r.ok ? r.json() : null))
+        .then((d: TeamFullDetail | null) => {
+          if (d) setTeamDetail(d);
+        })
+        .catch(() => {});
+    }
+  };
+
   const selectedHistory = selectedTeam?.tournamentHistory ?? [];
   const selectedPodiums = selectedHistory.filter((h) => h.placement <= 3).length;
   const selectedBestFinish =
     selectedHistory.length > 0 ? Math.min(...selectedHistory.map((h) => h.placement)) : null;
+  const selectedHq = selectedTeam?.hq ?? {
+    bootcamp: 0,
+    warRoom: 0,
+    bioLab: 0,
+    academyHub: 0,
+    mediaHouse: 0,
+  };
+  const selectedRoster = (teamDetail?.team.id === selectedTeamId ? teamDetail.players : []).sort(
+    (a, b) => Number(b.isStarter) - Number(a.isStarter) || b.overall - a.overall
+  );
 
   return (
     <div className="space-y-6">
@@ -223,13 +310,21 @@ export const RankingView: React.FC<RankingViewProps> = ({
       {selectedTeam && (
         <div className="bg-[#121722] border border-amber-500/40 rounded-lg overflow-hidden">
           <div className="p-5 flex flex-wrap items-center justify-between gap-4 border-b border-slate-800">
-            <div className="flex items-center gap-3">
+            <div className="flex items-center gap-4">
               <TeamLogo
                 tag={selectedTeam.tag}
                 primaryColor={selectedTeam.primaryColor}
                 secondaryColor={selectedTeam.secondaryColor}
                 emblemStyle={selectedTeam.emblemStyle}
                 size={46}
+              />
+              <TeamJerseySvg
+                jersey={selectedTeam.jersey}
+                tag={selectedTeam.tag}
+                fallbackPrimary={selectedTeam.primaryColor}
+                fallbackSecondary={selectedTeam.secondaryColor}
+                size={46}
+                className="shrink-0"
               />
               <div>
                 <div className="text-xl font-display font-bold text-white">
@@ -243,6 +338,32 @@ export const RankingView: React.FC<RankingViewProps> = ({
                 <div className="text-xs font-mono text-slate-400">
                   {formatTeamRegionBadge(selectedTeam.region)} · #{selectedTeam.vrsRank} VRS · {t('subbar.division')} {selectedTeam.division} · {selectedTeam.divisionWins}V-{selectedTeam.divisionLosses}D · {t('home.chemistry')}: {selectedTeam.chemistry}% · {selectedTeam.tactics.style}
                 </div>
+                <div className="text-[11px] font-mono text-slate-400 mt-0.5 flex flex-wrap items-center gap-x-2.5 gap-y-0.5">
+                  <span>Técnico: <strong className="text-slate-200">{selectedTeam.coachName ?? 'Staff Interno'}</strong></span>
+                  <span>·</span>
+                  <span>Torcida: <strong className="text-amber-400 tabular-nums">{(selectedTeam.fanbase ?? 1800).toLocaleString('pt-BR')}</strong></span>
+                  {selectedTeam.recentForm && selectedTeam.recentForm.length > 0 && (
+                    <>
+                      <span>·</span>
+                      <span>
+                        Forma:{' '}
+                        {selectedTeam.recentForm.map((f, idx) => (
+                          <span
+                            key={idx}
+                            className={`font-bold mr-1 ${f === 'W' ? 'text-emerald-400' : 'text-rose-400'}`}
+                          >
+                            {f === 'W' ? 'V' : 'D'}
+                          </span>
+                        ))}
+                      </span>
+                    </>
+                  )}
+                </div>
+                {selectedTeam.investorBacking && (
+                  <div className="text-[11px] font-mono text-emerald-400 mt-0.5">
+                    Investidor Milionário: {selectedTeam.investorBacking.investorName} (+${(selectedTeam.investorBacking.amountInvested / 1_000_000).toFixed(2)}M · T{selectedTeam.investorBacking.seasonNumber})
+                  </div>
+                )}
                 {myTeam && selectedTeam.id !== myTeam.id && (
                   <div className="text-[11px] font-mono text-slate-400 mt-0.5">
                     Rivalidade com {myTeam.tag}: {myTeam.rivalries?.[selectedTeam.id] ?? 0}/100
@@ -267,9 +388,12 @@ export const RankingView: React.FC<RankingViewProps> = ({
                   )}
                   <select
                     value={scrimMap}
-                    onChange={(e) => setScrimMap(e.target.value as CSMap)}
+                    onChange={(e) => setScrimMap(e.target.value as CSMap | 'LIVE_VETO')}
                     className="bg-[#0B0E14] border border-slate-700 rounded px-2 py-1 text-xs text-white"
                   >
+                    {selectedTeam.isHuman && (
+                      <option value="LIVE_VETO">Map Veto ao Vivo (MD3)</option>
+                    )}
                     {OFFICIAL_MAPS.map((m) => (
                       <option key={m} value={m}>
                         {m}
@@ -282,14 +406,14 @@ export const RankingView: React.FC<RankingViewProps> = ({
                     className="px-3 py-1.5 bg-emerald-600 hover:bg-emerald-500 text-white font-semibold rounded flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
                   >
                     <Swords className="w-3.5 h-3.5" />
-                    {t('rank.challengeScrim')}
+                    {scrimMap === 'LIVE_VETO' ? 'Desafiar c/ Veto' : t('rank.challengeScrim')}
                   </button>
                 </div>
               )}
 
               <button
                 onClick={() => setSelectedTeamId(null)}
-                aria-label="Fechar histórico da equipe"
+                aria-label="Fechar perfil da equipe"
                 className="p-1.5 bg-[#0B0E14] border border-slate-700 hover:border-slate-500 rounded text-slate-400 hover:text-white cursor-pointer"
               >
                 <X className="w-4 h-4" />
@@ -324,6 +448,147 @@ export const RankingView: React.FC<RankingViewProps> = ({
                 {selectedBestFinish ? `#${selectedBestFinish}` : '—'}
               </div>
             </div>
+          </div>
+
+          {/* HQ Building Levels (Live for both AI and Human Teams) */}
+          <div className="p-4 border-b border-slate-800 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+              <span className="font-semibold text-white flex items-center gap-1.5">
+                <Building2 className="w-4 h-4 text-amber-400" />
+                Infraestrutura & Edifícios do QG
+              </span>
+              <span className="font-mono text-[11px] text-slate-400 tabular-nums">
+                Nível Total do QG:{' '}
+                {Object.values(selectedHq).reduce((s, v) => s + v, 0)}/25
+              </span>
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2.5">
+              {HQ_BUILDINGS_CATALOG.map((spec) => {
+                const lvl = selectedHq[spec.key as HQBuildingKey] ?? 0;
+                return (
+                  <div
+                    key={spec.key}
+                    className="bg-[#0B0E14] border border-slate-800 rounded p-3 space-y-1.5"
+                  >
+                    <div className="flex items-center justify-between gap-1 text-[11px]">
+                      <span className="font-semibold text-slate-200 truncate" title={spec.name}>
+                        {spec.name}
+                      </span>
+                      <span
+                        className={`font-mono font-bold tabular-nums shrink-0 ${
+                          lvl >= 5
+                            ? 'text-amber-400'
+                            : lvl >= 3
+                            ? 'text-emerald-400'
+                            : lvl >= 1
+                            ? 'text-sky-400'
+                            : 'text-slate-500'
+                        }`}
+                      >
+                        Nv.{lvl}/{spec.maxLevel}
+                      </span>
+                    </div>
+                    <div className="h-1.5 bg-[#121722] rounded overflow-hidden border border-slate-800/80">
+                      <div
+                        className={`h-full ${
+                          lvl >= 5 ? 'bg-amber-400' : lvl >= 3 ? 'bg-emerald-500' : 'bg-sky-500'
+                        }`}
+                        style={{ width: `${(lvl / spec.maxLevel) * 100}%` }}
+                      />
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+
+          {/* Major Sticker Capsules (if any) */}
+          {selectedTeam.stickerCapsules && selectedTeam.stickerCapsules.length > 0 && (
+            <div className="px-4 py-3 border-b border-slate-800 bg-[#0F141D] flex flex-wrap items-center justify-between gap-3 text-xs">
+              <div className="flex items-center gap-2 text-amber-400 font-semibold">
+                <Sparkles className="w-4 h-4 shrink-0" />
+                <span>Cápsulas de Stickers do Major ({selectedTeam.stickerCapsules.length})</span>
+              </div>
+              <div className="flex flex-wrap items-center gap-3 font-mono text-[11px] text-slate-300">
+                {selectedTeam.stickerCapsules.slice(0, 4).map((cap) => (
+                  <span key={cap.id}>
+                    T{cap.seasonNumber} · <strong className="text-amber-400">{cap.tier}</strong> (+${cap.royaltyEarned.toLocaleString('pt-BR')})
+                  </span>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {/* Live Team Roster & Direct Buyout Access */}
+          <div className="p-4 border-b border-slate-800 space-y-2.5">
+            <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+              <span className="font-semibold text-white flex items-center gap-1.5">
+                <Users className="w-4 h-4 text-amber-400" />
+                Elenco Oficial ({selectedRoster.length} atletas)
+              </span>
+              <span className="font-mono text-[11px] text-slate-400">
+                Clique em um atleta para ver Perks, Contrato ou Pagar Multa Rescisória
+              </span>
+            </div>
+
+            {detailLoading && selectedRoster.length === 0 ? (
+              <div className="bg-[#0B0E14] border border-slate-800 rounded p-4 text-xs text-slate-400">
+                Carregando elenco oficial...
+              </div>
+            ) : (
+              <div className="overflow-x-auto border border-slate-800 rounded">
+                <table className="w-full text-left border-collapse">
+                  <thead>
+                    <tr className="border-b border-slate-800 bg-[#0B0E14] text-[11px] font-mono text-slate-400">
+                      <th className="py-2 px-3">Atleta</th>
+                      <th className="py-2 px-2">Função</th>
+                      <th className="py-2 px-2">Perks & Perfil</th>
+                      <th className="py-2 px-2 text-right">OVR</th>
+                      <th className="py-2 px-2 text-right">Contrato</th>
+                      <th className="py-2 px-3 text-right">Multa Rescisória</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-800/70 text-xs font-mono">
+                    {selectedRoster.map((pl) => {
+                      const perkShort = (pl.perks ?? [])
+                        .map((id) => PLAYER_PERKS_CATALOG[id]?.shortLabel)
+                        .filter(Boolean)
+                        .join(' · ');
+                      return (
+                        <tr
+                          key={pl.id}
+                          onClick={() => setInspectedPlayer(pl)}
+                          className="cursor-pointer hover:bg-slate-800/30 transition-colors"
+                        >
+                          <td className="py-2 px-3 font-sans">
+                            <span className="font-semibold text-white">{pl.nickname}</span>
+                            <span className="ml-1.5 text-[10px] font-mono text-slate-400">
+                              {pl.isStarter ? 'TITULAR' : 'RES'}
+                            </span>
+                          </td>
+                          <td className="py-2 px-2 text-slate-300">{pl.role}</td>
+                          <td className="py-2 px-2 text-[11px]">
+                            <span className="text-slate-400">{pl.personality ?? 'Profissional'}</span>
+                            {perkShort && (
+                              <span className="text-amber-400 ml-1.5">· {perkShort}</span>
+                            )}
+                          </td>
+                          <td className="py-2 px-2 text-right font-bold text-amber-400 tabular-nums">
+                            {pl.overall}
+                          </td>
+                          <td className="py-2 px-2 text-right text-slate-300 tabular-nums">
+                            {pl.contractSeasonsLeft ?? 2}T
+                          </td>
+                          <td className="py-2 px-3 text-right text-rose-300 tabular-nums">
+                            ${(pl.buyoutClause ?? Math.round(pl.marketValue * 2.2)).toLocaleString('pt-BR')}
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            )}
           </div>
 
           {/* Championship History Table */}
@@ -455,6 +720,11 @@ export const RankingView: React.FC<RankingViewProps> = ({
                                 {t('rank.yourTeam')}
                               </span>
                             )}
+                            {team.investorBacking && (
+                              <span className="text-[11px] font-mono text-emerald-400 ml-1">
+                                · INVESTIDOR
+                              </span>
+                            )}
                             {rivalryVal >= 40 && !isMine && (
                               <span className="text-[11px] font-mono text-rose-400 ml-1">
                                 · CLÁSSICO
@@ -508,6 +778,21 @@ export const RankingView: React.FC<RankingViewProps> = ({
           </table>
         </div>
       </div>
+
+      {inspectedPlayer && selectedTeam && (
+        <PlayerModal
+          player={inspectedPlayer}
+          team={selectedTeam}
+          isMyPlayer={selectedTeam.id === world.myTeamId}
+          canBuyout={Boolean(
+            world.myTeamId &&
+              selectedTeam.id !== world.myTeamId &&
+              !world.rosterLockActive
+          )}
+          onBuyout={handleBuyout}
+          onClose={() => setInspectedPlayer(null)}
+        />
+      )}
     </div>
   );
 };

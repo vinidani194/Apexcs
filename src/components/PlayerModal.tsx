@@ -1,14 +1,23 @@
 import React, { useState } from 'react';
-import { GearSlot, PERIPHERAL_CATALOG, Player, Team } from '../types/game.ts';
+import {
+  GearSlot,
+  PERIPHERAL_CATALOG,
+  PLAYER_PERKS_CATALOG,
+  Player,
+  Team,
+} from '../types/game.ts';
 import { AttributeRadarChart } from './PlayerCharts.tsx';
-import { X, Activity, HeartPulse, Award, DollarSign, Cpu } from 'lucide-react';
+import { X, Activity, HeartPulse, Award, DollarSign, Cpu, FileSignature, Sparkles, ShieldAlert } from 'lucide-react';
 
 interface PlayerModalProps {
   player: Player;
   team?: Team;
   isMyPlayer?: boolean;
   canBuy?: boolean;
+  canBuyout?: boolean;
   onBuy?: (playerId: string) => void;
+  onBuyout?: (playerId: string) => Promise<void> | void;
+  onRenewContract?: (playerId: string, tier: 'standard' | 'protected' | 'armored') => Promise<void> | void;
   onToggleStarter?: (playerId: string) => void;
   onSell?: (playerId: string) => void;
   onBuyGear?: (playerId: string, specId: string) => Promise<void> | void;
@@ -45,7 +54,10 @@ export const PlayerModal: React.FC<PlayerModalProps> = ({
   team,
   isMyPlayer,
   canBuy,
+  canBuyout,
   onBuy,
+  onBuyout,
+  onRenewContract,
   onToggleStarter,
   onSell,
   onBuyGear,
@@ -185,6 +197,7 @@ export const PlayerModal: React.FC<PlayerModalProps> = ({
                 <div className="text-sm font-semibold text-white">{player.realName}</div>
                 <div className="font-mono">
                   {player.nationality} · {player.age} anos · Potencial {player.potential}★
+                  {player.personality ? ` · Perfil: ${player.personality}` : ''}
                 </div>
                 <div className="font-mono text-slate-300">
                   Clube: {team ? `${team.name} [${team.tag}]` : 'Agente Livre (Mercado)'}
@@ -236,6 +249,17 @@ export const PlayerModal: React.FC<PlayerModalProps> = ({
                 </div>
                 <div className="flex items-center justify-between">
                   <span className="text-slate-400 flex items-center gap-1.5">
+                    <FileSignature className="w-3.5 h-3.5 text-amber-400" />
+                    Contrato / Multa Rescisória
+                  </span>
+                  <span className="text-white tabular-nums">
+                    {player.teamId
+                      ? `${player.contractSeasonsLeft ?? 2} temp. · $${(player.buyoutClause ?? Math.round(player.marketValue * 2.2)).toLocaleString('pt-BR')}`
+                      : 'Sem vínculo ativo'}
+                  </span>
+                </div>
+                <div className="flex items-center justify-between">
+                  <span className="text-slate-400 flex items-center gap-1.5">
                     <Activity className="w-3.5 h-3.5 text-sky-400" />
                     Clutches / Mapas
                   </span>
@@ -244,6 +268,38 @@ export const PlayerModal: React.FC<PlayerModalProps> = ({
                   </span>
                 </div>
               </div>
+
+              {/* Player Perks */}
+              {player.perks && player.perks.length > 0 && (
+                <div className="bg-[#0B0E14] border border-slate-800 rounded p-3 space-y-2">
+                  <div className="text-[11px] font-mono text-amber-400 flex items-center gap-1.5">
+                    <Sparkles className="w-3.5 h-3.5" />
+                    PERKS ÚNICOS DO ATLETA
+                  </div>
+                  <div className="space-y-1.5">
+                    {player.perks.map((perkId) => {
+                      const spec = PLAYER_PERKS_CATALOG[perkId];
+                      if (!spec) return null;
+                      const toneCls =
+                        spec.tone === 'gold'
+                          ? 'text-amber-400'
+                          : spec.tone === 'emerald'
+                          ? 'text-emerald-400'
+                          : spec.tone === 'sky'
+                          ? 'text-sky-400'
+                          : spec.tone === 'violet'
+                          ? 'text-violet-400'
+                          : 'text-rose-400';
+                      return (
+                        <div key={perkId} className="text-xs border-t border-slate-800/70 pt-1.5 first:border-t-0 first:pt-0">
+                          <span className={`font-semibold ${toneCls}`}>{spec.name}: </span>
+                          <span className="text-slate-300">{spec.description}</span>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
 
               {/* Action buttons */}
               <div className="flex flex-wrap gap-2 pt-1">
@@ -254,6 +310,21 @@ export const PlayerModal: React.FC<PlayerModalProps> = ({
                     className="flex-1 py-2 px-4 bg-amber-500 hover:bg-amber-400 disabled:opacity-50 text-slate-950 font-semibold text-xs rounded transition-colors whitespace-nowrap cursor-pointer"
                   >
                     Contratar (${(player.teamId ? player.askingPrice : player.marketValue).toLocaleString('pt-BR')})
+                  </button>
+                )}
+                {!isMyPlayer && canBuyout && onBuyout && player.teamId && (
+                  <button
+                    disabled={actionBusy}
+                    onClick={() =>
+                      runModalAction(
+                        () => onBuyout(player.id),
+                        `Multa rescisória paga! ${player.nickname} agora defende seu clube.`
+                      )
+                    }
+                    className="flex-1 py-2 px-4 bg-rose-600 hover:bg-rose-500 disabled:opacity-50 text-white font-semibold text-xs rounded transition-colors flex items-center justify-center gap-1.5 whitespace-nowrap cursor-pointer"
+                  >
+                    <ShieldAlert className="w-3.5 h-3.5" />
+                    Pagar Multa Rescisória (${(player.buyoutClause ?? Math.round(player.marketValue * 2.2)).toLocaleString('pt-BR')})
                   </button>
                 )}
                 {isMyPlayer && onToggleStarter && (
@@ -277,6 +348,74 @@ export const PlayerModal: React.FC<PlayerModalProps> = ({
               </div>
             </div>
           </div>
+
+          {/* Contract Renewal Controls for Own Player */}
+          {isMyPlayer && onRenewContract && (
+            <div className="bg-[#0B0E14] border border-slate-800 rounded-lg p-4 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="text-xs font-semibold text-white flex items-center gap-1.5">
+                  <FileSignature className="w-4 h-4 text-amber-400" />
+                  Renovação de Contrato & Blindagem de Multa Rescisória
+                </div>
+                <span className="text-[11px] font-mono text-slate-400 tabular-nums">
+                  Atual: {player.contractSeasonsLeft ?? 2} temp. · Multa ${(player.buyoutClause ?? Math.round(player.marketValue * 2.2)).toLocaleString('pt-BR')}
+                </span>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                {(
+                  [
+                    {
+                      tier: 'standard' as const,
+                      label: 'Padrão (+2 Temp.)',
+                      desc: 'Mantém multa base · +3% salário · +8% moral',
+                      bonusFactor: 0.06,
+                    },
+                    {
+                      tier: 'protected' as const,
+                      label: 'Protegido (+2 Temp.)',
+                      desc: '+25% multa rescisória · +10% salário · +8% moral',
+                      bonusFactor: 0.12,
+                    },
+                    {
+                      tier: 'armored' as const,
+                      label: 'Blindado (+3 Temp.)',
+                      desc: '+55% multa rescisória · +22% salário · +8% moral',
+                      bonusFactor: 0.2,
+                    },
+                  ]
+                ).map((opt) => {
+                  const cost = Math.max(
+                    12_000,
+                    Math.round((player.marketValue * opt.bonusFactor) / 1000) * 1000
+                  );
+                  return (
+                    <div
+                      key={opt.tier}
+                      className="bg-[#121722] border border-slate-800 rounded p-3 flex flex-col justify-between space-y-2.5"
+                    >
+                      <div>
+                        <div className="text-xs font-semibold text-white">{opt.label}</div>
+                        <div className="text-[11px] text-slate-400 mt-0.5">{opt.desc}</div>
+                      </div>
+                      <button
+                        type="button"
+                        disabled={actionBusy}
+                        onClick={() =>
+                          runModalAction(
+                            () => onRenewContract(player.id, opt.tier),
+                            `Contrato de ${player.nickname} renovado (${opt.label})!`
+                          )
+                        }
+                        className="w-full py-1.5 px-2.5 bg-[#1B2332] hover:bg-amber-500 hover:text-slate-950 disabled:opacity-45 border border-slate-700 text-slate-100 font-mono text-[11px] font-semibold rounded transition-colors cursor-pointer"
+                      >
+                        Luvas: ${cost.toLocaleString('pt-BR')}
+                      </button>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          )}
 
           {/* Peripherals / Setup */}
           <div className="bg-[#0B0E14] border border-slate-800 rounded-lg p-4 space-y-3">

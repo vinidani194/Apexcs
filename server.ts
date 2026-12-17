@@ -11,11 +11,13 @@ import { SPONSOR_CATALOG } from './src/server/names.ts';
 import {
   CLUB_STORE_CATALOG,
   ClubStoreItemId,
+  CSMap,
   DailyMissionMetric,
   GEAR_CRATE_CATALOG,
   GearCrateSpec,
   HQ_BUILDINGS_CATALOG,
   HQBuildingKey,
+  JerseyPattern,
   OFFICIAL_MAPS,
   PlayerRole,
 } from './src/types/game.ts';
@@ -433,11 +435,13 @@ async function startServer() {
   app.post('/api/matches/scrim', requireAuth, (req: AuthRequest, res: Response) => {
     try {
       const { targetTeamId, mapName } = req.body ?? {};
+      const isLiveVeto = mapName === 'LIVE_VETO';
+      const isOfficialMap =
+        typeof mapName === 'string' && OFFICIAL_MAPS.includes(mapName as CSMap);
       if (
         !targetTeamId ||
         typeof targetTeamId !== 'string' ||
-        typeof mapName !== 'string' ||
-        !OFFICIAL_MAPS.includes(mapName as (typeof OFFICIAL_MAPS)[number])
+        (!isLiveVeto && !isOfficialMap)
       ) {
         res.status(400).json({ error: 'Equipe adversária ou mapa oficial inválido.' });
         return;
@@ -445,11 +449,119 @@ async function startServer() {
       const match = worldEngine.challengeScrim(
         req.user!.uid,
         targetTeamId,
-        mapName as (typeof OFFICIAL_MAPS)[number]
+        (isLiveVeto ? 'LIVE_VETO' : mapName) as CSMap | 'LIVE_VETO'
       );
       res.json({ match });
     } catch (err: unknown) {
       res.status(400).json({ error: err instanceof Error ? err.message : 'Erro ao agendar Scrim.' });
+    }
+  });
+
+  // ===================== JERSEY, DILEMMAS, CONTRACTS, BUYOUTS & LIVE VETO ROUTES =====================
+
+  app.post('/api/team/jersey', requireAuth, (req: AuthRequest, res: Response) => {
+    try {
+      const { pattern, primaryColor, secondaryColor, accentColor, collarColor, sponsorText } =
+        req.body ?? {};
+      if (
+        typeof pattern !== 'string' ||
+        typeof primaryColor !== 'string' ||
+        typeof secondaryColor !== 'string' ||
+        typeof accentColor !== 'string' ||
+        typeof collarColor !== 'string'
+      ) {
+        res.status(400).json({ error: 'Parâmetros inválidos para a camisa do clube.' });
+        return;
+      }
+      const result = worldEngine.updateTeamJersey(req.user!.uid, {
+        pattern: pattern as JerseyPattern,
+        primaryColor,
+        secondaryColor,
+        accentColor,
+        collarColor,
+        sponsorText: typeof sponsorText === 'string' ? sponsorText : undefined,
+      });
+      res.json(result);
+    } catch (err: unknown) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Erro ao salvar camisa.' });
+    }
+  });
+
+  app.post('/api/team/dilemma/resolve', requireAuth, (req: AuthRequest, res: Response) => {
+    try {
+      const { dilemmaId, choiceId } = req.body ?? {};
+      if (
+        typeof dilemmaId !== 'string' ||
+        !dilemmaId.trim() ||
+        typeof choiceId !== 'string' ||
+        !choiceId.trim()
+      ) {
+        res.status(400).json({ error: 'Dilema ou opção inválida.' });
+        return;
+      }
+      const result = worldEngine.resolveManagerDilemma(
+        req.user!.uid,
+        dilemmaId.trim(),
+        choiceId.trim()
+      );
+      res.json(result);
+    } catch (err: unknown) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Erro ao resolver dilema.' });
+    }
+  });
+
+  app.post('/api/team/player/renew', requireAuth, (req: AuthRequest, res: Response) => {
+    try {
+      const { playerId, tier } = req.body ?? {};
+      if (
+        typeof playerId !== 'string' ||
+        !playerId.trim() ||
+        (tier !== 'standard' && tier !== 'protected' && tier !== 'armored')
+      ) {
+        res.status(400).json({ error: 'Atleta ou plano de renovação inválido.' });
+        return;
+      }
+      const result = worldEngine.renewPlayerContract(req.user!.uid, playerId.trim(), tier);
+      res.json(result);
+    } catch (err: unknown) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Erro ao renovar contrato.' });
+    }
+  });
+
+  app.post('/api/market/buyout', requireAuth, (req: AuthRequest, res: Response) => {
+    try {
+      const { playerId } = req.body ?? {};
+      if (typeof playerId !== 'string' || !playerId.trim()) {
+        res.status(400).json({ error: 'ID do atleta inválido.' });
+        return;
+      }
+      const result = worldEngine.buyoutPlayer(req.user!.uid, playerId.trim());
+      res.json(result);
+    } catch (err: unknown) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Erro ao pagar multa rescisória.' });
+    }
+  });
+
+  app.post('/api/matches/veto/action', requireAuth, (req: AuthRequest, res: Response) => {
+    try {
+      const { matchId, mapName } = req.body ?? {};
+      if (
+        typeof matchId !== 'string' ||
+        !matchId.trim() ||
+        typeof mapName !== 'string' ||
+        !OFFICIAL_MAPS.includes(mapName as CSMap)
+      ) {
+        res.status(400).json({ error: 'Partida ou mapa oficial inválido para Map Veto.' });
+        return;
+      }
+      const result = worldEngine.submitLiveVetoAction(
+        req.user!.uid,
+        matchId.trim(),
+        mapName as CSMap
+      );
+      res.json(result);
+    } catch (err: unknown) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Erro ao registrar veto de mapa.' });
     }
   });
 

@@ -1,5 +1,13 @@
 import React, { useEffect, useState } from 'react';
-import { PERIPHERAL_CATALOG, Player, PlayerAuction, PlayerRole, Team, WorldSnapshot } from '../../types/game.ts';
+import {
+  PERIPHERAL_CATALOG,
+  PLAYER_PERKS_CATALOG,
+  Player,
+  PlayerAuction,
+  PlayerRole,
+  Team,
+  WorldSnapshot,
+} from '../../types/game.ts';
 import { authFetch } from '../../lib/firebase.ts';
 import { useI18n } from '../../lib/i18n.tsx';
 import { PlayerModal } from '../PlayerModal.tsx';
@@ -181,6 +189,11 @@ export const MarketView: React.FC<MarketViewProps> = ({
                   ).length
                 : 0;
               const draftVal = Math.max(auc.minNextBid, bidDrafts[auc.id] ?? auc.minNextBid);
+              const isSuperstarAuction = p.overall >= 88 || auc.currentBid >= 1_000_000;
+              const bidStep = auc.currentBid >= 500_000 ? 50_000 : 10_000;
+              const perkLabels = (p.perks ?? [])
+                .map((id) => PLAYER_PERKS_CATALOG[id]?.name)
+                .filter(Boolean);
 
               return (
                 <div
@@ -190,6 +203,8 @@ export const MarketView: React.FC<MarketViewProps> = ({
                       ? 'border-slate-800/70 opacity-75'
                       : isMyLead
                       ? 'border-emerald-500/60'
+                      : isSuperstarAuction
+                      ? 'border-amber-500/60'
                       : 'border-slate-800'
                   }`}
                 >
@@ -203,7 +218,9 @@ export const MarketView: React.FC<MarketViewProps> = ({
                         <Clock className="w-3.5 h-3.5" />
                         {isClosed ? 'ENCERRADO' : formatAuctionRemaining(auc.endsAt, nowMs)}
                       </span>
-                      <span className="text-slate-400 tabular-nums">{auc.bidCount} lances</span>
+                      <span className={isSuperstarAuction ? 'text-amber-400 font-semibold tabular-nums' : 'text-slate-400 tabular-nums'}>
+                        {isSuperstarAuction ? `MILIONÁRIO · ${auc.bidCount} lances` : `${auc.bidCount} lances`}
+                      </span>
                     </div>
 
                     <div className="flex items-start justify-between gap-3">
@@ -216,7 +233,13 @@ export const MarketView: React.FC<MarketViewProps> = ({
                         </button>
                         <div className="text-xs font-mono text-slate-400">
                           {p.role} · {p.age} anos · {p.nationality} · {p.potential}★
+                          {p.personality ? ` · ${p.personality}` : ''}
                         </div>
+                        {perkLabels.length > 0 && (
+                          <div className="text-[11px] font-mono text-amber-400/95 mt-0.5">
+                            Perks: {perkLabels.join(' · ')}
+                          </div>
+                        )}
                       </div>
                       <div className="text-right font-mono">
                         <div className="text-2xl font-bold text-amber-400 tabular-nums">
@@ -276,7 +299,7 @@ export const MarketView: React.FC<MarketViewProps> = ({
                         <input
                           type="number"
                           min={auc.minNextBid}
-                          step={1500}
+                          step={bidStep}
                           value={draftVal}
                           onChange={(e) =>
                             setBidDrafts((prev) => ({
@@ -360,9 +383,17 @@ export const MarketView: React.FC<MarketViewProps> = ({
                         className="cursor-pointer hover:bg-slate-800/30 transition-colors"
                       >
                         <td className="py-2.5 px-4 font-sans">
-                          <div className="font-semibold text-white">{p.nickname}</div>
+                          <div className="font-semibold text-white">
+                            {p.nickname}
+                            {p.perks && p.perks.length > 0 && (
+                              <span className="ml-2 text-[11px] font-mono font-normal text-amber-400">
+                                · {p.perks.map((id) => PLAYER_PERKS_CATALOG[id]?.shortLabel).filter(Boolean).join(' / ')}
+                              </span>
+                            )}
+                          </div>
                           <div className="text-[11px] text-slate-500">
                             {p.realName} · {p.nationality}
+                            {p.personality ? ` · ${p.personality}` : ''}
                           </div>
                         </td>
                         <td className="py-2.5 px-3 text-slate-300">{p.role}</td>

@@ -23,6 +23,8 @@ import { MatchDetailModal } from './components/MatchDetailModal.tsx';
 import { NotificationsDrawer } from './components/NotificationsDrawer.tsx';
 import { InboxModal } from './components/InboxModal.tsx';
 import { MissionsDrawer } from './components/MissionsDrawer.tsx';
+import { DilemmaModal } from './components/DilemmaModal.tsx';
+import { LiveVetoModal, LiveVetoUpdatePayload } from './components/LiveVetoModal.tsx';
 import { HomeView } from './components/views/HomeView.tsx';
 import { LiveView } from './components/views/LiveView.tsx';
 import { TournamentsView } from './components/views/TournamentsView.tsx';
@@ -44,6 +46,8 @@ import {
   Bell,
   Mail,
   Gift,
+  Sparkles,
+  Swords,
 } from 'lucide-react';
 
 type TabKey = 'home' | 'live' | 'tournaments' | 'ranking' | 'team' | 'market' | 'admin';
@@ -54,6 +58,8 @@ interface LiveToastItem {
   body: string;
   kind: 'notification' | 'message';
   actionMatchId?: string;
+  actionLiveVetoMatchId?: string;
+  actionOpenDilemma?: boolean;
   actionTab?: 'home' | 'live' | 'tournaments' | 'ranking' | 'team' | 'market';
   actionPeerTeamId?: string;
   actionOpenMissions?: boolean;
@@ -77,11 +83,14 @@ function MainApp() {
   const [liveClockOffsetMs, setLiveClockOffsetMs] = useState(0);
   const [nowTick, setNowTick] = useState(Date.now());
 
-  // Real-time Notifications, Direct Messages & Daily Missions state
+  // Real-time Notifications, Direct Messages, Daily Missions, Dilemmas & Live Veto state
   const [notificationsOpen, setNotificationsOpen] = useState(false);
   const [inboxOpen, setInboxOpen] = useState(false);
   const [inboxInitialPeer, setInboxInitialPeer] = useState<string | null>(null);
   const [missionsOpen, setMissionsOpen] = useState(false);
+  const [dilemmaOpen, setDilemmaOpen] = useState(false);
+  const [liveVetoMatchId, setLiveVetoMatchId] = useState<string | null>(null);
+  const [liveVetoPushedMap, setLiveVetoPushedMap] = useState<Record<string, LiveVetoUpdatePayload>>({});
 
   const [liveNotifications, setLiveNotifications] = useState<TeamNotification[]>([]);
   const [unreadNotificationsCount, setUnreadNotificationsCount] = useState(0);
@@ -95,6 +104,11 @@ function MainApp() {
   const seenToastIdsRef = useRef<Set<string>>(new Set());
   const inboxOpenRef = useRef(false);
   const myTeamIdRef = useRef<string | null>(null);
+  const liveVetoMatchIdRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    liveVetoMatchIdRef.current = liveVetoMatchId;
+  }, [liveVetoMatchId]);
 
   useEffect(() => {
     inboxOpenRef.current = inboxOpen;
@@ -301,6 +315,45 @@ function MainApp() {
             if (payload.type === 'mission:updated') {
               setDailyActivity(payload.activity);
               setClaimableMissionsCount(payload.claimableMissionsCount);
+              return;
+            }
+
+            if (payload.type === 'veto:update') {
+              const update: LiveVetoUpdatePayload = {
+                matchId: payload.matchId,
+                liveVeto: payload.liveVeto,
+                vetoLog: payload.vetoLog,
+                maps: payload.maps,
+                status: payload.status,
+              };
+              setLiveVetoPushedMap((prev) => ({ ...prev, [payload.matchId]: update }));
+              if (
+                payload.liveVeto?.status === 'active' &&
+                liveVetoMatchIdRef.current !== payload.matchId
+              ) {
+                const turn = payload.liveVeto.sequence[payload.liveVeto.currentStepIndex];
+                if (turn && turn.teamId === myTeamIdRef.current) {
+                  pushToast({
+                    id: `veto_${payload.matchId}_${payload.liveVeto.currentStepIndex}`,
+                    title: 'Map Veto ao Vivo — Sua Vez!',
+                    body: 'Escolha ou bana um mapa na sala de Map Veto antes do timer encerrar.',
+                    kind: 'notification',
+                    actionLiveVetoMatchId: payload.matchId,
+                  });
+                }
+              }
+              return;
+            }
+
+            if (payload.type === 'dilemma:new') {
+              pushToast({
+                id: `dilemma_${payload.dilemma.id}`,
+                title: `Bastidores: ${payload.dilemma.title}`,
+                body: payload.dilemma.description.slice(0, 110),
+                kind: 'notification',
+                actionOpenDilemma: true,
+              });
+              fetchWorld();
             }
           } catch {
             // Ignore malformed socket frames
@@ -394,6 +447,14 @@ function MainApp() {
 
   const handleToastClick = (toast: LiveToastItem) => {
     setToasts((prev) => prev.filter((item) => item.id !== toast.id));
+    if (toast.actionLiveVetoMatchId) {
+      setLiveVetoMatchId(toast.actionLiveVetoMatchId);
+      return;
+    }
+    if (toast.actionOpenDilemma) {
+      setDilemmaOpen(true);
+      return;
+    }
     if (toast.actionMatchId) {
       setSelectedMatchId(toast.actionMatchId);
       return;
@@ -780,7 +841,27 @@ function MainApp() {
                   {formatTeamRegionBadge(myTeam.region)} [{myTeam.tag}] · Div {myTeam.division} · #{myTeam.vrsRank} VRS ·{' '}
                   <span className="text-emerald-400">${myTeam.cash.toLocaleString('pt-BR')}</span>
                 </span>
-                <div className="flex items-center gap-1.5">
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {world?.activeVetoMatchIds && world.activeVetoMatchIds.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => setLiveVetoMatchId(world.activeVetoMatchIds![0])}
+                      className="px-2.5 py-1.5 rounded border text-[11px] font-sans font-semibold inline-flex items-center gap-1.5 bg-amber-500 text-slate-950 border-amber-400 hover:bg-amber-400 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                    >
+                      <Swords className="w-3.5 h-3.5 shrink-0" />
+                      <span>Map Veto Ao Vivo</span>
+                    </button>
+                  )}
+                  {myTeam.activeDilemma && (
+                    <button
+                      type="button"
+                      onClick={() => setDilemmaOpen(true)}
+                      className="px-2.5 py-1.5 rounded border text-[11px] font-sans font-medium inline-flex items-center gap-1.5 bg-violet-500/20 border-violet-500/50 text-violet-200 hover:bg-violet-500/30 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                    >
+                      <Sparkles className="w-3.5 h-3.5 text-violet-300 shrink-0" />
+                      <span>Dilema (1)</span>
+                    </button>
+                  )}
                   <button
                     type="button"
                     onClick={() => setMissionsOpen(true)}
@@ -912,6 +993,7 @@ function MainApp() {
                 world={world}
                 onRefresh={fetchWorld}
                 onOpenMatch={(id) => setSelectedMatchId(id)}
+                onOpenLiveVeto={(id) => setLiveVetoMatchId(id)}
                 onMessageTeam={(teamId) => openInboxWithPeer(teamId)}
               />
             )}
@@ -921,6 +1003,7 @@ function MainApp() {
                 teamsMap={teamsMap}
                 onRefresh={fetchWorld}
                 onOpenAuth={() => setShowAuthModal(true)}
+                onOpenDilemma={() => setDilemmaOpen(true)}
               />
             )}
             {activeTab === 'market' && (
@@ -1012,7 +1095,36 @@ function MainApp() {
           matchId={selectedMatchId}
           teamsMap={teamsMap}
           roundDurationMs={world?.roundDurationMs ?? 30000}
+          myTeamId={world?.myTeamId ?? null}
+          onOpenLiveVeto={(id) => {
+            setSelectedMatchId(null);
+            setLiveVetoMatchId(id);
+          }}
           onClose={() => setSelectedMatchId(null)}
+        />
+      )}
+
+      {liveVetoMatchId && myTeam && (
+        <LiveVetoModal
+          matchId={liveVetoMatchId}
+          myTeamId={myTeam.id}
+          teamsMap={teamsMap}
+          pushedVetoUpdate={liveVetoPushedMap[liveVetoMatchId] ?? null}
+          onEnterLiveMatch={(id) => {
+            setLiveVetoMatchId(null);
+            setSelectedMatchId(id);
+          }}
+          onRefreshWorld={fetchWorld}
+          onClose={() => setLiveVetoMatchId(null)}
+        />
+      )}
+
+      {dilemmaOpen && myTeam?.activeDilemma && (
+        <DilemmaModal
+          dilemma={myTeam.activeDilemma}
+          teamCash={myTeam.cash}
+          onResolved={fetchWorld}
+          onClose={() => setDilemmaOpen(false)}
         />
       )}
 

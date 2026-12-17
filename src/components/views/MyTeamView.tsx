@@ -11,8 +11,10 @@ import {
   GearInventoryItem,
   HQ_BUILDINGS_CATALOG,
   HQBuildingKey,
+  JerseyPattern,
   OFFICIAL_MAPS,
   PERIPHERAL_CATALOG,
+  PLAYER_PERKS_CATALOG,
   PeripheralSpec,
   PreMatchStance,
   STAFF_LEVEL_COSTS,
@@ -28,6 +30,7 @@ import { authFetch } from '../../lib/firebase.ts';
 import { useI18n } from '../../lib/i18n.tsx';
 import { formatTeamRegionBadge } from '../../lib/regions.ts';
 import { TeamLogo } from '../TeamLogo.tsx';
+import { TeamJerseySvg } from '../TeamJerseySvg.tsx';
 import { PlayerModal } from '../PlayerModal.tsx';
 import {
   Shield,
@@ -46,6 +49,8 @@ import {
   Package,
   Trophy,
   Cpu,
+  Sparkles,
+  Shirt,
 } from 'lucide-react';
 
 interface MyTeamViewProps {
@@ -53,6 +58,7 @@ interface MyTeamViewProps {
   teamsMap: Record<string, Team>;
   onRefresh: () => void;
   onOpenAuth: () => void;
+  onOpenDilemma?: () => void;
 }
 
 interface SponsorOption {
@@ -91,10 +97,11 @@ export const MyTeamView: React.FC<MyTeamViewProps> = ({
   teamsMap,
   onRefresh,
   onOpenAuth,
+  onOpenDilemma,
 }) => {
   const { t } = useI18n();
   const myTeam = world.myTeamId ? teamsMap[world.myTeamId] : null;
-  const [subTab, setSubTab] = useState<'roster' | 'tactics' | 'hq' | 'academy' | 'finances' | 'store' | 'history'>('roster');
+  const [subTab, setSubTab] = useState<'roster' | 'tactics' | 'hq' | 'brand' | 'academy' | 'finances' | 'store' | 'history'>('roster');
   const [selectedPlayerId, setSelectedPlayerId] = useState<string | null>(null);
   const [sponsors, setSponsors] = useState<SponsorOption[]>([]);
   const [busy, setBusy] = useState(false);
@@ -108,6 +115,14 @@ export const MyTeamView: React.FC<MyTeamViewProps> = ({
     spec: PeripheralSpec;
   } | null>(null);
   const [equipTargetByItem, setEquipTargetByItem] = useState<Record<string, string>>({});
+
+  // Jersey Designer state
+  const [jerseyPattern, setJerseyPattern] = useState<JerseyPattern>(myTeam?.jersey?.pattern ?? 'chevron');
+  const [jerseyPrimary, setJerseyPrimary] = useState<string>(myTeam?.jersey?.primaryColor ?? myTeam?.primaryColor ?? '#F59E0B');
+  const [jerseySecondary, setJerseySecondary] = useState<string>(myTeam?.jersey?.secondaryColor ?? myTeam?.secondaryColor ?? '#1E293B');
+  const [jerseyAccent, setJerseyAccent] = useState<string>(myTeam?.jersey?.accentColor ?? '#F8FAFC');
+  const [jerseyCollar, setJerseyCollar] = useState<string>(myTeam?.jersey?.collarColor ?? '#0F172A');
+  const [jerseySponsor, setJerseySponsor] = useState<string>(myTeam?.jersey?.sponsorText ?? '');
 
   const [style, setStyle] = useState<TacticalStyle>(myTeam?.tactics.style ?? 'Equilibrado');
   const [aggression, setAggression] = useState<number>(myTeam?.tactics.aggression ?? 55);
@@ -138,6 +153,14 @@ export const MyTeamView: React.FC<MyTeamViewProps> = ({
       setTrFocus(myTeam.tactics.trFocus ?? 'Default & Pickoff');
       setVetoPickPriority(myTeam.tactics.vetoPickPriority ?? myTeam.tactics.mapFocus ?? 'Mirage');
       setVetoBanPriority(myTeam.tactics.vetoBanPriority ?? 'Nuke');
+      if (myTeam.jersey) {
+        setJerseyPattern(myTeam.jersey.pattern);
+        setJerseyPrimary(myTeam.jersey.primaryColor);
+        setJerseySecondary(myTeam.jersey.secondaryColor);
+        setJerseyAccent(myTeam.jersey.accentColor);
+        setJerseyCollar(myTeam.jersey.collarColor);
+        setJerseySponsor(myTeam.jersey.sponsorText ?? '');
+      }
     }
   }, [myTeam?.id]);
 
@@ -253,17 +276,36 @@ export const MyTeamView: React.FC<MyTeamViewProps> = ({
               emblemStyle={myTeam.emblemStyle}
               size={56}
             />
+            <TeamJerseySvg
+              jersey={myTeam.jersey}
+              tag={myTeam.tag}
+              fallbackPrimary={myTeam.primaryColor}
+              fallbackSecondary={myTeam.secondaryColor}
+              size={54}
+              className="hidden sm:block shrink-0"
+            />
             <div>
               <h1 className="text-3xl font-display font-bold text-white">
                 {myTeam.name} [{myTeam.tag}]
               </h1>
               <div className="text-xs font-mono text-slate-300 mt-0.5">
-                {formatTeamRegionBadge(myTeam.region)} · Manager: {myTeam.managerName} · {t('subbar.division')} {myTeam.division} · #{myTeam.vrsRank} VRS · {t('home.chemistry')} {myTeam.chemistry}%
+                {formatTeamRegionBadge(myTeam.region)} · Manager: {myTeam.managerName} · Técnico: {myTeam.coachName ?? 'Staff'} · {t('subbar.division')} {myTeam.division} · #{myTeam.vrsRank} VRS · {t('home.chemistry')} {myTeam.chemistry}%
               </div>
+              {myTeam.investorBacking && (
+                <div className="text-[11px] font-mono text-emerald-400 mt-0.5">
+                  Aporte Milionário: {myTeam.investorBacking.investorName} (+${(myTeam.investorBacking.amountInvested / 1_000_000).toFixed(2)}M)
+                </div>
+              )}
             </div>
           </div>
 
-          <div className="flex items-center gap-6 font-mono text-right">
+          <div className="flex flex-wrap items-center gap-6 font-mono text-right">
+            <div>
+              <div className="text-[11px] text-slate-400">TORCIDA</div>
+              <div className="text-xl font-bold text-sky-400 tabular-nums">
+                {(myTeam.fanbase ?? 1800).toLocaleString('pt-BR')}
+              </div>
+            </div>
             <div>
               <div className="text-[11px] text-slate-400">TÍTULOS</div>
               <div className="text-xl font-bold text-amber-400 tabular-nums">
@@ -286,6 +328,31 @@ export const MyTeamView: React.FC<MyTeamViewProps> = ({
         </div>
       </div>
 
+      {/* Pending Manager Dilemma Callout */}
+      {myTeam.activeDilemma && onOpenDilemma && (
+        <div className="bg-[#151A2B] border border-violet-500/50 rounded-lg px-5 py-4 flex flex-wrap items-center justify-between gap-4">
+          <div className="space-y-1">
+            <div className="text-[11px] font-mono text-violet-300 font-semibold flex items-center gap-1.5">
+              <Sparkles className="w-3.5 h-3.5 text-violet-400" />
+              EVENTO DE BASTIDORES AGUARDANDO DECISÃO · {myTeam.activeDilemma.category.toUpperCase()}
+            </div>
+            <div className="text-base font-display font-bold text-white">
+              {myTeam.activeDilemma.title}
+            </div>
+            <div className="text-xs text-slate-300">
+              {myTeam.activeDilemma.description}
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={onOpenDilemma}
+            className="px-4 py-2 bg-amber-500 hover:bg-amber-400 text-slate-950 font-semibold text-xs rounded transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+          >
+            Decidir Agora
+          </button>
+        </div>
+      )}
+
       {/* Sub-navigation */}
       <div className="flex flex-wrap items-center justify-between gap-4">
         <div className="flex flex-wrap items-center gap-1 p-1 bg-[#121722] border border-slate-800 rounded-md">
@@ -294,6 +361,7 @@ export const MyTeamView: React.FC<MyTeamViewProps> = ({
               ['roster', t('team.tabRoster')],
               ['tactics', t('team.tabTactics')],
               ['hq', t('team.tabHq')],
+              ['brand', 'Torcida & Camisa'],
               ['academy', t('team.tabAcademy')],
               ['finances', t('team.tabFinances')],
               ['store', t('team.tabStore')],
@@ -353,15 +421,14 @@ export const MyTeamView: React.FC<MyTeamViewProps> = ({
               <table className="w-full text-left border-collapse">
                 <thead>
                   <tr className="border-b border-slate-800 bg-[#0F141D] text-[11px] font-mono text-slate-400">
-                    <th className="py-2.5 px-4">Jogador</th>
+                    <th className="py-2.5 px-4">Jogador & Perks</th>
                     <th className="py-2.5 px-3">Função</th>
                     <th className="py-2.5 px-3 text-right">OVR</th>
-                    <th className="py-2.5 px-3 text-right">Mira</th>
-                    <th className="py-2.5 px-3 text-right">Refl</th>
                     <th className="py-2.5 px-3 text-right">Setup</th>
                     <th className="py-2.5 px-3 text-right">Moral / Fadiga</th>
+                    <th className="py-2.5 px-3 text-right">Contrato / Multa</th>
                     <th className="py-2.5 px-3 text-right">Salário/sem</th>
-                    <th className="py-2.5 px-4 text-right">Status Médico</th>
+                    <th className="py-2.5 px-4 text-right">Status</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-800/70 text-xs font-mono">
@@ -371,6 +438,9 @@ export const MyTeamView: React.FC<MyTeamViewProps> = ({
                           (id) => (PERIPHERAL_CATALOG.find((s) => s.id === id)?.tier ?? 0) >= 1
                         ).length
                       : 0;
+                    const perkLabels = (p.perks ?? [])
+                      .map((id) => PLAYER_PERKS_CATALOG[id]?.shortLabel)
+                      .filter(Boolean);
                     return (
                       <tr
                         key={p.id}
@@ -383,18 +453,30 @@ export const MyTeamView: React.FC<MyTeamViewProps> = ({
                             <span className="text-[11px] font-mono text-amber-400">
                               {p.isStarter ? '· TITULAR' : '· RESERVA'}
                             </span>
+                            {perkLabels.length > 0 && (
+                              <span className="text-[11px] font-mono text-sky-400 font-normal ml-1.5">
+                                · {perkLabels.join(' / ')}
+                              </span>
+                            )}
                           </div>
                           <div className="text-[11px] text-slate-500">
-                            {p.realName} · {p.age} anos · {p.potential}★ pot.
+                            {p.realName} · {p.age} anos · {p.potential}★
+                            {p.personality ? ` · ${p.personality}` : ''}
                           </div>
                         </td>
                         <td className="py-3 px-3 text-slate-300">{p.role}</td>
                         <td className="py-3 px-3 text-right font-bold text-amber-400 tabular-nums">{p.overall}</td>
-                        <td className="py-3 px-3 text-right text-slate-200 tabular-nums">{p.attributes.aim}</td>
-                        <td className="py-3 px-3 text-right text-slate-200 tabular-nums">{p.attributes.reflex}</td>
                         <td className="py-3 px-3 text-right text-sky-400 tabular-nums">{proGearCount}/4 Pro</td>
                         <td className="py-3 px-3 text-right text-slate-300 tabular-nums">
                           {p.morale}% / {p.fatigue}%
+                        </td>
+                        <td className="py-3 px-3 text-right tabular-nums">
+                          <span className={(p.contractSeasonsLeft ?? 2) <= 1 ? 'text-rose-400 font-semibold' : 'text-slate-200'}>
+                            {p.contractSeasonsLeft ?? 2}T
+                          </span>
+                          <span className="text-slate-500 ml-1">
+                            · ${Math.round((p.buyoutClause ?? p.marketValue * 2.2) / 1000)}k
+                          </span>
                         </td>
                         <td className="py-3 px-3 text-right text-slate-300 tabular-nums">
                           ${p.salary.toLocaleString('pt-BR')}
@@ -764,6 +846,240 @@ export const MyTeamView: React.FC<MyTeamViewProps> = ({
           </div>
         </div>
       )}
+
+      {subTab === 'brand' && (() => {
+        const fanFavCount = starters.filter((p) => p.perks?.includes('fan_favorite')).length;
+        const capsules = myTeam.stickerCapsules ?? [];
+        const totalStickerRoyalties = capsules.reduce((s, c) => s + c.royaltyEarned, 0);
+        const patternOptions: { id: JerseyPattern; label: string }[] = [
+          { id: 'classic', label: 'Clássica' },
+          { id: 'stripes', label: 'Listrada' },
+          { id: 'chevron', label: 'Chevron Pro' },
+          { id: 'diagonal', label: 'Faixa Diagonal' },
+          { id: 'split', label: 'Meio a Meio' },
+          { id: 'gradient', label: 'Degradê LAN' },
+        ];
+        return (
+          <div className="space-y-6">
+            {/* Fanbase & Merchandising KPIs */}
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+              <div className="bg-[#121722] border border-slate-800 rounded-lg p-4">
+                <div className="text-xs text-slate-400">Torcida Fiel (Fanbase)</div>
+                <div className="text-2xl font-display font-bold text-sky-400 font-mono tabular-nums mt-1">
+                  {(myTeam.fanbase ?? 1800).toLocaleString('pt-BR')}
+                </div>
+                <div className="text-[11px] text-slate-500 mt-1">
+                  Cresce com vitórias, títulos e estrelas
+                </div>
+              </div>
+              <div className="bg-[#121722] border border-slate-800 rounded-lg p-4">
+                <div className="text-xs text-slate-400">Merchandising Acumulado</div>
+                <div className="text-2xl font-display font-bold text-emerald-400 font-mono tabular-nums mt-1">
+                  ${(myTeam.merchRevenueTotal ?? 0).toLocaleString('pt-BR')}
+                </div>
+                <div className="text-[11px] font-mono text-slate-400 mt-1 tabular-nums">
+                  Último jogo: +${(myTeam.lastMerchPayout ?? 0).toLocaleString('pt-BR')}
+                </div>
+              </div>
+              <div className="bg-[#121722] border border-slate-800 rounded-lg p-4">
+                <div className="text-xs text-slate-400">Multiplicador Comercial</div>
+                <div className="text-2xl font-display font-bold text-amber-400 font-mono tabular-nums mt-1">
+                  +{hqState.mediaHouse * 14 + fanFavCount * 20}%
+                </div>
+                <div className="text-[11px] text-slate-500 mt-1">
+                  Estúdio Nv.{hqState.mediaHouse}/5 · {fanFavCount} Ídolo(s) da Torcida
+                </div>
+              </div>
+              <div className="bg-[#121722] border border-slate-800 rounded-lg p-4">
+                <div className="text-xs text-slate-400">Royalties de Stickers (Major)</div>
+                <div className="text-2xl font-display font-bold text-violet-400 font-mono tabular-nums mt-1">
+                  ${totalStickerRoyalties.toLocaleString('pt-BR')}
+                </div>
+                <div className="text-[11px] text-slate-500 mt-1">
+                  {capsules.length} cápsula(s) lançada(s)
+                </div>
+              </div>
+            </div>
+
+            {/* Interactive Jersey Designer */}
+            <div className="bg-[#121722] border border-slate-800 rounded-lg p-6">
+              <div className="flex flex-wrap items-center justify-between gap-3 mb-5">
+                <div>
+                  <h2 className="text-2xl font-display font-bold text-white flex items-center gap-2">
+                    <Shirt className="w-5 h-5 text-amber-400" />
+                    Estúdio da Camisa Oficial & Merchandising
+                  </h2>
+                  <p className="text-xs text-slate-400 mt-1">
+                    Personalize o manto oficial do seu clube. Sua camisa aparece no seu Warroom e no Perfil Público do Ranking.
+                  </p>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-center">
+                <div className="lg:col-span-5 bg-[#0B0E14] border border-slate-800 rounded-lg p-6 flex flex-col items-center justify-center space-y-3">
+                  <TeamJerseySvg
+                    jersey={{
+                      pattern: jerseyPattern,
+                      primaryColor: jerseyPrimary,
+                      secondaryColor: jerseySecondary,
+                      accentColor: jerseyAccent,
+                      collarColor: jerseyCollar,
+                      sponsorText: jerseySponsor,
+                    }}
+                    tag={myTeam.tag}
+                    size={195}
+                  />
+                  <div className="text-xs font-mono text-slate-400">
+                    Manto Oficial · {myTeam.name} [{myTeam.tag}]
+                  </div>
+                </div>
+
+                <div className="lg:col-span-7 space-y-4">
+                  <div>
+                    <label className="block text-xs text-slate-400 mb-2">Modelo da Camisa</label>
+                    <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+                      {patternOptions.map((opt) => (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          onClick={() => setJerseyPattern(opt.id)}
+                          className={`px-3 py-2 text-xs font-semibold rounded border transition-colors cursor-pointer ${
+                            jerseyPattern === opt.id
+                              ? 'bg-amber-500 text-slate-950 border-amber-400'
+                              : 'bg-[#0B0E14] text-slate-300 border-slate-800 hover:border-slate-600'
+                          }`}
+                        >
+                          {opt.label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                    {(
+                      [
+                        ['Cor Principal', jerseyPrimary, setJerseyPrimary],
+                        ['Cor Secundária', jerseySecondary, setJerseySecondary],
+                        ['Cor de Detalhe', jerseyAccent, setJerseyAccent],
+                        ['Gola & Mangas', jerseyCollar, setJerseyCollar],
+                      ] as const
+                    ).map(([label, val, setter]) => (
+                      <label
+                        key={label}
+                        className="bg-[#0B0E14] border border-slate-800 rounded p-2.5 flex flex-col gap-1.5 cursor-pointer"
+                      >
+                        <span className="text-[11px] text-slate-400">{label}</span>
+                        <div className="flex items-center gap-2">
+                          <input
+                            type="color"
+                            value={val}
+                            onChange={(e) => setter(e.target.value)}
+                            className="w-7 h-7 rounded border border-slate-700 bg-transparent cursor-pointer"
+                          />
+                          <span className="text-[11px] font-mono text-slate-200 uppercase">
+                            {val}
+                          </span>
+                        </div>
+                      </label>
+                    ))}
+                  </div>
+
+                  <div>
+                    <label className="block text-xs text-slate-400 mb-1.5">
+                      Patrocinador / Estampa no Peito (opcional, máx. 22 caracteres)
+                    </label>
+                    <input
+                      type="text"
+                      maxLength={22}
+                      value={jerseySponsor}
+                      onChange={(e) => setJerseySponsor(e.target.value)}
+                      placeholder="Ex: HYPERX, APEX LABS ou deixe vazio para usar a TAG"
+                      className="w-full bg-[#0B0E14] border border-slate-800 rounded px-3 py-2 text-xs text-white focus:outline-none focus:border-amber-500"
+                    />
+                  </div>
+
+                  <div className="pt-1">
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() =>
+                        runAction(
+                          '/api/team/jersey',
+                          {
+                            pattern: jerseyPattern,
+                            primaryColor: jerseyPrimary,
+                            secondaryColor: jerseySecondary,
+                            accentColor: jerseyAccent,
+                            collarColor: jerseyCollar,
+                            sponsorText: jerseySponsor,
+                          },
+                          'Camisa oficial do clube atualizada e lançada para a torcida!'
+                        )
+                      }
+                      className="px-5 py-2.5 bg-amber-500 hover:bg-amber-400 disabled:opacity-50 text-slate-950 font-semibold text-xs rounded transition-colors cursor-pointer"
+                    >
+                      Salvar Camisa Oficial
+                    </button>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            {/* Major Sticker Capsules Gallery */}
+            <div className="bg-[#121722] border border-slate-800 rounded-lg p-6 space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h2 className="text-2xl font-display font-bold text-white flex items-center gap-2">
+                    <Sparkles className="w-5 h-5 text-amber-400" />
+                    Cápsulas de Stickers & Royalties do Major
+                  </h2>
+                  <p className="text-xs text-slate-400 mt-1">
+                    Todas as 16 equipes classificadas para o Major (via VRS Regional ou RMR) recebem automaticamente sua Cápsula Oficial de Stickers com royalties milionários — e bônus extra ao chegar nos Playoffs (Legends) ou levantar o troféu (Champions).
+                  </p>
+                </div>
+              </div>
+
+              {capsules.length === 0 ? (
+                <div className="bg-[#0B0E14] border border-slate-800 rounded p-6 text-center text-xs text-slate-400">
+                  Classifique-se para o ApexCS Major (Dia 6 da temporada) para desbloquear a primeira Cápsula de Stickers Holo/Gold da sua organização e faturar royalties!
+                </div>
+              ) : (
+                <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+                  {capsules.map((cap) => {
+                    const tierColor =
+                      cap.tier === 'Champions'
+                        ? 'text-amber-400 border-amber-500/60'
+                        : cap.tier === 'Legends'
+                        ? 'text-violet-400 border-violet-500/50'
+                        : cap.tier === 'Challengers'
+                        ? 'text-sky-400 border-sky-500/40'
+                        : 'text-emerald-400 border-slate-700';
+                    return (
+                      <div
+                        key={cap.id}
+                        className={`bg-[#0B0E14] border rounded-lg p-4 space-y-2 ${tierColor}`}
+                      >
+                        <div className="flex items-center justify-between text-[11px] font-mono">
+                          <span className="font-bold uppercase">
+                            CÁPSULA {cap.tier}
+                          </span>
+                          <span className="text-slate-400">Temp. {cap.seasonNumber}</span>
+                        </div>
+                        <div className="text-sm font-semibold text-white">
+                          {cap.tournamentName}
+                        </div>
+                        <div className="text-xs font-mono text-emerald-400 tabular-nums pt-1 border-t border-slate-800/80">
+                          Royalties creditados: +${cap.royaltyEarned.toLocaleString('pt-BR')}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          </div>
+        );
+      })()}
 
       {subTab === 'academy' && (
         <div className="bg-[#121722] border border-slate-800 rounded-lg p-6 space-y-5">
@@ -1552,6 +1868,14 @@ export const MyTeamView: React.FC<MyTeamViewProps> = ({
           player={selectedPlayer}
           team={myTeam}
           isMyPlayer
+          onRenewContract={async (pid, tier) => {
+            await runAction(
+              '/api/team/player/renew',
+              { playerId: pid, tier },
+              'Contrato renovado e multa rescisória atualizada!',
+              true
+            );
+          }}
           onToggleStarter={async (pid) => {
             const ok = await runAction(
               '/api/team/lineup/toggle',

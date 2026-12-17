@@ -7,6 +7,8 @@ interface MatchDetailModalProps {
   matchId: string;
   teamsMap: Record<string, Team>;
   roundDurationMs: number;
+  myTeamId?: string | null;
+  onOpenLiveVeto?: (matchId: string) => void;
   onClose: () => void;
 }
 
@@ -14,6 +16,8 @@ export const MatchDetailModal: React.FC<MatchDetailModalProps> = ({
   matchId,
   teamsMap,
   roundDurationMs,
+  myTeamId,
+  onOpenLiveVeto,
   onClose,
 }) => {
   const [match, setMatch] = useState<Match | null>(null);
@@ -175,6 +179,30 @@ export const MatchDetailModal: React.FC<MatchDetailModalProps> = ({
             </div>
           ) : (
             <>
+              {match.liveVeto?.status === 'active' && (
+                <div className="bg-amber-950/40 border border-amber-500/60 rounded-lg p-4 flex flex-wrap items-center justify-between gap-3">
+                  <div className="space-y-0.5">
+                    <div className="text-xs font-mono font-bold text-amber-400">
+                      MAP VETO AO VIVO EM ANDAMENTO (HUMANO VS HUMANO)
+                    </div>
+                    <div className="text-xs text-slate-200">
+                      Os managers estão escolhendo e banindo os mapas da série em tempo real antes do Round 1.
+                    </div>
+                  </div>
+                  {onOpenLiveVeto &&
+                    myTeamId &&
+                    (match.teamAId === myTeamId || match.teamBId === myTeamId) && (
+                      <button
+                        type="button"
+                        onClick={() => onOpenLiveVeto(match.id)}
+                        className="px-4 py-2 bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs font-semibold rounded transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                      >
+                        Abrir Sala de Map Veto
+                      </button>
+                    )}
+                </div>
+              )}
+
               {/* Scoreboard Banner */}
               <div className="bg-[#0B0E14] border border-slate-800 rounded-lg p-5">
                 <div className="grid grid-cols-1 md:grid-cols-11 items-center gap-4">

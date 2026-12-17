@@ -203,6 +203,107 @@ export interface PlayerInjury {
   recoveryAt: number; // timestamp ms
 }
 
+export type PlayerPersonality =
+  | 'Profissional'
+  | 'Competitivo'
+  | 'Frio'
+  | 'Carismático'
+  | 'Instável'
+  | 'Veterano';
+
+export type PlayerPerkId =
+  | 'clutch_minister'
+  | 'lan_monster'
+  | 'pistol_king'
+  | 'igl_mentor'
+  | 'entry_fragger'
+  | 'ice_veins'
+  | 'fan_favorite'
+  | 'tilt_prone'
+  | 'prodigy'
+  | 'eco_cobra';
+
+export interface PlayerPerkSpec {
+  id: PlayerPerkId;
+  name: string;
+  shortLabel: string;
+  description: string;
+  tone: 'gold' | 'emerald' | 'sky' | 'violet' | 'rose';
+}
+
+export const PLAYER_PERKS_CATALOG: Record<PlayerPerkId, PlayerPerkSpec> = {
+  clutch_minister: {
+    id: 'clutch_minister',
+    name: 'Rei do Clutch',
+    shortLabel: 'Clutch',
+    description: '+6 Clutch efetivo em rounds decisivos, 1vX e Overtime.',
+    tone: 'gold',
+  },
+  lan_monster: {
+    id: 'lan_monster',
+    name: 'Monstro de LAN',
+    shortLabel: 'LAN',
+    description: '+3.5 OVR efetivo em Masters, Copas Regionais, RMR e Major.',
+    tone: 'violet',
+  },
+  pistol_king: {
+    id: 'pistol_king',
+    name: 'Rei do Pistol',
+    shortLabel: 'Pistol',
+    description: '+12% impacto nos rounds 1 e 13 (Pistol Rounds).',
+    tone: 'sky',
+  },
+  igl_mentor: {
+    id: 'igl_mentor',
+    name: 'Líder Nato',
+    shortLabel: 'Mentor',
+    description: '+4% força tática da lineup e bônus de entrosamento.',
+    tone: 'emerald',
+  },
+  entry_fragger: {
+    id: 'entry_fragger',
+    name: 'Abridor Explosivo',
+    shortLabel: 'Entry',
+    description: '+9% impacto em duelos de abertura (First Kills) no lado TR.',
+    tone: 'gold',
+  },
+  ice_veins: {
+    id: 'ice_veins',
+    name: 'Sangue Frio',
+    shortLabel: 'Frio',
+    description: 'Imune à queda de performance por pressão de palco ou moral baixa.',
+    tone: 'sky',
+  },
+  fan_favorite: {
+    id: 'fan_favorite',
+    name: 'Ídolo da Torcida',
+    shortLabel: 'Ídolo',
+    description: '+20% crescimento de torcida e receita de merchandising.',
+    tone: 'violet',
+  },
+  tilt_prone: {
+    id: 'tilt_prone',
+    name: 'Pavio Curto',
+    shortLabel: 'Volátil',
+    description: 'Brilha com moral alta (+3 OVR acima de 85%), mas sofre se cair abaixo de 55%.',
+    tone: 'rose',
+  },
+  prodigy: {
+    id: 'prodigy',
+    name: 'Prodígio',
+    shortLabel: 'Prodígio',
+    description: 'Evolução acelerada (+35%) em treinos e partidas oficiais.',
+    tone: 'emerald',
+  },
+  eco_cobra: {
+    id: 'eco_cobra',
+    name: 'Terror de Eco',
+    shortLabel: 'Eco',
+    description: '+14% impacto em rounds Eco e Forçado (Deagle/MP9).',
+    tone: 'gold',
+  },
+};
+
 export interface Player {
   id: string;
   nickname: string;
@@ -224,6 +325,10 @@ export interface Player {
   askingPrice: number;
   isAcademy: boolean;
   gear?: PlayerGear;
+  personality?: PlayerPersonality;
+  perks?: PlayerPerkId[];
+  contractSeasonsLeft?: number; // 1..4 seasons remaining
+  buyoutClause?: number; // USD buyout fee to sign directly from current club
   careerStats: {
     mapsPlayed: number;
     kills: number;
@@ -423,6 +528,58 @@ export interface TeamTournamentRecord {
   finishedAt: number;
 }
 
+export type JerseyPattern = 'classic' | 'stripes' | 'chevron' | 'diagonal' | 'split' | 'gradient';
+
+export interface TeamJersey {
+  pattern: JerseyPattern;
+  primaryColor: string;
+  secondaryColor: string;
+  accentColor: string;
+  collarColor: string;
+  sponsorText?: string;
+}
+
+export interface MajorStickerCapsule {
+  id: string;
+  seasonNumber: number;
+  tournamentId: string;
+  tournamentName: string;
+  tier: 'Contenders' | 'Challengers' | 'Legends' | 'Champions';
+  royaltyEarned: number;
+  awardedAt: number;
+}
+
+export interface InvestorBacking {
+  investorName: string;
+  sector: string;
+  amountInvested: number;
+  investedAt: number;
+  seasonNumber: number;
+}
+
+export interface ManagerDilemmaChoice {
+  id: string;
+  label: string;
+  effectPreview: string;
+  cashDelta?: number;
+  fanbaseDelta?: number;
+  moraleDelta?: number;
+  fatigueDelta?: number;
+  chemistryDelta?: number;
+  mapMasteryDelta?: number;
+  vrsDelta?: number;
+}
+
+export interface ManagerDilemma {
+  id: string;
+  title: string;
+  category: 'Elenco' | 'Mídia' | 'Patrocínio' | 'Bootcamp' | 'Investidor';
+  description: string;
+  createdAt: number;
+  expiresAt: number;
+  choices: ManagerDilemmaChoice[];
+}
+
 export interface Team {
   id: string;
   name: string;
@@ -462,6 +619,18 @@ export interface Team {
   rivalries?: Record<string, number>; // teamId -> intensity 0..100
   lastScrimAt?: number;
   promotedAt?: number;
+  fanbase?: number; // Number of fans supporting the org
+  jersey?: TeamJersey;
+  merchRevenueTotal?: number;
+  lastMerchPayout?: number;
+  stickerCapsules?: MajorStickerCapsule[];
+  activeDilemma?: ManagerDilemma | null;
+  lastDilemmaAt?: number;
+  coachName?: string;
+  coachChangesCount?: number;
+  recentForm?: ('W' | 'L')[];
+  poorTournamentsStreak?: number;
+  investorBacking?: InvestorBacking | null;
 }
 
 export interface VetoStep {
@@ -470,6 +639,26 @@ export interface VetoStep {
   teamTag: string;
   action: 'ban' | 'pick' | 'decider';
   map: CSMap;
+}
+
+export interface LiveVetoTurn {
+  step: number;
+  teamId: string;
+  action: 'ban' | 'pick';
+}
+
+export interface LiveVetoState {
+  status: 'active' | 'completed';
+  startedAt: number;
+  turnStartedAt: number;
+  turnDeadlineAt: number;
+  turnDurationMs: number;
+  currentStepIndex: number; // 0..5
+  sequence: LiveVetoTurn[];
+  remainingMaps: CSMap[];
+  bannedMaps: CSMap[];
+  pickedMaps: { map: CSMap; pickedByTeamId: string }[];
+  deciderMap: CSMap | null;
 }
 
 export interface KillfeedEvent {
@@ -558,6 +747,7 @@ export interface Match {
   isLanStage?: boolean;
   stanceA?: PreMatchStance;
   stanceB?: PreMatchStance;
+  liveVeto?: LiveVetoState | null;
   roundLogs: RoundEvent[];
   playerStats: Record<string, PlayerMatchStat>;
 }
@@ -829,7 +1019,9 @@ export type RealtimeServerEvent =
   | { type: 'notification:new'; notification: TeamNotification; unreadNotificationsCount: number }
   | { type: 'message:new'; message: DirectMessage; unreadMessagesCount: number }
   | { type: 'mission:updated'; activity: TeamDailyActivityState; claimableMissionsCount: number }
-  | { type: 'presence:update'; onlineTeamIds: string[] };
+  | { type: 'presence:update'; onlineTeamIds: string[] }
+  | { type: 'veto:update'; matchId: string; liveVeto: LiveVetoState; vetoLog: VetoStep[]; maps: MatchMapState[]; status: Match['status'] }
+  | { type: 'dilemma:new'; dilemma: ManagerDilemma };
 
 export interface WorldSnapshot {
   serverTime: number;
@@ -862,6 +1054,8 @@ export interface WorldSnapshot {
   unreadNotificationsCount?: number;
   unreadMessagesCount?: number;
   claimableMissionsCount?: number;
+  hasActiveDilemma?: boolean;
+  activeVetoMatchIds?: string[];
   onlineTeamIds?: string[];
   isAdmin?: boolean;
   adminLogs?: AdminActionLog[];
