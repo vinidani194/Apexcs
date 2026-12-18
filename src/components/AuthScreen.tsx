@@ -12,9 +12,14 @@ import {
   REGION_SPECS,
   RegionId,
 } from '../lib/regions.ts';
+import {
+  GLOBAL_CITIES,
+  getCityById,
+  pickDefaultCityForCountry,
+} from '../lib/cities.ts';
 import { LANGUAGE_OPTIONS, useI18n } from '../lib/i18n.tsx';
 import { TeamLogo } from './TeamLogo.tsx';
-import { Shield, AlertTriangle, LogOut, Globe } from 'lucide-react';
+import { Shield, AlertTriangle, LogOut, Globe, MapPin } from 'lucide-react';
 
 interface AuthScreenProps {
   existingUid: string | null;
@@ -50,6 +55,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
   const [teamTag, setTeamTag] = useState('');
   const [selectedRegion, setSelectedRegion] = useState<RegionId>('SA');
   const [countryCode, setCountryCode] = useState<string>('BR');
+  const [hqCityId, setHqCityId] = useState<string>(() => pickDefaultCityForCountry('BR', 0).id);
   const [primaryColor, setPrimaryColor] = useState(COLOR_PRESETS[0]);
   const [emblemStyle, setEmblemStyle] = useState(0);
   const [busy, setBusy] = useState(false);
@@ -57,6 +63,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
 
   const regionCountries = getCountriesByRegion(selectedRegion);
   const selectedCountry = getCountrySpec(countryCode) ?? regionCountries[0];
+  const selectedCity = getCityById(hqCityId) ?? GLOBAL_CITIES[0];
 
   useEffect(() => {
     if (existingDisplayName && !managerName) {
@@ -68,8 +75,15 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
     setSelectedRegion(nextRegion);
     const list = getCountriesByRegion(nextRegion);
     if (list.length > 0 && !list.some((c) => c.code === countryCode)) {
-      setCountryCode(list[0].code);
+      const nextCode = list[0].code;
+      setCountryCode(nextCode);
+      setHqCityId(pickDefaultCityForCountry(nextCode, 0).id);
     }
+  };
+
+  const handleCountryChange = (nextCode: string) => {
+    setCountryCode(nextCode);
+    setHqCityId(pickDefaultCityForCountry(nextCode, 0).id);
   };
 
   const createClubOnServerAndFirestore = async (
@@ -97,6 +111,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
         primaryColor,
         emblemStyle,
         countryCode,
+        hqCityId,
       }),
     });
     const data = await res.json();
@@ -384,8 +399,8 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
                 </div>
               </div>
 
-              {/* Region & Country Cascading Selectors */}
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              {/* Region, Country & HQ City Selectors */}
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                 <div>
                   <label className="block text-xs font-medium text-slate-400 mb-1">
                     {t('auth.region')}
@@ -408,7 +423,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
                   </label>
                   <select
                     value={countryCode}
-                    onChange={(e) => setCountryCode(e.target.value)}
+                    onChange={(e) => handleCountryChange(e.target.value)}
                     className="w-full bg-[#0B0E14] border border-slate-800 rounded px-3 py-2 text-sm text-white focus:outline-none focus:border-amber-500"
                   >
                     {regionCountries.map((c) => (
@@ -418,7 +433,44 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
                     ))}
                   </select>
                 </div>
+                <div>
+                  <label className="block text-xs font-medium text-slate-400 mb-1">
+                    Cidade-Sede (QG)
+                  </label>
+                  <select
+                    value={hqCityId}
+                    onChange={(e) => setHqCityId(e.target.value)}
+                    className="w-full bg-[#0B0E14] border border-slate-800 rounded px-3 py-2 text-sm text-white focus:outline-none focus:border-amber-500"
+                  >
+                    <optgroup label="Recomendadas na Região">
+                      {GLOBAL_CITIES.filter((c) => c.regionId === selectedRegion).map((c) => (
+                        <option key={c.id} value={c.id}>
+                          {c.name} ({c.countryCode})
+                        </option>
+                      ))}
+                    </optgroup>
+                    <optgroup label="Outras Sedes Globais">
+                      {GLOBAL_CITIES.filter((c) => c.regionId !== selectedRegion).map((c) => (
+                        <option key={c.id} value={c.id}>
+                          {c.name} ({getCountrySpec(c.countryCode)?.names[lang] ?? c.countryCode})
+                        </option>
+                      ))}
+                    </optgroup>
+                  </select>
+                </div>
               </div>
+
+              {selectedCity && (
+                <div className="bg-[#0B0E14] border border-slate-800/90 rounded px-3 py-2 text-[11px] font-mono text-slate-400 flex flex-wrap items-center justify-between gap-2">
+                  <span className="inline-flex items-center gap-1.5 text-slate-200">
+                    <MapPin className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+                    <strong>{selectedCity.name}</strong> ({getCountrySpec(selectedCity.countryCode)?.names[lang] ?? selectedCity.countryCode})
+                  </span>
+                  <span className="tabular-nums">
+                    Economia <strong className="text-emerald-400">{selectedCity.baseEconomy}/100</strong> · Custo <strong className="text-slate-200">{selectedCity.costIndex.toFixed(2)}x</strong> · Hype <strong className="text-amber-400">{selectedCity.baseHype}</strong> · Base <strong className="text-sky-400">+{selectedCity.youthTalentBonus}%</strong>
+                  </span>
+                </div>
+              )}
 
               {/* Crest Preview + Color & Emblem selector */}
               <div className="flex flex-wrap items-center justify-between gap-4 bg-[#0B0E14] border border-slate-800 rounded p-3">

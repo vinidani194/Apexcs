@@ -24,7 +24,8 @@ import {
   getVrsMacroRegion,
   getVrsMacroRegionSpec,
 } from '../../lib/regions.ts';
-import { Building2, Mail, Search, Sparkles, Swords, Trophy, Users, X } from 'lucide-react';
+import { GLOBAL_CITIES, getCityById } from '../../lib/cities.ts';
+import { Building2, Globe2, Mail, MapPin, Search, Sparkles, Swords, Trophy, Users, X } from 'lucide-react';
 
 interface RankingViewProps {
   world: WorldSnapshot;
@@ -43,7 +44,7 @@ export const RankingView: React.FC<RankingViewProps> = ({
 }) => {
   const { lang, t } = useI18n();
   const [search, setSearch] = useState('');
-  const [regionTab, setRegionTab] = useState<'GLOBAL' | VrsMacroRegion>('GLOBAL');
+  const [regionTab, setRegionTab] = useState<'GLOBAL' | VrsMacroRegion | 'CITIES'>('GLOBAL');
   const [divFilter, setDivFilter] = useState<number | 'ALL'>('ALL');
   const [selectedTeamId, setSelectedTeamId] = useState<string | null>(null);
   const [teamDetail, setTeamDetail] = useState<TeamFullDetail | null>(null);
@@ -128,20 +129,62 @@ export const RankingView: React.FC<RankingViewProps> = ({
 
   const filtered = world.teams.filter((team) => {
     const matchesRegion =
-      regionTab === 'GLOBAL' || getVrsMacroRegion(team.region) === regionTab;
+      regionTab === 'GLOBAL' || regionTab === 'CITIES' || getVrsMacroRegion(team.region) === regionTab;
     const matchesDiv = divFilter === 'ALL' || team.division === divFilter;
     const q = search.trim().toLowerCase();
     const countryName = getCountrySpec(team.region)?.names[lang]?.toLowerCase() ?? '';
+    const cityName = team.hqCityId ? getCityById(team.hqCityId)?.name.toLowerCase() ?? '' : '';
     const matchesSearch =
       !q ||
       team.name.toLowerCase().includes(q) ||
       team.tag.toLowerCase().includes(q) ||
       team.region.toLowerCase().includes(q) ||
-      countryName.includes(q);
+      countryName.includes(q) ||
+      cityName.includes(q);
     return matchesRegion && matchesDiv && matchesSearch;
   });
 
-  const activeRegionSpec = regionTab !== 'GLOBAL' ? getVrsMacroRegionSpec(regionTab) : null;
+  const sortedCities = useMemo(() => {
+    const statesById = new Map((world.cities ?? []).map((c) => [c.cityId, c]));
+    const q = search.trim().toLowerCase();
+    return GLOBAL_CITIES.map((spec) => {
+      const state = statesById.get(spec.id);
+      const clubCount = world.teams.filter((tm) => tm.hqCityId === spec.id).length;
+      const economyIndex = state?.economyIndex ?? spec.baseEconomy;
+      const hype = state?.hypeIndex ?? spec.baseHype;
+      const costIndex = spec.costIndex;
+      const countryLabel = getCountrySpec(spec.countryCode)?.names[lang] ?? spec.countryCode;
+      const competition =
+        clubCount <= 1
+          ? { label: 'Oceano Azul (+35%)', tone: 'text-emerald-400' }
+          : clubCount === 2
+          ? { label: 'Dérbi Local (+20%)', tone: 'text-amber-400' }
+          : clubCount <= 5
+          ? { label: 'Equilibrado', tone: 'text-slate-300' }
+          : { label: 'Saturado (-12%)', tone: 'text-rose-400' };
+      return {
+        spec,
+        countryLabel,
+        clubCount,
+        economyIndex,
+        hype,
+        costIndex,
+        competition,
+        score: economyIndex * 1.2 + hype,
+      };
+    })
+      .filter(
+        (row) =>
+          !q ||
+          row.spec.name.toLowerCase().includes(q) ||
+          row.countryLabel.toLowerCase().includes(q) ||
+          row.spec.countryCode.toLowerCase().includes(q)
+      )
+      .sort((a, b) => b.score - a.score);
+  }, [world.cities, world.teams, search, lang]);
+
+  const activeRegionSpec =
+    regionTab !== 'GLOBAL' && regionTab !== 'CITIES' ? getVrsMacroRegionSpec(regionTab) : null;
 
   const handleScrim = async (targetTeamId: string) => {
     setScrimBusy(true);
@@ -281,10 +324,29 @@ export const RankingView: React.FC<RankingViewProps> = ({
               </button>
             );
           })}
+          <button
+            type="button"
+            onClick={() => setRegionTab('CITIES')}
+            className={`px-3 py-1.5 text-xs font-semibold rounded transition-colors whitespace-nowrap shrink-0 inline-flex items-center gap-1.5 cursor-pointer ${
+              regionTab === 'CITIES'
+                ? 'bg-emerald-500 text-slate-950'
+                : 'text-slate-400 hover:text-white'
+            }`}
+          >
+            <Globe2 className="w-3.5 h-3.5" />
+            <span>Cidades & Economia ({GLOBAL_CITIES.length})</span>
+          </button>
         </div>
 
         <div className="text-xs font-mono text-slate-400">
-          {activeRegionSpec ? (
+          {regionTab === 'CITIES' ? (
+            <span>
+              Economia viva · Vitórias elevam <span className="text-amber-400 font-semibold">Hype & Patrocínio Local</span> · Fundo Solidário:{' '}
+              <span className="text-emerald-400 font-semibold tabular-nums">
+                ${(world.solidarityFundPool ?? 0).toLocaleString('pt-BR')}
+              </span>
+            </span>
+          ) : activeRegionSpec ? (
             <span>
               <span className="text-amber-400 font-semibold">Top {activeRegionSpec.directMajorSlots}</span> Major Direto ·{' '}
               <span className="text-sky-400 font-semibold">
@@ -359,6 +421,49 @@ export const RankingView: React.FC<RankingViewProps> = ({
                     </>
                   )}
                 </div>
+                {selectedTeam.hqCityId && (
+                  <div className="text-[11px] font-mono text-slate-400 mt-0.5 flex flex-wrap items-center gap-x-2.5 gap-y-0.5">
+                    <span className="inline-flex items-center gap-1">
+                      <MapPin className="w-3 h-3 text-amber-400" />
+                      Sede:{' '}
+                      <strong className="text-slate-200">
+                        {getCityById(selectedTeam.hqCityId)?.name ?? selectedTeam.hqCityId}
+                      </strong>
+                    </span>
+                    {selectedTeam.namingRights && (
+                      <>
+                        <span>·</span>
+                        <span>
+                          Arena: <strong className="text-sky-300">{selectedTeam.namingRights.arenaLabel}</strong>
+                        </span>
+                      </>
+                    )}
+                    {selectedTeam.offices && selectedTeam.offices.length > 0 && (
+                      <>
+                        <span>·</span>
+                        <span>
+                          Filiais:{' '}
+                          <strong className="text-emerald-400">
+                            {selectedTeam.offices
+                              .map((o) => getCityById(o.cityId)?.name ?? o.cityId)
+                              .join(', ')}
+                          </strong>
+                        </span>
+                      </>
+                    )}
+                  </div>
+                )}
+                {selectedTeam.sponsors && Object.values(selectedTeam.sponsors).filter(Boolean).length > 0 && (
+                  <div className="text-[11px] font-mono text-slate-400 mt-0.5">
+                    Patrocínios:{' '}
+                    <span className="text-slate-200">
+                      {Object.values(selectedTeam.sponsors)
+                        .filter((s): s is NonNullable<typeof s> => Boolean(s))
+                        .map((s) => s.name)
+                        .join(' · ')}
+                    </span>
+                  </div>
+                )}
                 {selectedTeam.investorBacking && (
                   <div className="text-[11px] font-mono text-emerald-400 mt-0.5">
                     Investidor Milionário: {selectedTeam.investorBacking.investorName} (+${(selectedTeam.investorBacking.amountInvested / 1_000_000).toFixed(2)}M · T{selectedTeam.investorBacking.seasonNumber})
@@ -656,128 +761,222 @@ export const RankingView: React.FC<RankingViewProps> = ({
         </div>
       )}
 
-      <div className="bg-[#121722] border border-slate-800 rounded-lg overflow-hidden">
-        <div className="overflow-x-auto">
-          <table className="w-full text-left border-collapse">
-            <thead>
-              <tr className="border-b border-slate-800 bg-[#0F141D] text-[11px] font-mono text-slate-400">
-                <th className="py-3 px-4">{regionTab === 'GLOBAL' ? t('rank.colPos') : 'REG.'}</th>
-                <th className="py-3 px-3">{t('rank.colTeam')}</th>
-                <th className="py-3 px-3">{t('rank.colDiv')}</th>
-                <th className="py-3 px-3">Vaga VRS</th>
-                <th className="py-3 px-3">{t('rank.colManager')}</th>
-                <th className="py-3 px-3 text-right">{t('rank.colTitles')}</th>
-                <th className="py-3 px-3 text-right">{t('rank.colTrend')}</th>
-                <th className="py-3 px-3 text-right">{t('rank.colDelta')}</th>
-                <th className="py-3 px-4 text-right">{t('rank.colPoints')}</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-slate-800/70 text-xs font-mono">
-              {filtered.map((team) => {
-                const isMine = team.id === world.myTeamId;
-                const isSelected = team.id === selectedTeamId;
-                const rivalryVal = myTeam?.rivalries?.[team.id] ?? 0;
-                const lastCamp = team.tournamentHistory?.[0];
-                const meta = regionalMeta.map.get(team.id);
-                const regSpec = meta ? getVrsMacroRegionSpec(meta.macro) : null;
-                return (
-                  <tr
-                    key={team.id}
-                    onClick={() => {
-                      setSelectedTeamId(team.id);
-                      setScrimMsg(null);
-                    }}
-                    className={`cursor-pointer hover:bg-slate-800/30 transition-colors ${
-                      isSelected ? 'bg-amber-500/15' : isMine ? 'bg-amber-500/10' : ''
-                    }`}
-                  >
-                    <td className="py-2.5 px-4 font-bold text-slate-300 tabular-nums">
-                      {regionTab === 'GLOBAL' ? (
-                        `#${team.vrsRank}`
-                      ) : (
-                        <div>
-                          <span className="text-white">#{meta?.regionalRank ?? '—'}</span>
-                          <div className="text-[10px] font-normal text-slate-500">
-                            Global #{team.vrsRank}
-                          </div>
-                        </div>
-                      )}
-                    </td>
-                    <td className="py-2.5 px-3 font-sans">
-                      <div className="flex items-center gap-2.5">
-                        <TeamLogo
-                          tag={team.tag}
-                          primaryColor={team.primaryColor}
-                          secondaryColor={team.secondaryColor}
-                          emblemStyle={team.emblemStyle}
-                          size={26}
-                        />
-                        <div>
-                          <div className="font-semibold text-white">
-                            {team.name}{' '}
-                            {isMine && (
-                              <span className="text-[11px] font-mono text-amber-400">
-                                {t('rank.yourTeam')}
-                              </span>
-                            )}
-                            {team.investorBacking && (
-                              <span className="text-[11px] font-mono text-emerald-400 ml-1">
-                                · INVESTIDOR
-                              </span>
-                            )}
-                            {rivalryVal >= 40 && !isMine && (
-                              <span className="text-[11px] font-mono text-rose-400 ml-1">
-                                · CLÁSSICO
-                              </span>
-                            )}
-                          </div>
-                          <div className="text-[11px] font-mono text-slate-500">
-                            {team.tag} · {formatTeamRegionBadge(team.region)}
-                            {regSpec ? ` · ${regSpec.names[lang]} #${meta?.regionalRank}` : ''}
-                            {lastCamp ? ` · ${lastCamp.placementLabel} (${lastCamp.tier})` : ''}
-                          </div>
-                        </div>
-                      </div>
-                    </td>
-                    <td className="py-2.5 px-3 text-slate-300">{t('subbar.division')} {team.division}</td>
-                    <td className="py-2.5 px-3 whitespace-nowrap">
-                      {meta?.zone === 'MAJOR' ? (
-                        <span className="text-amber-400 font-semibold">Major Direto</span>
-                      ) : meta?.zone === 'RMR' ? (
-                        <span className="text-sky-400 font-semibold">RMR Play-In</span>
-                      ) : meta?.zone === 'REGIONAL_CUP' ? (
-                        <span className="text-emerald-400">Copa Regional</span>
-                      ) : (
-                        <span className="text-slate-600">—</span>
-                      )}
-                    </td>
-                    <td className="py-2.5 px-3 font-sans text-slate-400">
-                      {team.managerName}
-                      {team.isHuman ? ' (Player)' : ''}
-                    </td>
-                    <td className="py-2.5 px-3 text-right font-bold text-amber-400 tabular-nums">
-                      {team.titlesWon}
-                    </td>
-                    <td className="py-2.5 px-3 text-right">
-                      <VrsSparkline values={team.vrsHistory} />
-                    </td>
-                    <td
-                      className={`py-2.5 px-3 text-right font-semibold tabular-nums ${
-                        team.vrsDelta >= 0 ? 'text-emerald-400' : 'text-rose-400'
+      {regionTab === 'CITIES' ? (
+        <div className="bg-[#121722] border border-slate-800 rounded-lg overflow-hidden">
+          <div className="px-4 py-3 border-b border-slate-800 bg-[#0F141D] flex flex-wrap items-center justify-between gap-2">
+            <div className="text-xs font-mono text-slate-300">
+              Ranking Global de Cidades-Sede — Economia, Hype de Torcida e Oportunidades de Mercado
+            </div>
+            <div className="text-[11px] font-mono text-slate-500">
+              Clique em uma cidade para filtrar clubes sediados lá
+            </div>
+          </div>
+          <div className="overflow-x-auto">
+            <table className="w-full text-left border-collapse">
+              <thead>
+                <tr className="border-b border-slate-800 bg-[#0F141D] text-[11px] font-mono text-slate-400">
+                  <th className="py-3 px-4">#</th>
+                  <th className="py-3 px-3">Cidade-Sede</th>
+                  <th className="py-3 px-3 text-right">Economia</th>
+                  <th className="py-3 px-3">Hype Local</th>
+                  <th className="py-3 px-3 text-right">Custo QG</th>
+                  <th className="py-3 px-3 text-right">Talento Base</th>
+                  <th className="py-3 px-3 text-right">Clubes</th>
+                  <th className="py-3 px-4 text-right">Mercado Local</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-800/70 text-xs font-mono">
+                {sortedCities.map((row, idx) => {
+                  const isMyCity = myTeam?.hqCityId === row.spec.id;
+                  const youthPct = row.spec.youthTalentBonus;
+                  return (
+                    <tr
+                      key={row.spec.id}
+                      onClick={() => {
+                        setSearch(row.spec.name);
+                        setRegionTab('GLOBAL');
+                      }}
+                      className={`cursor-pointer hover:bg-slate-800/30 transition-colors ${
+                        isMyCity ? 'bg-amber-500/10' : ''
                       }`}
                     >
-                      {team.vrsDelta >= 0 ? `+${team.vrsDelta}` : team.vrsDelta}
-                    </td>
-                    <td className="py-2.5 px-4 text-right font-bold text-white tabular-nums">
-                      {team.vrsPoints}
-                    </td>
-                  </tr>
-                );
-              })}
-            </tbody>
-          </table>
+                      <td className="py-2.5 px-4 text-slate-400 tabular-nums">#{idx + 1}</td>
+                      <td className="py-2.5 px-3 font-sans">
+                        <div className="font-semibold text-white">
+                          {row.spec.name}{' '}
+                          {isMyCity && (
+                            <span className="text-[11px] font-mono text-amber-400">· SUA SEDE</span>
+                          )}
+                        </div>
+                        <div className="text-[11px] font-mono text-slate-500">
+                          {row.countryLabel} ({row.spec.countryCode}) · {row.spec.description}
+                        </div>
+                      </td>
+                      <td className="py-2.5 px-3 text-right font-bold text-emerald-400 tabular-nums">
+                        {Math.round(row.economyIndex)}/100
+                      </td>
+                      <td className="py-2.5 px-3 min-w-[140px]">
+                        <div className="flex items-center gap-2">
+                          <div className="flex-1 h-1.5 bg-slate-800 rounded overflow-hidden">
+                            <div
+                              className="h-full bg-amber-400"
+                              style={{ width: `${Math.min(100, Math.max(0, row.hype))}%` }}
+                            />
+                          </div>
+                          <span className="text-amber-400 font-semibold tabular-nums w-8 text-right">
+                            {row.hype}
+                          </span>
+                        </div>
+                      </td>
+                      <td className="py-2.5 px-3 text-right text-slate-300 tabular-nums">
+                        {row.costIndex.toFixed(2)}x
+                      </td>
+                      <td
+                        className={`py-2.5 px-3 text-right font-semibold tabular-nums ${
+                          youthPct > 0 ? 'text-sky-400' : 'text-slate-400'
+                        }`}
+                      >
+                        {youthPct >= 0 ? `+${youthPct}%` : `${youthPct}%`}
+                      </td>
+                      <td className="py-2.5 px-3 text-right text-white font-semibold tabular-nums">
+                        {row.clubCount}
+                      </td>
+                      <td className={`py-2.5 px-4 text-right font-semibold ${row.competition.tone}`}>
+                        {row.competition.label}
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
         </div>
-      </div>
+      ) : (
+        <div className="bg-[#121722] border border-slate-800 rounded-lg overflow-hidden">
+          <div className="overflow-x-auto">
+            <table className="w-full text-left border-collapse">
+              <thead>
+                <tr className="border-b border-slate-800 bg-[#0F141D] text-[11px] font-mono text-slate-400">
+                  <th className="py-3 px-4">{regionTab === 'GLOBAL' ? t('rank.colPos') : 'REG.'}</th>
+                  <th className="py-3 px-3">{t('rank.colTeam')}</th>
+                  <th className="py-3 px-3">{t('rank.colDiv')}</th>
+                  <th className="py-3 px-3">Vaga VRS</th>
+                  <th className="py-3 px-3">{t('rank.colManager')}</th>
+                  <th className="py-3 px-3 text-right">{t('rank.colTitles')}</th>
+                  <th className="py-3 px-3 text-right">{t('rank.colTrend')}</th>
+                  <th className="py-3 px-3 text-right">{t('rank.colDelta')}</th>
+                  <th className="py-3 px-4 text-right">{t('rank.colPoints')}</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-800/70 text-xs font-mono">
+                {filtered.map((team) => {
+                  const isMine = team.id === world.myTeamId;
+                  const isSelected = team.id === selectedTeamId;
+                  const rivalryVal = myTeam?.rivalries?.[team.id] ?? 0;
+                  const lastCamp = team.tournamentHistory?.[0];
+                  const meta = regionalMeta.map.get(team.id);
+                  const regSpec = meta ? getVrsMacroRegionSpec(meta.macro) : null;
+                  const hqCityName = team.hqCityId ? getCityById(team.hqCityId)?.name : null;
+                  return (
+                    <tr
+                      key={team.id}
+                      onClick={() => {
+                        setSelectedTeamId(team.id);
+                        setScrimMsg(null);
+                      }}
+                      className={`cursor-pointer hover:bg-slate-800/30 transition-colors ${
+                        isSelected ? 'bg-amber-500/15' : isMine ? 'bg-amber-500/10' : ''
+                      }`}
+                    >
+                      <td className="py-2.5 px-4 font-bold text-slate-300 tabular-nums">
+                        {regionTab === 'GLOBAL' ? (
+                          `#${team.vrsRank}`
+                        ) : (
+                          <div>
+                            <span className="text-white">#{meta?.regionalRank ?? '—'}</span>
+                            <div className="text-[10px] font-normal text-slate-500">
+                              Global #{team.vrsRank}
+                            </div>
+                          </div>
+                        )}
+                      </td>
+                      <td className="py-2.5 px-3 font-sans">
+                        <div className="flex items-center gap-2.5">
+                          <TeamLogo
+                            tag={team.tag}
+                            primaryColor={team.primaryColor}
+                            secondaryColor={team.secondaryColor}
+                            emblemStyle={team.emblemStyle}
+                            size={26}
+                          />
+                          <div>
+                            <div className="font-semibold text-white">
+                              {team.name}{' '}
+                              {isMine && (
+                                <span className="text-[11px] font-mono text-amber-400">
+                                  {t('rank.yourTeam')}
+                                </span>
+                              )}
+                              {team.investorBacking && (
+                                <span className="text-[11px] font-mono text-emerald-400 ml-1">
+                                  · INVESTIDOR
+                                </span>
+                              )}
+                              {rivalryVal >= 40 && !isMine && (
+                                <span className="text-[11px] font-mono text-rose-400 ml-1">
+                                  · CLÁSSICO
+                                </span>
+                              )}
+                            </div>
+                            <div className="text-[11px] font-mono text-slate-500">
+                              {team.tag} · {formatTeamRegionBadge(team.region)}
+                              {hqCityName ? ` · ${hqCityName}` : ''}
+                              {regSpec ? ` · ${regSpec.names[lang]} #${meta?.regionalRank}` : ''}
+                              {lastCamp ? ` · ${lastCamp.placementLabel} (${lastCamp.tier})` : ''}
+                            </div>
+                          </div>
+                        </div>
+                      </td>
+                      <td className="py-2.5 px-3 text-slate-300">{t('subbar.division')} {team.division}</td>
+                      <td className="py-2.5 px-3 whitespace-nowrap">
+                        {meta?.zone === 'MAJOR' ? (
+                          <span className="text-amber-400 font-semibold">Major Direto</span>
+                        ) : meta?.zone === 'RMR' ? (
+                          <span className="text-sky-400 font-semibold">RMR Play-In</span>
+                        ) : meta?.zone === 'REGIONAL_CUP' ? (
+                          <span className="text-emerald-400">Copa Regional</span>
+                        ) : (
+                          <span className="text-slate-600">—</span>
+                        )}
+                      </td>
+                      <td className="py-2.5 px-3 font-sans text-slate-400">
+                        {team.managerName}
+                        {team.isHuman ? ' (Player)' : ''}
+                      </td>
+                      <td className="py-2.5 px-3 text-right font-bold text-amber-400 tabular-nums">
+                        {team.titlesWon}
+                      </td>
+                      <td className="py-2.5 px-3 text-right">
+                        <VrsSparkline values={team.vrsHistory} />
+                      </td>
+                      <td
+                        className={`py-2.5 px-3 text-right font-semibold tabular-nums ${
+                          team.vrsDelta >= 0 ? 'text-emerald-400' : 'text-rose-400'
+                        }`}
+                      >
+                        {team.vrsDelta >= 0 ? `+${team.vrsDelta}` : team.vrsDelta}
+                      </td>
+                      <td className="py-2.5 px-4 text-right font-bold text-white tabular-nums">
+                        {team.vrsPoints}
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
 
       {inspectedPlayer && selectedTeam && (
         <PlayerModal

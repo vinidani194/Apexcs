@@ -1,14 +1,20 @@
 import crypto from 'crypto';
 import {
+  CityEconomyState,
   JerseyPattern,
   ManagerDilemma,
+  NamingRightsDeal,
   Player,
   PlayerPerkId,
   PlayerPersonality,
   PlayerRole,
+  PresidentProfile,
+  SponsorSlot,
   Team,
   TeamJersey,
+  TeamSponsor,
 } from '../types/game.ts';
+import { CitySpec, GLOBAL_CITIES, getCityById } from '../lib/cities.ts';
 
 export const COACH_NAMES: string[] = [
   'Rafael "Tatico" Mendes',
@@ -439,6 +445,60 @@ export function generateManagerDilemma(team: Team, now: number): ManagerDilemma 
     },
   ];
 
+  // Add Bet-specific or City-specific dilemmas when relevant
+  const activeSponsors = Object.values(team.sponsors ?? {}).filter(Boolean) as TeamSponsor[];
+  const hasBet = activeSponsors.some((s) => s.isBet) || Boolean(team.activeSponsor?.isBet);
+  if (hasBet) {
+    templates.push({
+      title: 'Polêmica com Patrocinador de Apostas (Bet)',
+      category: 'Patrocínio',
+      description:
+        'Parte da comunidade criticou uma campanha agressiva da sua casa de apostas parceira. A marca oferece um bônus milionário para dobrar a exposição na transmissão.',
+      choices: [
+        {
+          id: 'bet_double_down',
+          label: 'Aceitar campanha agressiva da Bet (+$220.000)',
+          effectPreview: '+$220.000 em caixa · -2.400 torcedores · -3% Moral',
+          cashDelta: 220000,
+          fanbaseDelta: -2400,
+          moraleDelta: -3,
+        },
+        {
+          id: 'bet_responsible',
+          label: 'Exigir campanha de jogo responsável (postura firme)',
+          effectPreview: '+$65.000 · +1.800 torcedores · +3% Moral',
+          cashDelta: 65000,
+          fanbaseDelta: 1800,
+          moraleDelta: 3,
+        },
+      ],
+    });
+  }
+
+  const citySpec = getCityById(team.hqCityId);
+  templates.push({
+    title: `Watch Party Oficial em ${citySpec.name}`,
+    category: 'Mídia',
+    description: `A prefeitura e bares parceiros de ${citySpec.name} propuseram montar um telão oficial para o próximo grande campeonato do clube.`,
+    choices: [
+      {
+        id: 'city_festival',
+        label: `Patrocinar fanfest completa em ${citySpec.name} (-$60.000)`,
+        effectPreview: '-$60.000 · +3.800 torcedores · +5% Moral · aquece Hype da cidade',
+        cashDelta: -60000,
+        fanbaseDelta: 3800,
+        moraleDelta: 5,
+      },
+      {
+        id: 'city_partner_split',
+        label: 'Dividir bilheteria com parceiros locais (sem custo)',
+        effectPreview: '+$85.000 bilheteria · +1.200 torcedores',
+        cashDelta: 85000,
+        fanbaseDelta: 1200,
+      },
+    ],
+  });
+
   const chosen = pickOne(templates);
   return {
     ...chosen,
@@ -447,3 +507,473 @@ export function generateManagerDilemma(team: Team, now: number): ManagerDilemma 
     expiresAt,
   };
 }
+
+// ===================== CITIES, MULTI-SPONSORS, OFFICES & PARITY =====================
+
+export const PAYROLL_LUXURY_THRESHOLD = 260000; // Weekly payroll USD threshold before Luxury Tax kicks in
+export const MAX_INTERNATIONAL_OFFICES = 3;
+
+export interface SponsorOfferTemplate {
+  id: string;
+  slot: SponsorSlot;
+  name: string;
+  sector: string;
+  isBet?: boolean;
+  signingBonus: number;
+  weeklyPayout: number;
+  gearDiscountPct?: number;
+  trainingAimBonus?: number;
+  merchBonusPct?: number;
+  resaleBonusPct?: number;
+  cityId?: string;
+  objectiveLabel: string;
+  objectiveType: 'matches_played' | 'wins' | 'top_vrs';
+  targetValue: number;
+  perkSummary: string;
+  riskWarning?: string;
+}
+
+export const MULTI_SPONSOR_BASE_CATALOG: SponsorOfferTemplate[] = [
+  // MAIN SLOT — BETS (High cash & signing bonus, tougher targets, image/dilemma trade-off)
+  {
+    id: 'sp_bet_apex',
+    slot: 'main',
+    name: 'ApexBet Global',
+    sector: 'Casa de Apostas (Bet)',
+    isBet: true,
+    signingBonus: 420000,
+    weeklyPayout: 210000,
+    objectiveLabel: 'Vencer 6 partidas oficiais na temporada',
+    objectiveType: 'wins',
+    targetValue: 6,
+    perkSummary: 'Maior aporte imediato e bônus agressivo por vitórias',
+    riskWarning: 'Cláusula de queda de divisão + pode gerar dilemas de imagem com a torcida',
+  },
+  {
+    id: 'sp_bet_clutch',
+    slot: 'main',
+    name: 'ClutchGG Bet',
+    sector: 'Casa de Apostas (Bet)',
+    isBet: true,
+    signingBonus: 290000,
+    weeklyPayout: 145000,
+    objectiveLabel: 'Disputar 8 partidas oficiais na temporada',
+    objectiveType: 'matches_played',
+    targetValue: 8,
+    perkSummary: 'Ótima opção para clubes em ascensão financiarem elenco e escritórios',
+    riskWarning: 'Leve cobrança de mídia e risco de rescisão em caso de rebaixamento',
+  },
+  // MAIN SLOT — MASTER BRANDS (Stable prestige, fanbase friendly)
+  {
+    id: 'sp_master_hyperion',
+    slot: 'main',
+    name: 'Hyperion Cloud',
+    sector: 'Master · Tecnologia & Cloud',
+    isBet: false,
+    signingBonus: 220000,
+    weeklyPayout: 135000,
+    objectiveLabel: 'Alcançar Top 25 no Ranking Mundial VRS',
+    objectiveType: 'top_vrs',
+    targetValue: 25,
+    perkSummary: 'Marca premium estável · fortalece imagem e torcida sem risco ético',
+  },
+  {
+    id: 'sp_master_nordicpay',
+    slot: 'main',
+    name: 'NordicPay Fintech',
+    sector: 'Master · Fintech & Banco Digital',
+    isBet: false,
+    signingBonus: 175000,
+    weeklyPayout: 110000,
+    objectiveLabel: 'Vencer 4 partidas oficiais na temporada',
+    objectiveType: 'wins',
+    targetValue: 4,
+    perkSummary: 'Receita previsível e meta acessível para qualquer divisão',
+  },
+  {
+    id: 'sp_master_pulse',
+    slot: 'main',
+    name: 'Pulse Zero Energy',
+    sector: 'Master · Bebidas & Energia',
+    isBet: false,
+    signingBonus: 145000,
+    weeklyPayout: 95000,
+    objectiveLabel: 'Disputar 6 partidas oficiais na temporada',
+    objectiveType: 'matches_played',
+    targetValue: 6,
+    perkSummary: 'Contrato seguro para clubes iniciantes construírem caixa',
+  },
+
+  // PERIPHERALS SLOT (Gear store discount + training aim boost)
+  {
+    id: 'sp_periph_vektor',
+    slot: 'peripherals',
+    name: 'Vektor Pro Gear',
+    sector: 'Periféricos & Mouses Pro',
+    signingBonus: 130000,
+    weeklyPayout: 75000,
+    gearDiscountPct: 20,
+    trainingAimBonus: 1,
+    objectiveLabel: 'Vencer 5 partidas oficiais',
+    objectiveType: 'wins',
+    targetValue: 5,
+    perkSummary: '20% de desconto na Loja de Periféricos + bônus em treino de mira',
+  },
+  {
+    id: 'sp_periph_aegis',
+    slot: 'peripherals',
+    name: 'Aegis Monitors 540Hz',
+    sector: 'Monitores & Hardware',
+    signingBonus: 95000,
+    weeklyPayout: 60000,
+    gearDiscountPct: 14,
+    trainingAimBonus: 1,
+    objectiveLabel: 'Disputar 5 partidas oficiais',
+    objectiveType: 'matches_played',
+    targetValue: 5,
+    perkSummary: '14% de desconto em periféricos/caixas + suporte de treino',
+  },
+
+  // AGENCY SLOT (Merch multiplier + resale value boost on sold players!)
+  {
+    id: 'sp_agency_atlas',
+    slot: 'agency',
+    name: 'Atlas Talent Syndicate',
+    sector: 'Agência Internacional de Talentos',
+    signingBonus: 150000,
+    weeklyPayout: 85000,
+    merchBonusPct: 22,
+    resaleBonusPct: 14,
+    objectiveLabel: 'Vencer 4 partidas oficiais',
+    objectiveType: 'wins',
+    targetValue: 4,
+    perkSummary: '+22% lucro em Merchandising/Camisas + +14% valor na venda de atletas',
+  },
+  {
+    id: 'sp_agency_latam',
+    slot: 'agency',
+    name: 'Vanguard Image & Media',
+    sector: 'Agência Comercial & Imagem',
+    signingBonus: 105000,
+    weeklyPayout: 65000,
+    merchBonusPct: 16,
+    resaleBonusPct: 10,
+    objectiveLabel: 'Disputar 5 partidas oficiais',
+    objectiveType: 'matches_played',
+    targetValue: 5,
+    perkSummary: '+16% lucro em camisas + +10% valor de revenda de joias da base',
+  },
+];
+
+export interface NamingRightsOffer {
+  id: string;
+  sponsorName: string;
+  arenaSuffix: string;
+  baseLumpSum: number;
+  baseSeasonalPayout: number;
+  seasons: number;
+}
+
+export const NAMING_RIGHTS_CATALOG: NamingRightsOffer[] = [
+  {
+    id: 'nr_hyperion',
+    sponsorName: 'Hyperion',
+    arenaSuffix: 'Hyperion Arena',
+    baseLumpSum: 420000,
+    baseSeasonalPayout: 95000,
+    seasons: 3,
+  },
+  {
+    id: 'nr_obsidian',
+    sponsorName: 'Obsidian Bank',
+    arenaSuffix: 'Obsidian House',
+    baseLumpSum: 580000,
+    baseSeasonalPayout: 120000,
+    seasons: 4,
+  },
+  {
+    id: 'nr_voltbet',
+    sponsorName: 'VoltBet',
+    arenaSuffix: 'VoltBet Gaming Center',
+    baseLumpSum: 740000,
+    baseSeasonalPayout: 145000,
+    seasons: 3,
+  },
+];
+
+const PRESIDENT_FIRST = [
+  'Eduardo',
+  'Ricardo',
+  'Henrique',
+  'Soren',
+  'Viktor',
+  'Marcus',
+  'Kenji',
+  'Daniel',
+  'André',
+  'Tomasz',
+  'Mikhail',
+  'Lucas',
+];
+const PRESIDENT_LAST = [
+  'Menezes',
+  'Albuquerque',
+  'Lindqvist',
+  'Kowalski',
+  'Vance',
+  'Takahashi',
+  'Ferraz',
+  'Holm',
+  'Novak',
+  'Sato',
+  'Costa',
+  'Brandt',
+];
+
+export function createPresidentProfile(
+  division: number,
+  isHuman: boolean,
+  managerName?: string
+): PresidentProfile {
+  const baseWealth =
+    division === 1
+      ? 5_200_000
+      : division === 2
+      ? 3_200_000
+      : division === 3
+      ? 2_200_000
+      : division === 4
+      ? 1_650_000
+      : 1_350_000;
+  const variance = Math.round(baseWealth * (0.85 + Math.random() * 0.45));
+  const personalWealth = isHuman ? Math.max(1_800_000, variance) : variance;
+  const seasonalCap = Math.round(personalWealth * 0.45);
+  return {
+    name:
+      isHuman && managerName
+        ? `Pres. ${managerName}`
+        : `${pickOne(PRESIDENT_FIRST)} ${pickOne(PRESIDENT_LAST)}`,
+    personalWealth,
+    injectedThisSeason: 0,
+    seasonalCap,
+    pressure: 18,
+  };
+}
+
+export function createInitialCityStates(now: number): Record<string, CityEconomyState> {
+  const map: Record<string, CityEconomyState> = {};
+  for (const c of GLOBAL_CITIES) {
+    map[c.id] = {
+      cityId: c.id,
+      economyIndex: c.baseEconomy,
+      hypeIndex: c.baseHype,
+      titlesWonHere: 0,
+      lastUpdatedAt: now,
+    };
+  }
+  return map;
+}
+
+/**
+ * Blue-Ocean competition bonus:
+ * Cities with only 1-2 clubs let a smart club monopolize local sponsors (+35% / +20%).
+ * Overcrowded metropolises (6+ clubs) dilute local sponsorships (-12%).
+ */
+export function computeCityCompetitionFactor(clubsInCity: number): {
+  multiplier: number;
+  label: 'Oceano Azul' | 'Mercado Equilibrado' | 'Dérbi Local' | 'Mercado Saturado';
+} {
+  if (clubsInCity <= 1) return { multiplier: 1.35, label: 'Oceano Azul' };
+  if (clubsInCity === 2) return { multiplier: 1.2, label: 'Dérbi Local' };
+  if (clubsInCity <= 4) return { multiplier: 1.0, label: 'Mercado Equilibrado' };
+  if (clubsInCity === 5) return { multiplier: 0.94, label: 'Mercado Equilibrado' };
+  return { multiplier: 0.88, label: 'Mercado Saturado' };
+}
+
+export function getOfficeOpeningCost(citySpec: CitySpec, currentOfficeCount: number): number {
+  const stepMult = 1 + currentOfficeCount * 0.45;
+  const base = Math.round((420000 + citySpec.baseEconomy * 5500) * citySpec.costIndex * stepMult);
+  return Math.round(base / 5000) * 5000;
+}
+
+export function getOfficeWeeklyUpkeep(citySpec: CitySpec): number {
+  return Math.round((14000 + citySpec.baseEconomy * 240) * citySpec.costIndex);
+}
+
+export function getRelocationCost(targetCity: CitySpec): number {
+  const base = Math.round((320000 + targetCity.baseEconomy * 4200) * targetCity.costIndex);
+  return Math.round(base / 5000) * 5000;
+}
+
+export function getCityHqWeeklyUpkeep(citySpec: CitySpec, division: number): number {
+  const divBase = division === 1 ? 38000 : division === 2 ? 26000 : division === 3 ? 17000 : division === 4 ? 11000 : 7500;
+  return Math.round(divBase * citySpec.costIndex);
+}
+
+export function buildDynamicSponsorOffersForTeam(
+  team: Team,
+  cityState: CityEconomyState,
+  clubsInCity: number
+): SponsorOfferTemplate[] {
+  const citySpec = getCityById(team.hqCityId);
+  const divMult =
+    team.division === 1 ? 1.45 : team.division === 2 ? 1.15 : team.division === 3 ? 0.92 : team.division === 4 ? 0.78 : 0.68;
+  const econFactor = 0.65 + (cityState.economyIndex / 100) * 0.55;
+  const hypeFactor = 0.72 + (cityState.hypeIndex / 100) * 0.48;
+  const fanBonus = 1 + Math.min(0.45, Math.log10(Math.max(1000, team.fanbase ?? 3000) / 1000) * 0.18);
+  const comp = computeCityCompetitionFactor(clubsInCity);
+  // Anti-snowball boost: Bets & growth agencies specifically court ambitious Div 3-5 underdog projects!
+  const underdogBonus = team.division >= 3 ? 1.18 : 1.0;
+
+  const offers: SponsorOfferTemplate[] = MULTI_SPONSOR_BASE_CATALOG.map((tpl) => {
+    const slotScale =
+      tpl.slot === 'main'
+        ? divMult * (tpl.isBet ? underdogBonus : 1) * (0.85 + econFactor * 0.25) * fanBonus
+        : tpl.slot === 'agency'
+        ? divMult * underdogBonus * fanBonus
+        : divMult * (0.9 + econFactor * 0.15);
+    return {
+      ...tpl,
+      signingBonus: Math.round((tpl.signingBonus * slotScale) / 1000) * 1000,
+      weeklyPayout: Math.round((tpl.weeklyPayout * slotScale) / 1000) * 1000,
+    };
+  });
+
+  // Dynamic Local City Sponsor (100% driven by City Economy + Hype + Blue-Ocean competition!)
+  const localScale = econFactor * hypeFactor * comp.multiplier * (0.85 + (6 - team.division) * 0.12);
+  offers.push({
+    id: `sp_local_${citySpec.id}_commerce`,
+    slot: 'local',
+    name: `${citySpec.name} Arena & Telecom`,
+    sector: `Patrocinador Local · ${citySpec.name} (${comp.label})`,
+    signingBonus: Math.round((130000 * localScale) / 1000) * 1000,
+    weeklyPayout: Math.round((88000 * localScale) / 1000) * 1000,
+    cityId: citySpec.id,
+    objectiveLabel: 'Disputar 5 partidas oficiais representando a cidade',
+    objectiveType: 'matches_played',
+    targetValue: 5,
+    perkSummary: `Valor varia com Economia (${cityState.economyIndex}) & Hype (${cityState.hypeIndex}) de ${citySpec.name} · ${comp.label} (${Math.round(comp.multiplier * 100)}%)`,
+  });
+
+  offers.push({
+    id: `sp_local_${citySpec.id}_cityfund`,
+    slot: 'local',
+    name: `Consórcio Comercial ${citySpec.name}`,
+    sector: `Fomento Municipal · ${citySpec.name}`,
+    signingBonus: Math.round((165000 * localScale) / 1000) * 1000,
+    weeklyPayout: Math.round((72000 * localScale) / 1000) * 1000,
+    cityId: citySpec.id,
+    objectiveLabel: 'Vencer 4 partidas oficiais na temporada',
+    objectiveType: 'wins',
+    targetValue: 4,
+    perkSummary: `Luva inicial maior para expandir sede ou escritório · bônus local de ${citySpec.name}`,
+  });
+
+  return offers;
+}
+
+export function computeTeamActiveSponsorEffects(team: Team): {
+  gearDiscountPct: number;
+  trainingAimBonus: number;
+  merchBonusPct: number;
+  resaleBonusPct: number;
+  hasBetSponsor: boolean;
+  activeList: TeamSponsor[];
+} {
+  const map = team.sponsors ?? {};
+  const list: TeamSponsor[] = [];
+  (['main', 'peripherals', 'agency', 'local'] as SponsorSlot[]).forEach((slot) => {
+    const sp = map[slot];
+    if (sp) list.push(sp);
+  });
+  if (list.length === 0 && team.activeSponsor) {
+    list.push(team.activeSponsor);
+  }
+  let gearDiscountPct = 0;
+  let trainingAimBonus = 0;
+  let merchBonusPct = 0;
+  let resaleBonusPct = 0;
+  let hasBetSponsor = false;
+  for (const sp of list) {
+    if (sp.gearDiscountPct) gearDiscountPct = Math.max(gearDiscountPct, sp.gearDiscountPct);
+    if (sp.trainingAimBonus) trainingAimBonus = Math.max(trainingAimBonus, sp.trainingAimBonus);
+    if (sp.merchBonusPct) merchBonusPct += sp.merchBonusPct;
+    if (sp.resaleBonusPct) resaleBonusPct += sp.resaleBonusPct;
+    if (sp.isBet) hasBetSponsor = true;
+  }
+  return {
+    gearDiscountPct,
+    trainingAimBonus,
+    merchBonusPct,
+    resaleBonusPct,
+    hasBetSponsor,
+    activeList: list,
+  };
+}
+
+export function computeTeamFinancialSnapshot(
+  team: Team,
+  roster: Player[],
+  citiesMap: Record<string, CityEconomyState>,
+  allTeams: Team[]
+) {
+  const weeklyPayroll = roster.reduce((s, p) => s + (p.salary || 0), 0);
+  const excessPayroll = Math.max(0, weeklyPayroll - PAYROLL_LUXURY_THRESHOLD);
+  // Progressive luxury tax: 35% of payroll above $260k/wk + extra 15% if > $450k/wk
+  const luxuryTax =
+    excessPayroll > 0
+      ? Math.round(excessPayroll * 0.35 + Math.max(0, weeklyPayroll - 450000) * 0.15)
+      : 0;
+
+  const hqSpec = getCityById(team.hqCityId);
+  const hqState = citiesMap[hqSpec.id] ?? {
+    cityId: hqSpec.id,
+    economyIndex: hqSpec.baseEconomy,
+    hypeIndex: hqSpec.baseHype,
+    titlesWonHere: 0,
+    lastUpdatedAt: Date.now(),
+  };
+  const hqUpkeep = getCityHqWeeklyUpkeep(hqSpec, team.division);
+  const offices = team.offices ?? [];
+  const officesUpkeep = offices.reduce((s, o) => s + (o.weeklyUpkeep || getOfficeWeeklyUpkeep(getCityById(o.cityId))), 0);
+
+  const equityPctTotal = (team.equityInvestors ?? []).reduce((s, inv) => s + inv.equityPct, 0);
+  const totalLoanDebt = (team.loans ?? []).reduce((s, l) => s + l.remainingBalance, 0);
+  const clubsInHqCity = allTeams.filter((t) => (t.hqCityId || 'sao_paulo') === hqSpec.id).length;
+  const comp = computeCityCompetitionFactor(clubsInHqCity);
+
+  // International offices in other macro-regions reduce travel fatigue in big events (8% each, max 24%)
+  const intlOfficesCount = offices.filter((o) => getCityById(o.cityId).macroRegion !== hqSpec.macroRegion).length;
+  const travelFatigueReductionPct = Math.min(24, intlOfficesCount * 8 + Math.min(1, offices.length) * 4);
+
+  const sponsorEffects = computeTeamActiveSponsorEffects(team);
+  const cityMerchMult = (0.78 + (hqState.economyIndex / 100) * 0.42) * (1 + offices.length * 0.12) * (1 + sponsorEffects.merchBonusPct / 100);
+
+  return {
+    weeklyPayroll,
+    luxuryTax,
+    hqSpec,
+    hqState,
+    hqUpkeep,
+    officesUpkeep,
+    equityPctTotal,
+    totalLoanDebt,
+    clubsInHqCity,
+    cityCompetition: comp,
+    travelFatigueReductionPct,
+    cityMerchMult,
+    sponsorEffects,
+  };
+}
+
+export function buildNamingRightsOffersForTeam(team: Team, cityState: CityEconomyState): (NamingRightsOffer & { lumpSum: number; seasonalPayout: number; arenaLabel: string })[] {
+  const citySpec = getCityById(team.hqCityId);
+  const scale = (0.65 + (cityState.economyIndex / 100) * 0.5) * (0.75 + (cityState.hypeIndex / 100) * 0.45) * (team.division === 1 ? 1.4 : team.division === 2 ? 1.1 : team.division === 3 ? 0.9 : 0.78);
+  return NAMING_RIGHTS_CATALOG.map((nr) => ({
+    ...nr,
+    lumpSum: Math.round((nr.baseLumpSum * scale) / 5000) * 5000,
+    seasonalPayout: Math.round((nr.baseSeasonalPayout * scale) / 1000) * 1000,
+    arenaLabel: `${nr.arenaSuffix} ${citySpec.name}`,
+  }));
+}
+

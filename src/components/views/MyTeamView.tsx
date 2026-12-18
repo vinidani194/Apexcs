@@ -29,14 +29,15 @@ import {
 import { authFetch } from '../../lib/firebase.ts';
 import { useI18n } from '../../lib/i18n.tsx';
 import { formatTeamRegionBadge } from '../../lib/regions.ts';
+import { getCityById } from '../../lib/cities.ts';
 import { TeamLogo } from '../TeamLogo.tsx';
 import { TeamJerseySvg } from '../TeamJerseySvg.tsx';
 import { PlayerModal } from '../PlayerModal.tsx';
+import { ClubFinanceHub } from './ClubFinanceHub.tsx';
 import {
   Shield,
   Dumbbell,
   GraduationCap,
-  Briefcase,
   HeartPulse,
   Building2,
   AlertTriangle,
@@ -59,15 +60,6 @@ interface MyTeamViewProps {
   onRefresh: () => void;
   onOpenAuth: () => void;
   onOpenDilemma?: () => void;
-}
-
-interface SponsorOption {
-  id: string;
-  name: string;
-  sector: string;
-  signingBonus: number;
-  weeklyPayout: number;
-  objectiveLabel: string;
 }
 
 const STAFF_ROLES: {
@@ -103,7 +95,6 @@ export const MyTeamView: React.FC<MyTeamViewProps> = ({
   const myTeam = world.myTeamId ? teamsMap[world.myTeamId] : null;
   const [subTab, setSubTab] = useState<'roster' | 'tactics' | 'hq' | 'brand' | 'academy' | 'finances' | 'store' | 'history'>('roster');
   const [selectedPlayerId, setSelectedPlayerId] = useState<string | null>(null);
-  const [sponsors, setSponsors] = useState<SponsorOption[]>([]);
   const [busy, setBusy] = useState(false);
   const [feedback, setFeedback] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
   const [selectedFundsAmount, setSelectedFundsAmount] = useState<number>(5_000_000);
@@ -164,13 +155,6 @@ export const MyTeamView: React.FC<MyTeamViewProps> = ({
     }
   }, [myTeam?.id]);
 
-  useEffect(() => {
-    fetch('/api/sponsors')
-      .then((r) => r.json())
-      .then((d) => setSponsors(d.sponsors || []))
-      .catch(() => {});
-  }, []);
-
   if (!myTeam) {
     return (
       <div className="bg-[#121722] border border-slate-800 rounded-lg p-10 text-center max-w-xl mx-auto space-y-4">
@@ -199,9 +183,14 @@ export const MyTeamView: React.FC<MyTeamViewProps> = ({
 
   const hqState = myTeam.hq ?? { bootcamp: 0, warRoom: 0, bioLab: 0, academyHub: 0, mediaHouse: 0 };
   const staffState = myTeam.staff ?? { coachLevel: 0, analystLevel: 0, psychologistLevel: 0 };
+  const hqCitySpec = myTeam.hqCityId ? getCityById(myTeam.hqCityId) : undefined;
+  const periphGearDiscountPct = myTeam.sponsors?.peripherals?.gearDiscountPct ?? 0;
   const bootcampCost = Math.round(TRAINING_BASE_COSTS.bootcamp * Math.max(0.4, 1 - hqState.bootcamp * 0.15));
-  const scoutStdCost = Math.round(ACADEMY_SCOUT_BASE_COSTS.standard * Math.max(0.5, 1 - hqState.academyHub * 0.1));
-  const scoutEliteCost = Math.round(ACADEMY_SCOUT_BASE_COSTS.elite * Math.max(0.5, 1 - hqState.academyHub * 0.1));
+  const youthDivDiscount = myTeam.division >= 4 ? 0.22 : myTeam.division === 3 ? 0.12 : 0;
+  const youthCityDiscount = hqCitySpec && hqCitySpec.youthTalentBonus >= 18 ? 0.13 : 0;
+  const youthCostFactor = Math.max(0.42, 1 - hqState.academyHub * 0.08 - youthDivDiscount - youthCityDiscount);
+  const scoutStdCost = Math.round(ACADEMY_SCOUT_BASE_COSTS.standard * youthCostFactor);
+  const scoutEliteCost = Math.round(ACADEMY_SCOUT_BASE_COSTS.elite * youthCostFactor);
 
   const selectedPlayer = selectedPlayerId
     ? world.myPlayers.find((p) => p.id === selectedPlayerId) ?? null
@@ -289,8 +278,16 @@ export const MyTeamView: React.FC<MyTeamViewProps> = ({
                 {myTeam.name} [{myTeam.tag}]
               </h1>
               <div className="text-xs font-mono text-slate-300 mt-0.5">
-                {formatTeamRegionBadge(myTeam.region)} · Manager: {myTeam.managerName} · Técnico: {myTeam.coachName ?? 'Staff'} · {t('subbar.division')} {myTeam.division} · #{myTeam.vrsRank} VRS · {t('home.chemistry')} {myTeam.chemistry}%
+                {formatTeamRegionBadge(myTeam.region)}
+                {hqCitySpec ? ` · Sede: ${hqCitySpec.name}` : ''}
+                {myTeam.offices && myTeam.offices.length > 0 ? ` (+${myTeam.offices.length} filiais)` : ''}
+                {' · '}Manager: {myTeam.managerName} · Técnico: {myTeam.coachName ?? 'Staff'} · {t('subbar.division')} {myTeam.division} · #{myTeam.vrsRank} VRS · {t('home.chemistry')} {myTeam.chemistry}%
               </div>
+              {myTeam.namingRights && (
+                <div className="text-[11px] font-mono text-sky-400 mt-0.5">
+                  Arena Oficial: {myTeam.namingRights.arenaLabel} ({myTeam.namingRights.seasonsLeft} temp. restantes)
+                </div>
+              )}
               {myTeam.investorBacking && (
                 <div className="text-[11px] font-mono text-emerald-400 mt-0.5">
                   Aporte Milionário: {myTeam.investorBacking.investorName} (+${(myTeam.investorBacking.amountInvested / 1_000_000).toFixed(2)}M)
@@ -1241,82 +1238,13 @@ export const MyTeamView: React.FC<MyTeamViewProps> = ({
       )}
 
       {subTab === 'finances' && (
-        <div className="space-y-6">
-          <div className="bg-[#121722] border border-slate-800 rounded-lg p-6 space-y-4">
-            <h2 className="text-2xl font-display font-bold text-white flex items-center gap-2">
-              <Briefcase className="w-5 h-5 text-amber-400" />
-              Contrato de Patrocínio da Temporada
-            </h2>
-
-            {myTeam.activeSponsor ? (
-              <div className="bg-[#0B0E14] border border-slate-800 rounded p-5 flex flex-wrap items-center justify-between gap-4">
-                <div className="space-y-1">
-                  <div className="text-xs font-mono text-emerald-400">
-                    PATROCINADOR ATIVO · {myTeam.activeSponsor.sector}
-                  </div>
-                  <div className="text-xl font-display font-bold text-white">
-                    {myTeam.activeSponsor.name}
-                  </div>
-                  <div className="text-xs text-slate-400">
-                    Meta: {myTeam.activeSponsor.objectiveLabel}
-                  </div>
-                </div>
-                <div className="text-right font-mono space-y-1">
-                  <div className="text-sm font-bold text-amber-400">
-                    Prêmio de Meta: ${Math.round(myTeam.activeSponsor.weeklyPayout * (1 + hqState.mediaHouse * 0.1)).toLocaleString('pt-BR')}
-                  </div>
-                  <div className="text-xs text-slate-300">
-                    {myTeam.activeSponsor.completed
-                      ? 'Meta cumprida e bônus creditado!'
-                      : `Progresso atual: ${myTeam.activeSponsor.currentValue} / ${myTeam.activeSponsor.targetValue}`}
-                  </div>
-                </div>
-              </div>
-            ) : (
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                {sponsors.map((sp) => (
-                  <div
-                    key={sp.id}
-                    className="bg-[#0B0E14] border border-slate-800 rounded-lg p-4 flex flex-col justify-between space-y-3"
-                  >
-                    <div>
-                      <div className="text-[11px] font-mono text-slate-400">{sp.sector}</div>
-                      <div className="text-lg font-display font-bold text-white mt-0.5">
-                        {sp.name}
-                      </div>
-                      <div className="text-xs text-slate-400 mt-1">
-                        Meta: {sp.objectiveLabel}
-                      </div>
-                    </div>
-                    <div className="flex items-center justify-between pt-2 border-t border-slate-800">
-                      <div className="text-xs font-mono">
-                        <span className="text-emerald-400">
-                          +${sp.signingBonus.toLocaleString('pt-BR')} assinatura
-                        </span>
-                        <span className="text-slate-500 block">
-                          +${sp.weeklyPayout.toLocaleString('pt-BR')} na meta
-                        </span>
-                      </div>
-                      <button
-                        disabled={busy}
-                        onClick={() =>
-                          runAction(
-                            '/api/sponsors/sign',
-                            { sponsorId: sp.id },
-                            `Contrato assinado com ${sp.name}!`
-                          )
-                        }
-                        className="px-3.5 py-2 bg-amber-500 hover:bg-amber-400 text-slate-950 font-semibold text-xs rounded cursor-pointer"
-                      >
-                        Assinar
-                      </button>
-                    </div>
-                  </div>
-                ))}
-              </div>
-            )}
-          </div>
-        </div>
+        <ClubFinanceHub
+          world={world}
+          myTeam={myTeam}
+          hqMediaHouse={hqState.mediaHouse}
+          busy={busy}
+          runAction={runAction}
+        />
       )}
 
       {subTab === 'store' && (
@@ -1612,7 +1540,11 @@ export const MyTeamView: React.FC<MyTeamViewProps> = ({
 
             <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-5 gap-4">
               {GEAR_CRATE_CATALOG.map((crate) => {
-                const canAfford = myTeam.cash >= crate.price;
+                const effectivePrice = Math.max(
+                  2000,
+                  Math.round(crate.price * (1 - periphGearDiscountPct / 100))
+                );
+                const canAfford = myTeam.cash >= effectivePrice;
                 const levelBorder =
                   crate.level === 5
                     ? 'border-amber-500/50'
@@ -1644,7 +1576,10 @@ export const MyTeamView: React.FC<MyTeamViewProps> = ({
                           Nível {crate.level} · {crate.rarity}
                         </span>
                         <span className="text-emerald-400 font-bold tabular-nums">
-                          ${crate.price.toLocaleString('pt-BR')}
+                          ${effectivePrice.toLocaleString('pt-BR')}
+                          {periphGearDiscountPct > 0 && (
+                            <span className="text-[10px] text-sky-400 ml-1">(-{periphGearDiscountPct}%)</span>
+                          )}
                         </span>
                       </div>
                       <h3 className="text-base font-display font-bold text-white leading-snug">
@@ -1707,7 +1642,7 @@ export const MyTeamView: React.FC<MyTeamViewProps> = ({
                       className="w-full py-2 px-3 bg-amber-500 hover:bg-amber-400 disabled:bg-[#1B2332] disabled:text-slate-500 text-slate-950 font-semibold text-xs rounded transition-colors whitespace-nowrap shrink-0 cursor-pointer"
                     >
                       {canAfford
-                        ? `Abrir ($${crate.price.toLocaleString('pt-BR')})`
+                        ? `Abrir ($${effectivePrice.toLocaleString('pt-BR')})`
                         : 'Saldo Insuficiente'}
                     </button>
                   </div>

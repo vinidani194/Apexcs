@@ -5,6 +5,7 @@ import path from 'path';
 import type { DecodedIdToken } from 'firebase-admin/auth';
 import { adminAuth } from './src/lib/firebase-admin.ts';
 import { isValidCountryCode } from './src/lib/regions.ts';
+import { CITIES_BY_ID } from './src/lib/cities.ts';
 import { worldEngine } from './src/server/engine.ts';
 import { realtimeHub } from './src/server/realtime.ts';
 import { SPONSOR_CATALOG } from './src/server/names.ts';
@@ -13,6 +14,7 @@ import {
   ClubStoreItemId,
   CSMap,
   DailyMissionMetric,
+  ExpansionFundingSource,
   GEAR_CRATE_CATALOG,
   GearCrateSpec,
   HQ_BUILDINGS_CATALOG,
@@ -20,6 +22,7 @@ import {
   JerseyPattern,
   OFFICIAL_MAPS,
   PlayerRole,
+  SponsorSlot,
 } from './src/types/game.ts';
 
 function getAdminEmails(): string[] {
@@ -137,14 +140,24 @@ async function startServer() {
     res.json(detail);
   });
 
-  app.get('/api/sponsors', (_req: Request, res: Response) => {
-    res.json({ sponsors: SPONSOR_CATALOG });
+  app.get('/api/cities', (_req: Request, res: Response) => {
+    res.json({ cities: worldEngine.getCities() });
+  });
+
+  app.get('/api/sponsors', optionalAuth, (req: AuthRequest, res: Response) => {
+    try {
+      const hub = worldEngine.getClubFinanceHub(req.user?.uid ?? null);
+      res.json(hub);
+    } catch (err) {
+      console.error('Error loading finance hub:', err);
+      res.json({ sponsors: SPONSOR_CATALOG });
+    }
   });
 
   // Protected Manager Actions
   app.post('/api/auth/register-team', requireAuth, (req: AuthRequest, res: Response) => {
     try {
-      const { managerName, teamName, teamTag, primaryColor, emblemStyle, countryCode } = req.body ?? {};
+      const { managerName, teamName, teamTag, primaryColor, emblemStyle, countryCode, hqCityId } = req.body ?? {};
       if (!managerName || typeof managerName !== 'string' || managerName.trim().length < 2) {
         res.status(400).json({ error: 'Informe um nome de manager válido (mínimo 2 caracteres).' });
         return;
@@ -157,6 +170,10 @@ async function startServer() {
         res.status(400).json({ error: 'País selecionado inválido.' });
         return;
       }
+      if (hqCityId !== undefined && (typeof hqCityId !== 'string' || !CITIES_BY_ID[hqCityId])) {
+        res.status(400).json({ error: 'Cidade-sede selecionada inválida.' });
+        return;
+      }
       const team = worldEngine.registerHumanTeam({
         ownerUid: req.user!.uid,
         managerName: managerName.trim(),
@@ -165,6 +182,7 @@ async function startServer() {
         primaryColor: typeof primaryColor === 'string' ? primaryColor : '#F59E0B',
         emblemStyle: Number(emblemStyle) || 0,
         countryCode: typeof countryCode === 'string' ? countryCode.trim().toUpperCase() : undefined,
+        hqCityId: typeof hqCityId === 'string' ? hqCityId : undefined,
       });
       res.json({ team });
     } catch (err: unknown) {
@@ -409,6 +427,154 @@ async function startServer() {
       res.json({ team });
     } catch (err: unknown) {
       res.status(400).json({ error: err instanceof Error ? err.message : 'Erro ao assinar patrocínio.' });
+    }
+  });
+
+  app.post('/api/sponsors/cancel', requireAuth, (req: AuthRequest, res: Response) => {
+    try {
+      const { slot } = req.body ?? {};
+      if (slot !== 'main' && slot !== 'peripherals' && slot !== 'agency' && slot !== 'local') {
+        res.status(400).json({ error: 'Slot de patrocínio inválido.' });
+        return;
+      }
+      const team = worldEngine.cancelSponsor(req.user!.uid, slot as SponsorSlot);
+      res.json({ team });
+    } catch (err: unknown) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Erro ao encerrar patrocínio.' });
+    }
+  });
+
+  const VALID_FUNDING: ExpansionFundingSource[] = ['cash', 'president', 'investor', 'loan'];
+
+  app.post('/api/club/offices/open', requireAuth, (req: AuthRequest, res: Response) => {
+    try {
+      const { cityId, fundingSource } = req.body ?? {};
+      if (typeof cityId !== 'string' || !CITIES_BY_ID[cityId]) {
+        res.status(400).json({ error: 'Cidade internacional inválida.' });
+        return;
+      }
+      const source: ExpansionFundingSource = VALID_FUNDING.includes(fundingSource)
+        ? fundingSource
+        : 'cash';
+      const result = worldEngine.openInternationalOffice(req.user!.uid, cityId, source);
+      res.json(result);
+    } catch (err: unknown) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Erro ao abrir escritório internacional.' });
+    }
+  });
+
+  app.post('/api/club/offices/close', requireAuth, (req: AuthRequest, res: Response) => {
+    try {
+      const { cityId } = req.body ?? {};
+      if (typeof cityId !== 'string' || !cityId) {
+        res.status(400).json({ error: 'Cidade do escritório inválida.' });
+        return;
+      }
+      const result = worldEngine.closeInternationalOffice(req.user!.uid, cityId);
+      res.json(result);
+    } catch (err: unknown) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Erro ao encerrar escritório.' });
+    }
+  });
+
+  app.post('/api/club/relocate', requireAuth, (req: AuthRequest, res: Response) => {
+    try {
+      const { cityId, fundingSource } = req.body ?? {};
+      if (typeof cityId !== 'string' || !CITIES_BY_ID[cityId]) {
+        res.status(400).json({ error: 'Cidade-sede de destino inválida.' });
+        return;
+      }
+      const source: ExpansionFundingSource = VALID_FUNDING.includes(fundingSource)
+        ? fundingSource
+        : 'cash';
+      const result = worldEngine.relocateClubHq(req.user!.uid, cityId, source);
+      res.json(result);
+    } catch (err: unknown) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Erro ao mudar cidade-sede.' });
+    }
+  });
+
+  app.post('/api/club/president/inject', requireAuth, (req: AuthRequest, res: Response) => {
+    try {
+      const amount = Number(req.body?.amount);
+      if (!Number.isFinite(amount) || amount <= 0) {
+        res.status(400).json({ error: 'Valor de aporte presidencial inválido.' });
+        return;
+      }
+      const result = worldEngine.injectPresidentFunds(req.user!.uid, amount);
+      res.json(result);
+    } catch (err: unknown) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Erro no aporte presidencial.' });
+    }
+  });
+
+  app.post('/api/club/equity/sell', requireAuth, (req: AuthRequest, res: Response) => {
+    try {
+      const equityPct = Number(req.body?.equityPct);
+      if (!Number.isFinite(equityPct) || equityPct < 10 || equityPct > 25) {
+        res.status(400).json({ error: 'Porcentagem de participação inválida (10% a 25%).' });
+        return;
+      }
+      const result = worldEngine.sellClubEquity(req.user!.uid, equityPct);
+      res.json(result);
+    } catch (err: unknown) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Erro ao vender participação.' });
+    }
+  });
+
+  app.post('/api/club/equity/buyback', requireAuth, (req: AuthRequest, res: Response) => {
+    try {
+      const { investorId } = req.body ?? {};
+      if (typeof investorId !== 'string' || !investorId) {
+        res.status(400).json({ error: 'Investidor inválido.' });
+        return;
+      }
+      const result = worldEngine.buybackClubEquity(req.user!.uid, investorId);
+      res.json(result);
+    } catch (err: unknown) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Erro ao recomprar participação.' });
+    }
+  });
+
+  app.post('/api/club/naming-rights/sign', requireAuth, (req: AuthRequest, res: Response) => {
+    try {
+      const { dealId } = req.body ?? {};
+      if (typeof dealId !== 'string' || !dealId) {
+        res.status(400).json({ error: 'Oferta de Naming Rights inválida.' });
+        return;
+      }
+      const result = worldEngine.signNamingRights(req.user!.uid, dealId);
+      res.json(result);
+    } catch (err: unknown) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Erro ao assinar Naming Rights.' });
+    }
+  });
+
+  app.post('/api/club/loans/take', requireAuth, (req: AuthRequest, res: Response) => {
+    try {
+      const amount = Number(req.body?.amount);
+      if (!Number.isFinite(amount) || amount <= 0) {
+        res.status(400).json({ error: 'Valor de empréstimo inválido.' });
+        return;
+      }
+      const result = worldEngine.takeClubLoan(req.user!.uid, amount);
+      res.json(result);
+    } catch (err: unknown) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Erro ao contratar empréstimo.' });
+    }
+  });
+
+  app.post('/api/club/loans/repay', requireAuth, (req: AuthRequest, res: Response) => {
+    try {
+      const { loanId } = req.body ?? {};
+      if (typeof loanId !== 'string' || !loanId) {
+        res.status(400).json({ error: 'Empréstimo inválido.' });
+        return;
+      }
+      const result = worldEngine.repayClubLoan(req.user!.uid, loanId);
+      res.json(result);
+    } catch (err: unknown) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Erro ao quitar empréstimo.' });
     }
   });
 

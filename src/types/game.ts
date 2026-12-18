@@ -327,6 +327,10 @@ export interface Player {
   askingPrice: number;
   isAcademy: boolean;
   isWonderkid?: boolean;
+  originTeamId?: string | null;
+  sellOnTeamId?: string | null;
+  sellOnPct?: number;
+  benchMatchesStreak?: number;
   gear?: PlayerGear;
   personality?: PlayerPersonality;
   perks?: PlayerPerkId[];
@@ -504,12 +508,77 @@ export interface TeamStaff {
   psychologistLevel: number; // 0..3
 }
 
+export type SponsorSlot = 'main' | 'peripherals' | 'agency' | 'local';
+
+export type ExpansionFundingSource = 'cash' | 'president' | 'investor' | 'loan';
+
+export interface CityEconomyState {
+  cityId: string;
+  economyIndex: number; // 45..100 dynamic city economic power
+  hypeIndex: number; // 30..100 dynamic esports passion & attendance
+  titlesWonHere: number;
+  lastUpdatedAt: number;
+}
+
+export interface TeamOffice {
+  cityId: string;
+  countryCode: string;
+  openedAt: number;
+  level: number; // 1..2
+  fundedBy: ExpansionFundingSource;
+  weeklyUpkeep: number;
+}
+
+export interface PresidentProfile {
+  name: string;
+  personalWealth: number;
+  injectedThisSeason: number;
+  seasonalCap: number;
+  pressure: number; // 0..100 expectations from president's pocket injections
+}
+
+export interface ClubEquityInvestor {
+  id: string;
+  investorName: string;
+  equityPct: number; // 10..25
+  amountRaised: number;
+  buybackCost: number;
+  signedAt: number;
+}
+
+export interface ClubLoan {
+  id: string;
+  bankName: string;
+  principal: number;
+  remainingBalance: number;
+  installmentPerSeason: number;
+  interestRatePct: number;
+  takenAt: number;
+}
+
+export interface NamingRightsDeal {
+  id: string;
+  sponsorName: string;
+  arenaLabel: string;
+  lumpSum: number;
+  seasonalPayout: number;
+  seasonsLeft: number;
+  signedAt: number;
+}
+
 export interface TeamSponsor {
   id: string;
+  slot?: SponsorSlot; // 'main' | 'peripherals' | 'agency' | 'local'
   name: string;
   sector: string;
+  isBet?: boolean; // Bets pay higher cash/bonuses but carry stricter goals & image/dilemma trade-offs
   signingBonus: number;
   weeklyPayout: number;
+  gearDiscountPct?: number; // Peripherals sponsor discount on gear/crates
+  trainingAimBonus?: number; // Peripherals sponsor training bonus
+  merchBonusPct?: number; // Agency sponsor merch multiplier
+  resaleBonusPct?: number; // Agency sponsor resale value boost
+  cityId?: string; // Local sponsor tied to HQ city
   objectiveLabel: string;
   objectiveType: 'matches_played' | 'wins' | 'top_vrs';
   targetValue: number;
@@ -614,6 +683,16 @@ export interface Team {
   tactics: TeamTactics;
   academyPipeline: Player[];
   activeSponsor: TeamSponsor | null;
+  sponsors?: Partial<Record<SponsorSlot, TeamSponsor>>;
+  hqCityId?: string;
+  offices?: TeamOffice[];
+  president?: PresidentProfile;
+  equityInvestors?: ClubEquityInvestor[];
+  loans?: ClubLoan[];
+  namingRights?: NamingRightsDeal | null;
+  watchPartyRevenueTotal?: number;
+  luxuryTaxPaidTotal?: number;
+  solidarityReceivedTotal?: number;
   weeklyMatchesPlayed: number;
   weeklyWins: number;
   titlesWon: number;
@@ -1100,6 +1179,9 @@ export interface WorldSnapshot {
   hasActiveDilemma?: boolean;
   activeVetoMatchIds?: string[];
   onlineTeamIds?: string[];
+  cities?: CityEconomyState[];
+  solidarityFundPool?: number;
+  payrollLuxuryThreshold?: number;
   isAdmin?: boolean;
   adminLogs?: AdminActionLog[];
 }
