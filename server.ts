@@ -9,6 +9,7 @@ import { CITIES_BY_ID } from './src/lib/cities.ts';
 import { worldEngine } from './src/server/engine.ts';
 import { realtimeHub } from './src/server/realtime.ts';
 import { SPONSOR_CATALOG } from './src/server/names.ts';
+import { AMBASSADOR_CATALOG } from './src/server/mechanics.ts';
 import {
   CLUB_STORE_CATALOG,
   ClubStoreItemId,
@@ -22,6 +23,7 @@ import {
   JerseyPattern,
   OFFICIAL_MAPS,
   PlayerRole,
+  PreMatchStance,
   SponsorSlot,
 } from './src/types/game.ts';
 
@@ -1047,6 +1049,125 @@ async function startServer() {
       res.json(result);
     } catch (err: unknown) {
       res.status(400).json({ error: err instanceof Error ? err.message : 'Erro ao enviar correio oficial.' });
+    }
+  });
+
+  app.post('/api/matches/timeout', requireAuth, (req: AuthRequest, res: Response) => {
+    try {
+      const { matchId, newStance } = req.body ?? {};
+      if (typeof matchId !== 'string' || !matchId) {
+        res.status(400).json({ error: 'ID da partida inválido.' });
+        return;
+      }
+      const result = worldEngine.callLiveMatchTimeout(
+        req.user!.uid,
+        matchId,
+        typeof newStance === 'string' && newStance ? (newStance as PreMatchStance) : undefined
+      );
+      res.json(result);
+    } catch (err: unknown) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Erro ao pedir Timeout Tático.' });
+    }
+  });
+
+  app.post('/api/team/antistrat', requireAuth, (req: AuthRequest, res: Response) => {
+    try {
+      const { targetTeamId } = req.body ?? {};
+      if (typeof targetTeamId !== 'string' || !targetTeamId) {
+        res.status(400).json({ error: 'Selecione um adversário válido para Anti-Strat.' });
+        return;
+      }
+      const result = worldEngine.prepareAntiStrat(req.user!.uid, targetTeamId);
+      res.json(result);
+    } catch (err: unknown) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Erro ao preparar Anti-Strat.' });
+    }
+  });
+
+  app.post('/api/team/autopilot', requireAuth, (req: AuthRequest, res: Response) => {
+    try {
+      const { autoLineupAndTactics, autoTransfers, autoUpgradesAndSponsors } = req.body ?? {};
+      const result = worldEngine.updateOfflineAutopilotSettings(req.user!.uid, {
+        autoLineupAndTactics: typeof autoLineupAndTactics === 'boolean' ? autoLineupAndTactics : undefined,
+        autoTransfers: typeof autoTransfers === 'boolean' ? autoTransfers : undefined,
+        autoUpgradesAndSponsors: typeof autoUpgradesAndSponsors === 'boolean' ? autoUpgradesAndSponsors : undefined,
+      });
+      res.json(result);
+    } catch (err: unknown) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Erro ao configurar Piloto Automático IA.' });
+    }
+  });
+
+  app.post('/api/market/loan/toggle', requireAuth, (req: AuthRequest, res: Response) => {
+    try {
+      const { playerId } = req.body ?? {};
+      if (typeof playerId !== 'string' || !playerId) {
+        res.status(400).json({ error: 'ID do jogador inválido.' });
+        return;
+      }
+      const result = worldEngine.togglePlayerLoanListing(req.user!.uid, playerId);
+      res.json(result);
+    } catch (err: unknown) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Erro ao atualizar lista de empréstimo.' });
+    }
+  });
+
+  app.post('/api/market/loan/borrow', requireAuth, (req: AuthRequest, res: Response) => {
+    try {
+      const { playerId } = req.body ?? {};
+      if (typeof playerId !== 'string' || !playerId) {
+        res.status(400).json({ error: 'ID do jogador inválido.' });
+        return;
+      }
+      const result = worldEngine.borrowLoanPlayer(req.user!.uid, playerId);
+      res.json(result);
+    } catch (err: unknown) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Erro ao contratar por empréstimo.' });
+    }
+  });
+
+  app.post('/api/market/standin/hire', requireAuth, (req: AuthRequest, res: Response) => {
+    try {
+      const { role } = req.body ?? {};
+      const result = worldEngine.hireEmergencyStandIn(
+        req.user!.uid,
+        typeof role === 'string' ? (role as PlayerRole) : undefined
+      );
+      res.json(result);
+    } catch (err: unknown) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Erro ao contratar Stand-in de emergência.' });
+    }
+  });
+
+  app.get('/api/club/ambassadors', (_req: Request, res: Response) => {
+    res.json({ ambassadors: AMBASSADOR_CATALOG });
+  });
+
+  app.post('/api/club/ambassadors/sign', requireAuth, (req: AuthRequest, res: Response) => {
+    try {
+      const { ambassadorId } = req.body ?? {};
+      if (typeof ambassadorId !== 'string' || !ambassadorId) {
+        res.status(400).json({ error: 'Embaixador inválido.' });
+        return;
+      }
+      const result = worldEngine.signClubAmbassador(req.user!.uid, ambassadorId);
+      res.json(result);
+    } catch (err: unknown) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Erro ao contratar Embaixador.' });
+    }
+  });
+
+  app.post('/api/club/ambassadors/release', requireAuth, (req: AuthRequest, res: Response) => {
+    try {
+      const { ambassadorId } = req.body ?? {};
+      if (typeof ambassadorId !== 'string' || !ambassadorId) {
+        res.status(400).json({ error: 'Embaixador inválido.' });
+        return;
+      }
+      const result = worldEngine.releaseClubAmbassador(req.user!.uid, ambassadorId);
+      res.json(result);
+    } catch (err: unknown) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Erro ao encerrar contrato de Embaixador.' });
     }
   });
 

@@ -52,6 +52,10 @@ import {
   Cpu,
   Sparkles,
   Shirt,
+  Bot,
+  Crosshair,
+  Link2,
+  UserPlus,
 } from 'lucide-react';
 
 interface MyTeamViewProps {
@@ -132,6 +136,7 @@ export const MyTeamView: React.FC<MyTeamViewProps> = ({
   const [vetoBanPriority, setVetoBanPriority] = useState<CSMap>(
     myTeam?.tactics.vetoBanPriority ?? 'Nuke'
   );
+  const [antiStratTargetId, setAntiStratTargetId] = useState<string>('');
 
   useEffect(() => {
     if (myTeam) {
@@ -191,6 +196,52 @@ export const MyTeamView: React.FC<MyTeamViewProps> = ({
   const youthCostFactor = Math.max(0.42, 1 - hqState.academyHub * 0.08 - youthDivDiscount - youthCityDiscount);
   const scoutStdCost = Math.round(ACADEMY_SCOUT_BASE_COSTS.standard * youthCostFactor);
   const scoutEliteCost = Math.round(ACADEMY_SCOUT_BASE_COSTS.elite * youthCostFactor);
+
+  const autopilotCfg = {
+    autoLineupAndTactics: myTeam.offlineAutopilot?.autoLineupAndTactics ?? true,
+    autoTransfers: myTeam.offlineAutopilot?.autoTransfers ?? true,
+    autoUpgradesAndSponsors: myTeam.offlineAutopilot?.autoUpgradesAndSponsors ?? true,
+    lastSummary: myTeam.offlineAutopilot?.lastSummary ?? null,
+    lastRunAt: myTeam.offlineAutopilot?.lastRunAt,
+  };
+  const emergencyStarter = starters.find((p) => Boolean(p.injury) || p.fatigue >= 65) ?? null;
+  const scheduledOppIds = new Set<string>();
+  for (const m of [...world.liveMatches, ...world.upcomingMatches]) {
+    if (m.teamAId === myTeam.id) scheduledOppIds.add(m.teamBId);
+    else if (m.teamBId === myTeam.id) scheduledOppIds.add(m.teamAId);
+  }
+  const rivalCandidates = world.teams
+    .filter((tm) => tm.id !== myTeam.id)
+    .sort((a, b) => {
+      const aSched = scheduledOppIds.has(a.id) ? 0 : 1;
+      const bSched = scheduledOppIds.has(b.id) ? 0 : 1;
+      if (aSched !== bSched) return aSched - bSched;
+      const aSameDiv = a.division === myTeam.division ? 0 : 1;
+      const bSameDiv = b.division === myTeam.division ? 0 : 1;
+      if (aSameDiv !== bSameDiv) return aSameDiv - bSameDiv;
+      return a.vrsRank - b.vrsRank;
+    });
+  const effectiveAntiStratTargetId =
+    antiStratTargetId && rivalCandidates.some((r) => r.id === antiStratTargetId)
+      ? antiStratTargetId
+      : rivalCandidates[0]?.id ?? '';
+  const antiStratCost = Math.max(
+    4500,
+    Math.round(12000 * Math.max(0.35, 1 - staffState.analystLevel * 0.14 - hqState.warRoom * 0.08))
+  );
+  const antiStratEdgePct = Number(
+    Math.min(6.5, 3.5 + staffState.analystLevel * 0.65 + hqState.warRoom * 0.25).toFixed(1)
+  );
+  const activeAntiStratValid =
+    myTeam.activeAntiStrat && myTeam.activeAntiStrat.expiresAt > world.serverTime
+      ? myTeam.activeAntiStrat
+      : null;
+
+  const rosterById = new Map(world.myPlayers.map((p) => [p.id, p]));
+  const activeDuos = [...(myTeam.duos ?? [])]
+    .filter((d) => rosterById.has(d.playerAId) && rosterById.has(d.playerBId))
+    .sort((a, b) => b.synergy - a.synergy)
+    .slice(0, 6);
 
   const selectedPlayer = selectedPlayerId
     ? world.myPlayers.find((p) => p.id === selectedPlayerId) ?? null
@@ -405,6 +456,49 @@ export const MyTeamView: React.FC<MyTeamViewProps> = ({
             </div>
           )}
 
+          {/* Automatic Offline Human AI Autopilot Strip */}
+          <div className="bg-[#121722] border border-slate-800 rounded-lg px-4 py-3 flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-start gap-2.5 min-w-0">
+              <Bot className="w-4 h-4 text-sky-400 shrink-0 mt-0.5" />
+              <div className="min-w-0">
+                <div className="text-xs font-semibold text-white">
+                  Piloto Automático IA (Ativo Automaticamente Quando Offline)
+                </div>
+                <div className="text-[11px] text-slate-400">
+                  {autopilotCfg.lastSummary
+                    ? `Última ação da IA offline: ${autopilotCfg.lastSummary}`
+                    : 'Assim que você ficar offline, a IA assume rotação por função/OVR, táticas, reforços, evoluções do QG e patrocínios.'}
+                </div>
+              </div>
+            </div>
+            <div className="flex flex-wrap items-center gap-3 text-[11px] font-mono text-slate-300">
+              {(
+                [
+                  ['autoLineupAndTactics', 'Escalação & Táticas'],
+                  ['autoTransfers', 'Mercado (Por Função)'],
+                  ['autoUpgradesAndSponsors', 'QG & Patrocínios'],
+                ] as const
+              ).map(([field, label]) => (
+                <label key={field} className="inline-flex items-center gap-1.5 cursor-pointer select-none">
+                  <input
+                    type="checkbox"
+                    disabled={busy}
+                    checked={autopilotCfg[field]}
+                    onChange={(e) =>
+                      runAction(
+                        '/api/team/autopilot',
+                        { [field]: e.target.checked },
+                        'Preferências do Piloto Automático IA atualizadas!'
+                      )
+                    }
+                    className="accent-amber-500 rounded cursor-pointer"
+                  />
+                  <span>{label}</span>
+                </label>
+              ))}
+            </div>
+          </div>
+
           <div className="bg-[#121722] border border-slate-800 rounded-lg overflow-hidden">
             <div className="px-5 py-3.5 border-b border-slate-800 flex flex-wrap items-center justify-between gap-3">
               <div>
@@ -415,33 +509,52 @@ export const MyTeamView: React.FC<MyTeamViewProps> = ({
                   Reservas descansam no banco (-10 a -14% fadiga/jogo) · Clique no atleta para negociar ou rotacione direto na linha
                 </span>
               </div>
-              {bench.length > 0 && (
-                <button
-                  type="button"
-                  disabled={busy}
-                  onClick={async () => {
-                    setBusy(true);
-                    setFeedback(null);
-                    try {
-                      const res = await authFetch('/api/team/lineup/rotate', { method: 'POST' });
-                      const data = await res.json();
-                      if (!res.ok) throw new Error(data.error || 'Erro ao rotacionar.');
-                      setFeedback({ type: 'ok', text: data.summary || 'Rotatividade aplicada!' });
-                      onRefresh();
-                    } catch (err: unknown) {
-                      setFeedback({
-                        type: 'err',
-                        text: err instanceof Error ? err.message : 'Erro ao rotacionar.',
-                      });
-                    } finally {
-                      setBusy(false);
+              <div className="flex flex-wrap items-center gap-2">
+                {emergencyStarter && (
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() =>
+                      runAction(
+                        '/api/market/standin/hire',
+                        { role: emergencyStarter.role },
+                        `Stand-in de emergência (${emergencyStarter.role}) contratado por 24h!`
+                      )
                     }
-                  }}
-                  className="px-3.5 py-2 bg-amber-500 hover:bg-amber-400 disabled:opacity-50 text-slate-950 text-xs font-semibold rounded transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-                >
-                  Rotacionar Cansados (Auto)
-                </button>
-              )}
+                    className="px-3 py-2 bg-sky-600 hover:bg-sky-500 disabled:opacity-50 text-white text-xs font-semibold rounded transition-colors flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
+                  >
+                    <UserPlus className="w-3.5 h-3.5" />
+                    Stand-in 24h ({emergencyStarter.role})
+                  </button>
+                )}
+                {bench.length > 0 && (
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={async () => {
+                      setBusy(true);
+                      setFeedback(null);
+                      try {
+                        const res = await authFetch('/api/team/lineup/rotate', { method: 'POST' });
+                        const data = await res.json();
+                        if (!res.ok) throw new Error(data.error || 'Erro ao rotacionar.');
+                        setFeedback({ type: 'ok', text: data.summary || 'Rotatividade aplicada!' });
+                        onRefresh();
+                      } catch (err: unknown) {
+                        setFeedback({
+                          type: 'err',
+                          text: err instanceof Error ? err.message : 'Erro ao rotacionar.',
+                        });
+                      } finally {
+                        setBusy(false);
+                      }
+                    }}
+                    className="px-3.5 py-2 bg-amber-500 hover:bg-amber-400 disabled:opacity-50 text-slate-950 text-xs font-semibold rounded transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                  >
+                    Rotacionar Cansados (Auto)
+                  </button>
+                )}
+              </div>
             </div>
             <div className="overflow-x-auto">
               <table className="w-full text-left border-collapse">
@@ -487,6 +600,21 @@ export const MyTeamView: React.FC<MyTeamViewProps> = ({
                                 · JOIA DA BASE
                               </span>
                             )}
+                            {p.isStandIn && (
+                              <span className="text-[11px] font-mono text-sky-400 font-semibold ml-1.5">
+                                · STAND-IN 24H
+                              </span>
+                            )}
+                            {p.loanedFromTeamId && (
+                              <span className="text-[11px] font-mono text-violet-400 font-semibold ml-1.5">
+                                · EMPRESTADO
+                              </span>
+                            )}
+                            {p.loanAvailable && !p.loanedFromTeamId && (
+                              <span className="text-[11px] font-mono text-amber-300 font-normal ml-1.5">
+                                · DISP. EMPRÉSTIMO
+                              </span>
+                            )}
                             {perkLabels.length > 0 && (
                               <span className="text-[11px] font-mono text-sky-400 font-normal ml-1.5">
                                 · {perkLabels.join(' / ')}
@@ -527,6 +655,29 @@ export const MyTeamView: React.FC<MyTeamViewProps> = ({
                             ) : (
                               <span className="text-emerald-400">Apto</span>
                             )}
+                            {!p.isStarter && !p.loanedFromTeamId && !p.isStandIn && (
+                              <button
+                                type="button"
+                                disabled={busy}
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  runAction(
+                                    '/api/market/loan/toggle',
+                                    { playerId: p.id },
+                                    p.loanAvailable
+                                      ? `${p.nickname} removido da vitrine de empréstimos.`
+                                      : `${p.nickname} disponibilizado para empréstimo de 1 temporada!`
+                                  );
+                                }}
+                                className={`px-2 py-1 border text-[10px] font-semibold rounded transition-colors cursor-pointer whitespace-nowrap ${
+                                  p.loanAvailable
+                                    ? 'bg-violet-950/60 border-violet-600/60 text-violet-300 hover:bg-violet-900/60'
+                                    : 'bg-[#121722] border-slate-700 text-slate-300 hover:border-violet-500 hover:text-violet-300'
+                                }`}
+                              >
+                                {p.loanAvailable ? 'Tirar Empr.' : 'Emprestar'}
+                              </button>
+                            )}
                             {!p.isStarter && (
                               <button
                                 type="button"
@@ -552,6 +703,76 @@ export const MyTeamView: React.FC<MyTeamViewProps> = ({
                 </tbody>
               </table>
             </div>
+          </div>
+
+          {/* Bombsite Duos Chemistry Panel */}
+          <div className="bg-[#121722] border border-slate-800 rounded-lg p-5 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h3 className="text-lg font-display font-bold text-white flex items-center gap-2">
+                <Link2 className="w-4 h-4 text-amber-400" />
+                Entrosamento de Duplas (Bombsite Duos)
+              </h3>
+              <span className="text-[11px] font-mono text-slate-400">
+                Titulares que jogam juntos ganham bônus real de troca de kill e retake em todas as competições
+              </span>
+            </div>
+            {activeDuos.length === 0 ? (
+              <p className="text-xs text-slate-400">
+                Suas duplas de bombsite se formam automaticamente conforme os titulares disputam partidas oficiais juntos.
+              </p>
+            ) : (
+              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
+                {activeDuos.map((d) => {
+                  const pA = rosterById.get(d.playerAId)!;
+                  const pB = rosterById.get(d.playerBId)!;
+                  const tierLabel =
+                    d.synergy >= 85
+                      ? 'Lendários'
+                      : d.synergy >= 60
+                      ? 'Dupla Letal'
+                      : d.synergy >= 30
+                      ? 'Entrosados'
+                      : 'Em Formação';
+                  const tierColor =
+                    d.synergy >= 85
+                      ? 'text-amber-400'
+                      : d.synergy >= 60
+                      ? 'text-emerald-400'
+                      : d.synergy >= 30
+                      ? 'text-sky-400'
+                      : 'text-slate-400';
+                  return (
+                    <div
+                      key={`${d.playerAId}_${d.playerBId}`}
+                      className="bg-[#0B0E14] border border-slate-800 rounded p-3 space-y-2"
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-xs font-semibold text-white truncate">
+                          {pA.nickname} + {pB.nickname}
+                        </span>
+                        <span className={`text-[10px] font-mono font-semibold shrink-0 ${tierColor}`}>
+                          {tierLabel}
+                        </span>
+                      </div>
+                      <div className="flex items-center justify-between text-[11px] font-mono text-slate-400 tabular-nums">
+                        <span>
+                          {pA.role} / {pB.role}
+                        </span>
+                        <span>
+                          {d.matchesTogether} jogos · {d.synergy}%
+                        </span>
+                      </div>
+                      <div className="h-1.5 bg-[#121722] rounded overflow-hidden border border-slate-800">
+                        <div
+                          className="h-full bg-amber-500"
+                          style={{ width: `${Math.min(100, d.synergy)}%` }}
+                        />
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
           </div>
         </div>
       )}
@@ -825,6 +1046,73 @@ export const MyTeamView: React.FC<MyTeamViewProps> = ({
                   </div>
                 );
               })}
+            </div>
+          </div>
+
+          {/* Opponent Anti-Strat Preparation */}
+          <div className="bg-[#121722] border border-slate-800 rounded-lg p-6 space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <h2 className="text-2xl font-display font-bold text-white flex items-center gap-2">
+                  <Crosshair className="w-5 h-5 text-amber-400" />
+                  Anti-Strat de Adversário (Estudo de Demo)
+                </h2>
+                <p className="text-xs text-slate-400 mt-0.5">
+                  Estude as tendências de um rival específico por 24h: garante +{antiStratEdgePct}% de vantagem nos 6 primeiros rounds de cada half contra esse clube em qualquer torneio.
+                </p>
+              </div>
+              <span className="text-xs font-mono text-slate-400 tabular-nums">
+                Custo c/ Analista Nv.{staffState.analystLevel} &amp; Sala Tática Nv.{hqState.warRoom}:{' '}
+                <strong className="text-emerald-400">${antiStratCost.toLocaleString('pt-BR')}</strong>
+              </span>
+            </div>
+
+            {activeAntiStratValid && (
+              <div className="bg-emerald-950/40 border border-emerald-700/50 rounded px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs font-mono">
+                <span className="text-emerald-300">
+                  Anti-Strat Ativo contra{' '}
+                  <strong className="text-white">
+                    [{activeAntiStratValid.targetTeamTag}] {activeAntiStratValid.targetTeamName}
+                  </strong>{' '}
+                  (+{activeAntiStratValid.edgePct.toFixed(1)}% nos 6 primeiros rounds de cada half)
+                </span>
+                <span className="text-slate-400 tabular-nums">
+                  Válido até{' '}
+                  {new Date(activeAntiStratValid.expiresAt).toLocaleTimeString('pt-BR', {
+                    hour: '2-digit',
+                    minute: '2-digit',
+                  })}
+                </span>
+              </div>
+            )}
+
+            <div className="flex flex-wrap items-center gap-3">
+              <select
+                value={effectiveAntiStratTargetId}
+                onChange={(e) => setAntiStratTargetId(e.target.value)}
+                className="flex-1 min-w-[240px] bg-[#0B0E14] border border-slate-800 rounded px-3 py-2 text-xs text-white"
+              >
+                {rivalCandidates.map((tm) => (
+                  <option key={tm.id} value={tm.id}>
+                    {scheduledOppIds.has(tm.id) ? '[PRÓXIMO JOGO] ' : ''}
+                    [{tm.tag}] {tm.name} · Div {tm.division} · #{tm.vrsRank} VRS
+                  </option>
+                ))}
+              </select>
+              <button
+                type="button"
+                disabled={busy || !effectiveAntiStratTargetId}
+                onClick={() =>
+                  runAction(
+                    '/api/team/antistrat',
+                    { targetTeamId: effectiveAntiStratTargetId },
+                    'Relatório de Anti-Strat preparado por 24h!'
+                  )
+                }
+                className="px-4 py-2 bg-amber-500 hover:bg-amber-400 disabled:opacity-50 text-slate-950 text-xs font-semibold rounded transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                Preparar Anti-Strat (${antiStratCost.toLocaleString('pt-BR')})
+              </button>
             </div>
           </div>
         </div>

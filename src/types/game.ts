@@ -336,6 +336,12 @@ export interface Player {
   perks?: PlayerPerkId[];
   contractSeasonsLeft?: number; // 1..4 seasons remaining
   buyoutClause?: number; // USD buyout fee to sign directly from current club
+  loanAvailable?: boolean; // Available on the Loan Market
+  loanedFromTeamId?: string | null; // Parent club if currently loaned out
+  loanFeePaid?: number; // Flat fee paid for the season loan
+  loanWageSharePct?: number; // Percentage of weekly wage paid by borrower (e.g. 60)
+  isStandIn?: boolean; // Temporary emergency stand-in
+  standInExpiresAt?: number | null; // Timestamp when stand-in departs
   careerStats: {
     mapsPlayed: number;
     kills: number;
@@ -716,6 +722,144 @@ export interface Team {
   recentForm?: ('W' | 'L')[];
   poorTournamentsStreak?: number;
   investorBacking?: InvestorBacking | null;
+  lastSeenOnlineAt?: number;
+  offlineAutopilot?: OfflineAutopilotSettings;
+  activeAntiStrat?: TeamAntiStrat | null;
+  duos?: BombsiteDuo[];
+  ambassadors?: TeamAmbassador[];
+}
+
+export interface OfflineAutopilotSettings {
+  autoLineupAndTactics: boolean;
+  autoTransfers: boolean;
+  autoUpgradesAndSponsors: boolean;
+  lastRunAt?: number;
+  lastSummary?: string | null;
+}
+
+export interface TeamAntiStrat {
+  targetTeamId: string;
+  targetTeamTag: string;
+  targetTeamName: string;
+  edgePct: number; // 3.5..6.5
+  preparedAt: number;
+  expiresAt: number;
+}
+
+export interface BombsiteDuo {
+  playerAId: string;
+  playerBId: string;
+  matchesTogether: number;
+  synergy: number; // 0..100
+  lastPlayedAt: number;
+}
+
+export interface ClubAmbassadorSpec {
+  id: string;
+  handle: string;
+  realName: string;
+  nationality: string;
+  specialty: string;
+  tier: 'Regional' | 'Internacional' | 'Lenda CS';
+  signingFee: number;
+  weeklyRetainer: number;
+  matchMediaBonus: number;
+  fanbasePerMatch: number;
+  sponsorAppealBonusPct: number;
+  description: string;
+}
+
+export interface TeamAmbassador {
+  ambassadorId: string;
+  handle: string;
+  tier: ClubAmbassadorSpec['tier'];
+  signedAt: number;
+  weeklyRetainer: number;
+  matchMediaBonus: number;
+  fanbasePerMatch: number;
+  sponsorAppealBonusPct: number;
+  totalRevenueGenerated: number;
+  totalFansBrought: number;
+}
+
+export type GlobalCircuitEventId =
+  | 'patch_awp_buff'
+  | 'patch_rifle_entry_meta'
+  | 'patch_force_buy_meta'
+  | 'event_hardware_expo'
+  | 'event_viewership_boom'
+  | 'event_academy_week';
+
+export interface GlobalCircuitEvent {
+  id: GlobalCircuitEventId;
+  title: string;
+  category: 'Patch CS' | 'Evento Global';
+  shortBadge: string;
+  description: string;
+  effectsSummary: string;
+  startedAt: number;
+  rotatesAfterLabel: string;
+  triggerSource: 'boot' | 'post_masters' | 'daily_rotation';
+}
+
+export interface GrandSlamWinRecord {
+  tournamentId: string;
+  tournamentName: string;
+  tier: 'Masters' | 'Major';
+  teamId: string;
+  teamTag: string;
+  teamName: string;
+  wonAt: number;
+}
+
+export interface GrandSlamState {
+  editionNumber: number;
+  recentWinners: GrandSlamWinRecord[]; // rolling last 10 Masters/Major titles
+  championsHistory: {
+    editionNumber: number;
+    teamId: string;
+    teamTag: string;
+    teamName: string;
+    prizeAwarded: number;
+    wonAt: number;
+  }[];
+  regionalKingSeasonCounts: Record<string, number>; // teamId -> Regional Cups won in current season
+  regionalKingWinners: {
+    seasonNumber: number;
+    teamId: string;
+    teamTag: string;
+    teamName: string;
+    prizeAwarded: number;
+    wonAt: number;
+  }[];
+}
+
+export interface SeasonAwardPlayerSummary {
+  rank?: number;
+  playerId: string;
+  nickname: string;
+  role: PlayerRole;
+  nationality: string;
+  age: number;
+  overall: number;
+  teamId: string | null;
+  teamTag: string;
+  teamName: string;
+  division: number;
+  avgRating: number;
+  adr: number;
+  mapsPlayed: number;
+  score: number;
+}
+
+export interface SeasonAwardsEntry {
+  seasonNumber: number;
+  generatedAt: number;
+  top20: SeasonAwardPlayerSummary[];
+  divisionMvps: Record<number, SeasonAwardPlayerSummary | null>;
+  rookieOfSeason: SeasonAwardPlayerSummary | null;
+  bestIgl: SeasonAwardPlayerSummary | null;
+  bestAwper: SeasonAwardPlayerSummary | null;
 }
 
 export interface VetoStep {
@@ -804,6 +948,13 @@ export interface MatchMapState {
   overtimeCount: number;
   status: 'pending' | 'live' | 'finished';
   winnerId: string | null;
+  timeoutsLeftA?: number;
+  timeoutsLeftB?: number;
+  timeoutBoostRoundsA?: number;
+  timeoutBoostRoundsB?: number;
+  consecutiveLossesA?: number;
+  consecutiveLossesB?: number;
+  lastTimeoutNote?: string | null;
 }
 
 export interface Match {
@@ -832,6 +983,8 @@ export interface Match {
   isLanStage?: boolean;
   stanceA?: PreMatchStance;
   stanceB?: PreMatchStance;
+  antiStratActiveA?: boolean;
+  antiStratActiveB?: boolean;
   liveVeto?: LiveVetoState | null;
   roundLogs: RoundEvent[];
   playerStats: Record<string, PlayerMatchStat>;
@@ -1182,6 +1335,10 @@ export interface WorldSnapshot {
   cities?: CityEconomyState[];
   solidarityFundPool?: number;
   payrollLuxuryThreshold?: number;
+  activeGlobalEvent?: GlobalCircuitEvent | null;
+  grandSlam?: GrandSlamState;
+  seasonAwardsHistory?: SeasonAwardsEntry[];
+  loanMarket?: Player[];
   isAdmin?: boolean;
   adminLogs?: AdminActionLog[];
 }

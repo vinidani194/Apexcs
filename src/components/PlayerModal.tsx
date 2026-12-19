@@ -123,13 +123,28 @@ export const PlayerModal: React.FC<PlayerModalProps> = ({
     <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4">
       <div className="max-w-3xl w-full max-h-[92vh] flex flex-col bg-[#121722] border border-slate-800 rounded-lg overflow-hidden">
         <div className="flex items-center justify-between px-5 py-3.5 border-b border-slate-800 bg-[#0F141D]">
-          <div className="flex items-center gap-3">
+          <div className="flex flex-wrap items-center gap-2.5">
             <span className="font-display text-2xl font-bold text-white">
               {player.nickname}
             </span>
             <span className="text-xs font-mono text-amber-400">
               {player.overall} OVR · {player.role}
             </span>
+            {player.personality && (
+              <span className="text-xs font-mono text-sky-300">
+                · {player.personality}
+              </span>
+            )}
+            {player.loanedFromTeamId && (
+              <span className="text-xs font-mono text-emerald-400 font-semibold">
+                · EMPRESTADO (Temp.)
+              </span>
+            )}
+            {player.isStandIn && (
+              <span className="text-xs font-mono text-rose-400 font-semibold">
+                · STAND-IN 24H
+              </span>
+            )}
           </div>
           <button
             onClick={onClose}

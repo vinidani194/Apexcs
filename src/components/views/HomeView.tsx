@@ -395,6 +395,42 @@ export const HomeView: React.FC<HomeViewProps> = ({
           </div>
         </div>
 
+        {/* Active Global CS Balance Patch / Circuit Event + Grand Slam Chase */}
+        {world.activeGlobalEvent && (
+          <div className="px-4 sm:px-5 py-2.5 border-b border-slate-800/80 bg-[#0B0E14] flex flex-wrap items-center justify-between gap-3">
+            <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs">
+              <span className="font-mono font-semibold text-amber-400">
+                [{world.activeGlobalEvent.category}]
+              </span>
+              <span className="font-semibold text-white">{world.activeGlobalEvent.title}</span>
+              <span className="text-slate-600 hidden sm:inline">·</span>
+              <span className="text-slate-400">{world.activeGlobalEvent.effectsSummary}</span>
+            </div>
+            <div className="flex items-center gap-3 text-[11px] font-mono text-slate-400 shrink-0">
+              {(() => {
+                const gs = world.grandSlam;
+                if (!gs) return null;
+                const counts = new Map<string, { tag: string; count: number }>();
+                for (const w of gs.recentWinners) {
+                  const cur = counts.get(w.teamId) ?? { tag: w.teamTag, count: 0 };
+                  cur.count += 1;
+                  counts.set(w.teamId, cur);
+                }
+                const leader = Array.from(counts.values()).sort((a, b) => b.count - a.count)[0];
+                return (
+                  <button
+                    type="button"
+                    onClick={() => onNavigate('ranking')}
+                    className="text-amber-300 hover:text-amber-200 transition-colors whitespace-nowrap cursor-pointer"
+                  >
+                    Grand Slam #{gs.editionNumber}: {leader ? `${leader.tag} (${leader.count}/4)` : '0/4 ($1M)'}
+                  </button>
+                );
+              })()}
+            </div>
+          </div>
+        )}
+
         {/* 3-Column Official BRT Schedule Strip: Daily Cycle + Masters, Fixed RMR, Fixed Major */}
         <div className="grid grid-cols-1 lg:grid-cols-3 divide-y lg:divide-y-0 lg:divide-x divide-slate-800">
           <div className="px-4 sm:px-5 py-4 space-y-1">

@@ -218,6 +218,11 @@ class RealtimeHub {
     }
   }
 
+  public isTeamOnline(teamId: string): boolean {
+    const set = this.clientsByTeam.get(teamId);
+    return Boolean(set && set.size > 0);
+  }
+
   private safeSend(ws: WebSocket, event: RealtimeServerEvent) {
     if (ws.readyState !== WebSocket.OPEN) return;
     try {

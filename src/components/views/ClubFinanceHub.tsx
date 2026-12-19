@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
   CityEconomyState,
+  ClubAmbassadorSpec,
   ExpansionFundingSource,
   SponsorSlot,
   Team,
@@ -105,12 +106,26 @@ export const ClubFinanceHub: React.FC<ClubFinanceHubProps> = ({
   runAction,
 }) => {
   const [hub, setHub] = useState<FinanceHubPayload | null>(null);
+  const [ambassadorCatalog, setAmbassadorCatalog] = useState<ClubAmbassadorSpec[]>([]);
   const [slotFilter, setSlotFilter] = useState<'all' | SponsorSlot>('all');
   const [officeCityId, setOfficeCityId] = useState<string>('');
   const [officeFunding, setOfficeFunding] = useState<ExpansionFundingSource>('cash');
   const [relocateCityId, setRelocateCityId] = useState<string>('');
   const [relocateFunding, setRelocateFunding] = useState<ExpansionFundingSource>('president');
   const [hubRefreshTick, setHubRefreshTick] = useState(0);
+
+  useEffect(() => {
+    let active = true;
+    fetch('/api/club/ambassadors')
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d) => {
+        if (active && Array.isArray(d?.ambassadors)) setAmbassadorCatalog(d.ambassadors);
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, []);
 
   useEffect(() => {
     let active = true;
@@ -956,6 +971,107 @@ export const ClubFinanceHub: React.FC<ClubFinanceHubProps> = ({
               </div>
             </div>
           </div>
+        </div>
+      </div>
+
+      {/* 5. Streamers & Club Ambassadors */}
+      <div className="bg-[#121722] border border-slate-800 rounded-lg p-5 space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h2 className="text-xl font-display font-bold text-white flex items-center gap-2">
+              <Sparkles className="w-5 h-5 text-amber-400" />
+              Streamers & Embaixadores do Clube ({myTeam.ambassadors?.length ?? 0}/2)
+            </h2>
+            <p className="text-xs text-slate-400 mt-0.5">
+              Contrate criadores de conteúdo e lendas do CS para transmitir seus jogos, gerar mídia diária em todas as divisões e acelerar a torcida.
+            </p>
+          </div>
+        </div>
+
+        {(myTeam.ambassadors ?? []).length > 0 && (
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+            {(myTeam.ambassadors ?? []).map((amb) => (
+              <div
+                key={amb.ambassadorId}
+                className="bg-[#0B0E14] border border-amber-500/40 rounded-lg p-4 flex items-start justify-between gap-3"
+              >
+                <div className="space-y-1">
+                  <div className="text-sm font-semibold text-white">
+                    {amb.handle}{' '}
+                    <span className="text-[11px] font-mono text-amber-400">· {amb.tier}</span>
+                  </div>
+                  <div className="text-[11px] font-mono text-emerald-400 tabular-nums">
+                    +${amb.matchMediaBonus.toLocaleString('pt-BR')}/jogo · +{amb.fanbasePerMatch} fãs/jogo · +{amb.sponsorAppealBonusPct}% apelo
+                  </div>
+                  <div className="text-[11px] font-mono text-slate-400 tabular-nums">
+                    Acumulado: ${amb.totalRevenueGenerated.toLocaleString('pt-BR')} mídia · +{amb.totalFansBrought.toLocaleString('pt-BR')} torcedores · Custo: ${amb.weeklyRetainer.toLocaleString('pt-BR')}/temp.
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() =>
+                    executeAndReload(
+                      '/api/club/ambassadors/release',
+                      { ambassadorId: amb.ambassadorId },
+                      `Contrato de ${amb.handle} encerrado.`
+                    )
+                  }
+                  className="text-xs font-mono text-rose-400 hover:text-rose-300 cursor-pointer shrink-0"
+                >
+                  Encerrar
+                </button>
+              </div>
+            ))}
+          </div>
+        )}
+
+        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-3">
+          {ambassadorCatalog.map((spec) => {
+            const isSigned = (myTeam.ambassadors ?? []).some((a) => a.ambassadorId === spec.id);
+            const atLimit = (myTeam.ambassadors?.length ?? 0) >= 2;
+            return (
+              <div
+                key={spec.id}
+                className="bg-[#0B0E14] border border-slate-800 rounded-lg p-3.5 flex flex-col justify-between space-y-3"
+              >
+                <div className="space-y-1">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-sm font-semibold text-white">{spec.handle}</span>
+                    <span className="text-[10px] font-mono text-amber-400">{spec.tier}</span>
+                  </div>
+                  <div className="text-[11px] font-mono text-slate-500">
+                    {spec.realName} ({spec.nationality}) · {spec.specialty}
+                  </div>
+                  <p className="text-[11px] text-slate-400 leading-relaxed">{spec.description}</p>
+                  <div className="text-[11px] font-mono text-emerald-400 tabular-nums pt-1">
+                    +${spec.matchMediaBonus.toLocaleString('pt-BR')}/jogo · +{spec.fanbasePerMatch} fãs/jogo
+                  </div>
+                  <div className="text-[11px] font-mono text-slate-400 tabular-nums">
+                    Luvas: ${spec.signingFee.toLocaleString('pt-BR')} · ${spec.weeklyRetainer.toLocaleString('pt-BR')}/temp.
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  disabled={busy || isSigned || atLimit || myTeam.cash < spec.signingFee}
+                  onClick={() =>
+                    executeAndReload(
+                      '/api/club/ambassadors/sign',
+                      { ambassadorId: spec.id },
+                      `${spec.handle} assinou como Embaixador do clube!`
+                    )
+                  }
+                  className="w-full py-1.5 bg-[#1B2332] hover:bg-amber-500 hover:text-slate-950 disabled:opacity-40 border border-slate-700 text-white text-xs font-semibold rounded transition-colors cursor-pointer"
+                >
+                  {isSigned
+                    ? 'Já Contratado'
+                    : atLimit
+                    ? 'Limite 2/2 Atingido'
+                    : `Assinar ($${Math.round(spec.signingFee / 1000)}k)`}
+                </button>
+              </div>
+            );
+          })}
         </div>
       </div>
     </div>

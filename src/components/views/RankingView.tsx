@@ -44,7 +44,7 @@ export const RankingView: React.FC<RankingViewProps> = ({
 }) => {
   const { lang, t } = useI18n();
   const [search, setSearch] = useState('');
-  const [regionTab, setRegionTab] = useState<'GLOBAL' | VrsMacroRegion | 'CITIES'>('GLOBAL');
+  const [regionTab, setRegionTab] = useState<'GLOBAL' | VrsMacroRegion | 'CITIES' | 'AWARDS'>('GLOBAL');
   const [divFilter, setDivFilter] = useState<number | 'ALL'>('ALL');
   const [selectedTeamId, setSelectedTeamId] = useState<string | null>(null);
   const [teamDetail, setTeamDetail] = useState<TeamFullDetail | null>(null);
@@ -129,7 +129,7 @@ export const RankingView: React.FC<RankingViewProps> = ({
 
   const filtered = world.teams.filter((team) => {
     const matchesRegion =
-      regionTab === 'GLOBAL' || regionTab === 'CITIES' || getVrsMacroRegion(team.region) === regionTab;
+      regionTab === 'GLOBAL' || regionTab === 'CITIES' || regionTab === 'AWARDS' || getVrsMacroRegion(team.region) === regionTab;
     const matchesDiv = divFilter === 'ALL' || team.division === divFilter;
     const q = search.trim().toLowerCase();
     const countryName = getCountrySpec(team.region)?.names[lang]?.toLowerCase() ?? '';
@@ -184,7 +184,9 @@ export const RankingView: React.FC<RankingViewProps> = ({
   }, [world.cities, world.teams, search, lang]);
 
   const activeRegionSpec =
-    regionTab !== 'GLOBAL' && regionTab !== 'CITIES' ? getVrsMacroRegionSpec(regionTab) : null;
+    regionTab !== 'GLOBAL' && regionTab !== 'CITIES' && regionTab !== 'AWARDS'
+      ? getVrsMacroRegionSpec(regionTab)
+      : null;
 
   const handleScrim = async (targetTeamId: string) => {
     setScrimBusy(true);
@@ -335,6 +337,18 @@ export const RankingView: React.FC<RankingViewProps> = ({
           >
             <Globe2 className="w-3.5 h-3.5" />
             <span>Cidades & Economia ({GLOBAL_CITIES.length})</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setRegionTab('AWARDS')}
+            className={`px-3 py-1.5 text-xs font-semibold rounded transition-colors whitespace-nowrap shrink-0 inline-flex items-center gap-1.5 cursor-pointer ${
+              regionTab === 'AWARDS'
+                ? 'bg-amber-500 text-slate-950'
+                : 'text-slate-400 hover:text-white'
+            }`}
+          >
+            <Trophy className="w-3.5 h-3.5" />
+            <span>Prêmios & Grand Slam</span>
           </button>
         </div>
 
@@ -761,7 +775,201 @@ export const RankingView: React.FC<RankingViewProps> = ({
         </div>
       )}
 
-      {regionTab === 'CITIES' ? (
+      {regionTab === 'AWARDS' ? (
+        <div className="space-y-6">
+          {/* Grand Slam & Regional King Race */}
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+            <div className="bg-[#121722] border border-slate-800 rounded-lg p-5 space-y-3">
+              <div className="flex items-center justify-between">
+                <h2 className="text-xl font-display font-bold text-white flex items-center gap-2">
+                  <Trophy className="w-5 h-5 text-amber-400" />
+                  ApexCS Grand Slam — Edição #{world.grandSlam?.editionNumber ?? 1}
+                </h2>
+                <span className="text-xs font-mono text-amber-400 font-bold">$1.000.000</span>
+              </div>
+              <p className="text-xs text-slate-400">
+                Vença 4 títulos de Masters ou Major dentro de uma janela de 10 torneios para conquistar a barra de ouro. Impedir um rival com 3/4 na final rende $150.000 de Bônus Spoiler!
+              </p>
+              {(() => {
+                const recent = world.grandSlam?.recentWinners ?? [];
+                const tally = new Map<string, { tag: string; name: string; count: number }>();
+                for (const w of recent) {
+                  const cur = tally.get(w.teamId) ?? { tag: w.teamTag, name: w.teamName, count: 0 };
+                  cur.count += 1;
+                  tally.set(w.teamId, cur);
+                }
+                const leaders = Array.from(tally.entries()).sort((a, b) => b[1].count - a[1].count);
+                if (leaders.length === 0) {
+                  return (
+                    <div className="bg-[#0B0E14] border border-slate-800 rounded p-3 text-xs font-mono text-slate-400">
+                      Corrida aberta: nenhum título de Masters/Major registrado nesta edição ainda.
+                    </div>
+                  );
+                }
+                return (
+                  <div className="space-y-2">
+                    {leaders.slice(0, 5).map(([tid, info]) => (
+                      <div key={tid} className="bg-[#0B0E14] border border-slate-800 rounded p-2.5 flex items-center justify-between text-xs font-mono">
+                        <span className="text-white font-semibold">
+                          [{info.tag}] {info.name}
+                        </span>
+                        <span className={info.count >= 3 ? 'text-amber-400 font-bold' : 'text-emerald-400'}>
+                          {info.count}/4 títulos
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                );
+              })()}
+            </div>
+
+            <div className="bg-[#121722] border border-slate-800 rounded-lg p-5 space-y-3">
+              <div className="flex items-center justify-between">
+                <h2 className="text-xl font-display font-bold text-white flex items-center gap-2">
+                  <Sparkles className="w-5 h-5 text-emerald-400" />
+                  Rei da Região — Temporada {world.seasonNumber}
+                </h2>
+                <span className="text-xs font-mono text-emerald-400 font-bold">$250.000</span>
+              </div>
+              <p className="text-xs text-slate-400">
+                Vença 3 Copas Regionais (22:15 BRT) dentro da mesma temporada para faturar a Coroa Regional (+$250k e +12.000 torcedores).
+              </p>
+              {(() => {
+                const counts = Object.entries(world.grandSlam?.regionalKingSeasonCounts ?? {})
+                  .map(([tid, c]) => ({ tid, count: c, team: world.teams.find((x) => x.id === tid) }))
+                  .filter((x) => x.count > 0)
+                  .sort((a, b) => b.count - a.count);
+                if (counts.length === 0) {
+                  return (
+                    <div className="bg-[#0B0E14] border border-slate-800 rounded p-3 text-xs font-mono text-slate-400">
+                      Aguardando os vencedores das Copas Regionais desta temporada (22:15 BRT).
+                    </div>
+                  );
+                }
+                return (
+                  <div className="space-y-2">
+                    {counts.slice(0, 5).map((row) => (
+                      <div key={row.tid} className="bg-[#0B0E14] border border-slate-800 rounded p-2.5 flex items-center justify-between text-xs font-mono">
+                        <span className="text-white font-semibold">
+                          [{row.team?.tag ?? '---'}] {row.team?.name ?? row.tid}
+                        </span>
+                        <span className={row.count >= 3 ? 'text-amber-400 font-bold' : 'text-emerald-400'}>
+                          {row.count}/3 Copas Regionais
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                );
+              })()}
+            </div>
+          </div>
+
+          {/* Season Awards: Top 20 + Division 1-5 MVPs + Individual Trophies */}
+          {(() => {
+            const latestAwards = world.seasonAwardsHistory?.[0];
+            if (!latestAwards) return null;
+            return (
+              <div className="space-y-4">
+                <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+                  {[
+                    { title: 'Revelação da Temporada (≤20a)', p: latestAwards.rookieOfSeason },
+                    { title: 'Melhor IGL do Circuito', p: latestAwards.bestIgl },
+                    { title: 'Melhor AWPer do Circuito', p: latestAwards.bestAwper },
+                  ].map((card) => (
+                    <div key={card.title} className="bg-[#121722] border border-slate-800 rounded-lg p-4">
+                      <div className="text-[11px] font-mono text-slate-400">{card.title}</div>
+                      <div className="text-lg font-display font-bold text-white mt-1">
+                        {card.p ? `${card.p.nickname} [${card.p.teamTag}]` : '—'}
+                      </div>
+                      {card.p && (
+                        <div className="text-xs font-mono text-amber-400 tabular-nums mt-0.5">
+                          {card.p.overall} OVR · Rating {card.p.avgRating.toFixed(2)} · {card.p.adr} ADR
+                        </div>
+                      )}
+                    </div>
+                  ))}
+                </div>
+
+                {/* MVPs per Division 1..5 */}
+                <div className="bg-[#121722] border border-slate-800 rounded-lg p-5 space-y-3">
+                  <h3 className="text-lg font-display font-bold text-white">
+                    MVP por Divisão (Div. 1 a Div. 5) — Temporada {latestAwards.seasonNumber}
+                  </h3>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
+                    {[1, 2, 3, 4, 5].map((div) => {
+                      const mvp = latestAwards.divisionMvps[div];
+                      return (
+                        <div key={div} className="bg-[#0B0E14] border border-slate-800 rounded p-3 space-y-1">
+                          <div className="text-[11px] font-mono text-amber-400 font-semibold">MVP Divisão {div}</div>
+                          <div className="text-sm font-bold text-white truncate">
+                            {mvp ? mvp.nickname : '—'}
+                          </div>
+                          <div className="text-[11px] font-mono text-slate-400 truncate">
+                            {mvp ? `[${mvp.teamTag}] · ${mvp.role}` : 'Sem dados'}
+                          </div>
+                          {mvp && (
+                            <div className="text-[11px] font-mono text-emerald-400 tabular-nums">
+                              {mvp.overall} OVR · {mvp.avgRating.toFixed(2)} RTG
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                {/* Official Top 20 Players of the Season */}
+                <div className="bg-[#121722] border border-slate-800 rounded-lg overflow-hidden">
+                  <div className="px-4 py-3 border-b border-slate-800 bg-[#0F141D] flex flex-wrap items-center justify-between gap-2">
+                    <div className="text-sm font-display font-bold text-white">
+                      Top 20 Melhores Jogadores — Temporada {latestAwards.seasonNumber}
+                    </div>
+                    <div className="text-[11px] font-mono text-emerald-400">
+                      Jogadores no Top 20 recebem +12% de valorização permanente de mercado
+                    </div>
+                  </div>
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-left border-collapse">
+                      <thead>
+                        <tr className="border-b border-slate-800 bg-[#0F141D] text-[11px] font-mono text-slate-400">
+                          <th className="py-2.5 px-4">#</th>
+                          <th className="py-2.5 px-3">Jogador</th>
+                          <th className="py-2.5 px-3">Clube</th>
+                          <th className="py-2.5 px-3">Função</th>
+                          <th className="py-2.5 px-3 text-right">OVR</th>
+                          <th className="py-2.5 px-3 text-right">Rating</th>
+                          <th className="py-2.5 px-3 text-right">ADR</th>
+                          <th className="py-2.5 px-4 text-right">Divisão</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-800/70 text-xs font-mono">
+                        {latestAwards.top20.map((p) => (
+                          <tr key={p.playerId} className="hover:bg-slate-800/30">
+                            <td className="py-2 px-4 font-bold text-amber-400 tabular-nums">#{p.rank}</td>
+                            <td className="py-2 px-3 font-sans font-semibold text-white">
+                              {p.nickname} <span className="text-[11px] font-mono text-slate-500">({p.nationality} · {p.age}a)</span>
+                            </td>
+                            <td className="py-2 px-3 text-slate-300">
+                              [{p.teamTag}] {p.teamName}
+                            </td>
+                            <td className="py-2 px-3 text-slate-400">{p.role}</td>
+                            <td className="py-2 px-3 text-right font-bold text-amber-400 tabular-nums">{p.overall}</td>
+                            <td className="py-2 px-3 text-right font-semibold text-emerald-400 tabular-nums">
+                              {p.avgRating.toFixed(2)}
+                            </td>
+                            <td className="py-2 px-3 text-right text-slate-300 tabular-nums">{p.adr.toFixed(1)}</td>
+                            <td className="py-2 px-4 text-right text-slate-400">Div {p.division}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              </div>
+            );
+          })()}
+        </div>
+      ) : regionTab === 'CITIES' ? (
         <div className="bg-[#121722] border border-slate-800 rounded-lg overflow-hidden">
           <div className="px-4 py-3 border-b border-slate-800 bg-[#0F141D] flex flex-wrap items-center justify-between gap-2">
             <div className="text-xs font-mono text-slate-300">

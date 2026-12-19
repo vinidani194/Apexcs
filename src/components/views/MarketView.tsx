@@ -33,7 +33,7 @@ export const MarketView: React.FC<MarketViewProps> = ({
   onRefresh,
 }) => {
   const { t } = useI18n();
-  const [tab, setTab] = useState<'free' | 'listed' | 'auctions'>('free');
+  const [tab, setTab] = useState<'free' | 'listed' | 'loans' | 'auctions'>('free');
   const [roleFilter, setRoleFilter] = useState<'ALL' | PlayerRole>('ALL');
   const [search, setSearch] = useState('');
   const [selected, setSelected] = useState<Player | null>(null);
@@ -49,8 +49,9 @@ export const MarketView: React.FC<MarketViewProps> = ({
 
   const auctions: PlayerAuction[] = world.auctions ?? [];
   const activeAuctionsCount = auctions.filter((a) => a.status === 'active').length;
+  const loanPool: Player[] = world.loanMarket ?? [];
 
-  const pool = tab === 'free' ? world.freeAgents : world.transferListed;
+  const pool = tab === 'free' ? world.freeAgents : tab === 'loans' ? loanPool : world.transferListed;
   const filtered = pool.filter((p) => {
     const matchRole = roleFilter === 'ALL' || p.role === roleFilter;
     const q = search.trim().toLowerCase();
@@ -110,6 +111,64 @@ export const MarketView: React.FC<MarketViewProps> = ({
     }
   };
 
+  const handleBorrowLoan = async (playerId: string) => {
+    setFeedback(null);
+    setBusyId(playerId);
+    try {
+      const res = await authFetch('/api/market/loan/borrow', {
+        method: 'POST',
+        body: JSON.stringify({ playerId }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Erro ao contratar por empréstimo.');
+      setFeedback({
+        type: 'ok',
+        text: `${data.player.nickname} chegou por empréstimo até o fim da temporada!`,
+      });
+      onRefresh();
+    } catch (err: unknown) {
+      setFeedback({
+        type: 'err',
+        text: err instanceof Error ? err.message : 'Erro no empréstimo.',
+      });
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const handleHireStandIn = async () => {
+    setFeedback(null);
+    setBusyId('standin');
+    try {
+      const res = await authFetch('/api/market/standin/hire', {
+        method: 'POST',
+        body: JSON.stringify({}),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Erro ao contratar Stand-in.');
+      setFeedback({
+        type: 'ok',
+        text: `Stand-in ${data.player.nickname} (${data.player.role} · ${data.player.overall} OVR) entrou no time titular por 24h!`,
+      });
+      onRefresh();
+    } catch (err: unknown) {
+      setFeedback({
+        type: 'err',
+        text: err instanceof Error ? err.message : 'Erro ao contratar Stand-in.',
+      });
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const myNeedsStandIn = Boolean(
+    world.myTeamId &&
+      !world.myPlayers.some((p) => p.isStandIn) &&
+      world.myPlayers.some(
+        (p) => p.isStarter && ((p.injury && p.injury.recoveryAt > nowMs) || p.fatigue >= 65)
+      )
+  );
+
   return (
     <div className="space-y-6">
       <div className="flex flex-wrap items-end justify-between gap-4">
@@ -144,6 +203,16 @@ export const MarketView: React.FC<MarketViewProps> = ({
             {t('mkt.tabListed')} ({world.transferListed.length})
           </button>
           <button
+            onClick={() => setTab('loans')}
+            className={`px-3.5 py-1.5 text-xs font-semibold rounded transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+              tab === 'loans'
+                ? 'bg-emerald-500 text-slate-950'
+                : 'text-slate-400 hover:text-white'
+            }`}
+          >
+            Empréstimos ({loanPool.length})
+          </button>
+          <button
             onClick={() => setTab('auctions')}
             className={`px-3.5 py-1.5 text-xs font-semibold rounded transition-colors whitespace-nowrap shrink-0 flex items-center gap-1.5 cursor-pointer ${
               tab === 'auctions'
@@ -156,6 +225,23 @@ export const MarketView: React.FC<MarketViewProps> = ({
           </button>
         </div>
       </div>
+
+      {myNeedsStandIn && (
+        <div className="bg-rose-950/40 border border-rose-500/50 rounded px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-xs">
+          <div className="text-rose-200">
+            <strong className="text-white">Emergência no Elenco:</strong> você tem um titular lesionado ou exausto (fadiga ≥ 65%). Contrate um{' '}
+            <strong className="text-amber-300">Stand-in Temporário (24h)</strong> — permitido mesmo durante Roster Lock!
+          </div>
+          <button
+            type="button"
+            disabled={busyId === 'standin'}
+            onClick={handleHireStandIn}
+            className="px-3.5 py-1.5 bg-amber-500 hover:bg-amber-400 disabled:opacity-40 text-slate-950 font-semibold rounded whitespace-nowrap shrink-0 cursor-pointer"
+          >
+            {busyId === 'standin' ? 'Inscrevendo...' : 'Contratar Stand-in 24h'}
+          </button>
+        </div>
+      )}
 
       {world.rosterLockActive && (
         <div className="bg-amber-950/50 border border-amber-600/50 rounded px-4 py-3 text-xs text-amber-200 flex items-center gap-2.5">
@@ -374,13 +460,14 @@ export const MarketView: React.FC<MarketViewProps> = ({
                     <th className="py-3 px-3 text-right">OVR</th>
                     <th className="py-3 px-3 text-right">Potencial</th>
                     <th className="py-3 px-3 text-right">Salário/sem</th>
-                    <th className="py-3 px-4 text-right">Passe</th>
+                    <th className="py-3 px-4 text-right">{tab === 'loans' ? 'Taxa Empréstimo' : 'Passe'}</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-800/70 text-xs font-mono">
                   {filtered.map((p) => {
                     const originTeam = p.teamId ? teamsMap[p.teamId] : null;
-                    const price = p.teamId ? p.askingPrice : p.marketValue;
+                    const loanFee = Math.max(8000, Math.round(p.marketValue * 0.12));
+                    const price = tab === 'loans' ? loanFee : p.teamId ? p.askingPrice : p.marketValue;
                     return (
                       <tr
                         key={p.id}
@@ -417,7 +504,26 @@ export const MarketView: React.FC<MarketViewProps> = ({
                           ${p.salary.toLocaleString('pt-BR')}
                         </td>
                         <td className="py-2.5 px-4 text-right font-semibold text-emerald-400 tabular-nums">
-                          ${price.toLocaleString('pt-BR')}
+                          {tab === 'loans' ? (
+                            <div className="flex items-center justify-end gap-2">
+                              <span>${loanFee.toLocaleString('pt-BR')}</span>
+                              {world.myTeamId && p.teamId !== world.myTeamId && (
+                                <button
+                                  type="button"
+                                  disabled={busyId === p.id || world.rosterLockActive}
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    handleBorrowLoan(p.id);
+                                  }}
+                                  className="px-2.5 py-1 bg-emerald-600 hover:bg-emerald-500 disabled:opacity-40 text-white text-[11px] font-semibold rounded cursor-pointer whitespace-nowrap"
+                                >
+                                  {busyId === p.id ? '...' : 'Emprestar'}
+                                </button>
+                              )}
+                            </div>
+                          ) : (
+                            `$${price.toLocaleString('pt-BR')}`
+                          )}
                         </td>
                       </tr>
                     );
@@ -435,6 +541,7 @@ export const MarketView: React.FC<MarketViewProps> = ({
           team={selected.teamId ? teamsMap[selected.teamId] : undefined}
           canBuy={Boolean(
             tab !== 'auctions' &&
+              tab !== 'loans' &&
               world.myTeamId &&
               selected.teamId !== world.myTeamId &&
               !world.rosterLockActive

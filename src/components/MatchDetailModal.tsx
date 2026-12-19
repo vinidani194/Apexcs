@@ -1,7 +1,17 @@
 import React, { useEffect, useState } from 'react';
-import { Match, PlayerMatchStat, Team } from '../types/game.ts';
+import { Match, PlayerMatchStat, PreMatchStance, Team } from '../types/game.ts';
 import { TeamLogo } from './TeamLogo.tsx';
-import { X, Crosshair, DollarSign, Shield, Flame, Clock } from 'lucide-react';
+import { authFetch } from '../lib/firebase.ts';
+import { X, Crosshair, DollarSign, Shield, Flame, Clock, PauseCircle } from 'lucide-react';
+
+const LIVE_STANCES: PreMatchStance[] = [
+  'Padrão',
+  'Anti-Eco Agressivo',
+  'Stack no Bombsite',
+  'Lurker Tático',
+  'Controle de Meio',
+  'Ritmo Lento & Late Execute',
+];
 
 interface MatchDetailModalProps {
   matchId: string;
@@ -23,6 +33,9 @@ export const MatchDetailModal: React.FC<MatchDetailModalProps> = ({
   const [match, setMatch] = useState<Match | null>(null);
   const [loading, setLoading] = useState(true);
   const [nowMs, setNowMs] = useState(Date.now());
+  const [timeoutStance, setTimeoutStance] = useState<PreMatchStance | ''>('');
+  const [timeoutBusy, setTimeoutBusy] = useState(false);
+  const [timeoutMsg, setTimeoutMsg] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
 
   useEffect(() => {
     let active = true;
@@ -52,6 +65,54 @@ export const MatchDetailModal: React.FC<MatchDetailModalProps> = ({
   const teamA = match ? teamsMap[match.teamAId] : undefined;
   const teamB = match ? teamsMap[match.teamBId] : undefined;
   const activeMap = match ? match.maps[match.currentMapIndex] ?? match.maps[0] : undefined;
+  const mySide: 'A' | 'B' | null =
+    match && myTeamId
+      ? match.teamAId === myTeamId
+        ? 'A'
+        : match.teamBId === myTeamId
+        ? 'B'
+        : null
+      : null;
+  const myTimeoutsLeft =
+    mySide === 'A'
+      ? (activeMap?.timeoutsLeftA ?? 3)
+      : mySide === 'B'
+      ? (activeMap?.timeoutsLeftB ?? 3)
+      : 0;
+  const myBoostRounds =
+    mySide === 'A'
+      ? (activeMap?.timeoutBoostRoundsA ?? 0)
+      : mySide === 'B'
+      ? (activeMap?.timeoutBoostRoundsB ?? 0)
+      : 0;
+
+  const handleCallTimeout = async () => {
+    if (!match || !mySide || timeoutBusy) return;
+    setTimeoutBusy(true);
+    setTimeoutMsg(null);
+    try {
+      const res = await authFetch('/api/matches/timeout', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          matchId: match.id,
+          newStance: timeoutStance || undefined,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Erro ao pedir Timeout Tático.');
+      if (data.match) setMatch(data.match);
+      setTimeoutMsg({ type: 'ok', text: data.note || 'Timeout Tático ativado! +Moral & +4.5% tático por 3 rounds.' });
+    } catch (err: unknown) {
+      setTimeoutMsg({
+        type: 'err',
+        text: err instanceof Error ? err.message : 'Erro ao pedir Timeout.',
+      });
+    } finally {
+      setTimeoutBusy(false);
+    }
+  };
+
   const nextRoundInSec =
     match?.status === 'live' && match.lastRoundAt
       ? Math.max(0, Math.ceil((match.lastRoundAt + roundDurationMs - nowMs) / 1000))
@@ -218,6 +279,8 @@ export const MatchDetailModal: React.FC<MatchDetailModalProps> = ({
                       {match.stanceA && (
                         <div className="text-[11px] font-mono text-amber-400/90 mt-0.5">
                           Postura: {match.stanceA}
+                          {match.antiStratActiveA ? ' · Anti-Strat ON' : ''}
+                          {(activeMap?.timeoutBoostRoundsA ?? 0) > 0 ? ` · Timeout (${activeMap?.timeoutBoostRoundsA}R)` : ''}
                         </div>
                       )}
                     </div>
@@ -287,11 +350,62 @@ export const MatchDetailModal: React.FC<MatchDetailModalProps> = ({
                       {match.stanceB && (
                         <div className="text-[11px] font-mono text-amber-400/90 mt-0.5">
                           Postura: {match.stanceB}
+                          {match.antiStratActiveB ? ' · Anti-Strat ON' : ''}
+                          {(activeMap?.timeoutBoostRoundsB ?? 0) > 0 ? ` · Timeout (${activeMap?.timeoutBoostRoundsB}R)` : ''}
                         </div>
                       )}
                     </div>
                   </div>
                 </div>
+
+                {activeMap?.lastTimeoutNote && (
+                  <div className="mt-3 pt-2.5 border-t border-slate-800/80 text-center text-[11px] font-mono text-amber-300">
+                    {activeMap.lastTimeoutNote}
+                  </div>
+                )}
+
+                {match.status === 'live' && mySide && (
+                  <div className="mt-4 pt-3.5 border-t border-slate-800 flex flex-wrap items-center justify-between gap-3">
+                    <div className="flex items-center gap-2 text-xs font-mono">
+                      <PauseCircle className="w-4 h-4 text-amber-400 shrink-0" />
+                      <span className="text-white font-semibold">Timeout Tático ao Vivo</span>
+                      <span className="text-slate-400 tabular-nums">
+                        ({myTimeoutsLeft}/3 restantes neste mapa{myBoostRounds > 0 ? ` · Ativo +${myBoostRounds}R` : ''})
+                      </span>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <select
+                        value={timeoutStance}
+                        onChange={(e) => setTimeoutStance(e.target.value as PreMatchStance | '')}
+                        className="bg-[#121722] border border-slate-700 rounded px-2.5 py-1.5 text-xs text-slate-200 focus:outline-none focus:border-amber-500"
+                      >
+                        <option value="">Manter postura atual</option>
+                        {LIVE_STANCES.map((st) => (
+                          <option key={st} value={st}>
+                            Trocar → {st}
+                          </option>
+                        ))}
+                      </select>
+                      <button
+                        type="button"
+                        disabled={timeoutBusy || myTimeoutsLeft <= 0}
+                        onClick={handleCallTimeout}
+                        className="px-3.5 py-1.5 bg-amber-500 hover:bg-amber-400 disabled:opacity-40 text-slate-950 text-xs font-semibold rounded transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                      >
+                        {timeoutBusy ? 'Aplicando...' : 'Pedir Timeout (+Moral & Tática)'}
+                      </button>
+                    </div>
+                    {timeoutMsg && (
+                      <div
+                        className={`w-full text-[11px] font-mono ${
+                          timeoutMsg.type === 'ok' ? 'text-emerald-400' : 'text-rose-400'
+                        }`}
+                      >
+                        {timeoutMsg.text}
+                      </div>
+                    )}
+                  </div>
+                )}
 
                 {/* Maps & Veto bar */}
                 <div className="mt-4 pt-3 border-t border-slate-800/80 flex flex-wrap items-center justify-between gap-3 text-xs">
