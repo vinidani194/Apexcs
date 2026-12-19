@@ -222,6 +222,18 @@ function getBrtDayAtHour(baseMs: number, addDays: number, hourBrt: number): numb
   return utcAtHour - BRT_OFFSET_MS;
 }
 
+function alignToSeasonRollover01Brt(targetMs: number): number {
+  const sameDay01 = getBrtDayAtHour(targetMs, 0, 1);
+  if (sameDay01 >= targetMs) return sameDay01;
+  // If a previous season rolled over slightly past 01:00 BRT (waiting for an OT final), keep next cycle anchored at 01:00 BRT on Day 7
+  if (targetMs - sameDay01 <= 4 * 60 * 60 * 1000) return sameDay01;
+  return getBrtDayAtHour(targetMs, 1, 1);
+}
+
+function computeAlignedSeasonEndsAt(seasonStartedAt: number): number {
+  return alignToSeasonRollover01Brt(seasonStartedAt + SEASON_DURATION_MS);
+}
+
 function computeSeasonMajorDates(seasonStartedAt: number, seasonEndsAt: number, now: number) {
   // Daily 21:00 BRT Masters -> 22:15 BRT Simultaneous Regional Cups (Americas, Europe, APAC) on all non-RMR / non-Major days
   // Day 5 of the 7-day season at 20:00 BRT -> RMR Play-In
@@ -792,7 +804,18 @@ export class CSWorldEngine {
       }
     }
 
-    // 3. Re-align Day 3 Regional Cups schedule to 22:15 BRT (right after Day 3 21:00 Masters)
+    // 3. Align active season rollover to 01:00 BRT (after 21:00 Masters & 22:15 Regional Cups finish)
+    if (this.world.seasonEndsAt > now) {
+      const endBrt = getBrtParts(this.world.seasonEndsAt);
+      if (endBrt.hour !== 1 || endBrt.minute !== 0) {
+        const aligned = alignToSeasonRollover01Brt(this.world.seasonEndsAt);
+        if (aligned > now) {
+          this.world.seasonEndsAt = aligned;
+        }
+      }
+    }
+
+    // 3b. Re-align Regional Cups schedule to 22:15 BRT (right after 21:00 Masters)
     if (this.world.majorDirector && this.world.majorDirector.regionalCupsSpawnedSeason !== this.world.seasonNumber) {
       const dates = computeSeasonMajorDates(this.world.seasonStartedAt, this.world.seasonEndsAt, now);
       this.world.majorDirector.regionalCupsScheduledAt = dates.regionalCupsScheduledAt;
@@ -1402,7 +1425,7 @@ export class CSWorldEngine {
     }
 
     const seasonStartedAt = now - 20 * 60 * 60 * 1000; // 20h into season 1 so season feels alive immediately
-    const seasonEndsAt = seasonStartedAt + SEASON_DURATION_MS;
+    const seasonEndsAt = computeAlignedSeasonEndsAt(seasonStartedAt);
     const { regionalCupsScheduledAt, rmrScheduledAt, majorScheduledAt } = computeSeasonMajorDates(
       seasonStartedAt,
       seasonEndsAt,
@@ -5308,8 +5331,8 @@ export class CSWorldEngine {
       this.runAutonomousMarketActivity(now);
     }
 
-    // 7. Weekly 7-Day Season Rollover
-    if (now >= this.world.seasonEndsAt) {
+    // 7. Weekly 7-Day Season Rollover (01:00 BRT + Grace Period waiting for any active Masters / Regional / RMR / Major to finish)
+    if (now >= this.world.seasonEndsAt && !this.hasBlockingNobleTournament()) {
       this.rolloverWeeklySeason(now);
     }
 
@@ -6270,10 +6293,13 @@ export class CSWorldEngine {
         (t.status === 'live' || (t.status === 'upcoming' && t.scheduledAt - now <= 2 * 60 * 60 * 1000))
     );
 
-    // 1b. Daily ApexCS Masters — 21:00 BRT every day (skipped on RMR & Major days)
+    const seasonRolloverImminent = now >= this.world.seasonEndsAt - 30 * 60 * 1000;
+
+    // 1b. Daily ApexCS Masters — 21:00 BRT every day (skipped on RMR & Major days or right before rollover)
     const mastersKey = `Masters:${brt.dateKey}`;
     if (
       brt.hour === 21 &&
+      !seasonRolloverImminent &&
       !isRmrOrMajorDay &&
       !rmrOrMajorLiveOrSoon &&
       this.world.lastDailyCupDateKey[mastersKey] !== brt.dateKey &&
@@ -6285,11 +6311,12 @@ export class CSWorldEngine {
       this.dirty = true;
     }
 
-    // 1c. Daily Simultaneous Regional Cups — 22:15 BRT right after Masters (skipped on RMR & Major days)
+    // 1c. Daily Simultaneous Regional Cups — 22:15 BRT right after Masters (skipped on RMR & Major days or right before rollover)
     const regionalDayKey = `RegionalCups:${brt.dateKey}`;
     if (
       brt.hour === 22 &&
       brt.minute >= 15 &&
+      !seasonRolloverImminent &&
       !isRmrOrMajorDay &&
       !rmrOrMajorLiveOrSoon &&
       this.world.lastDailyCupDateKey[regionalDayKey] !== brt.dateKey
@@ -7079,7 +7106,7 @@ export class CSWorldEngine {
       relegations,
     });
 
-    // Reset weekly division stats & pay weekly salaries/sponsors without touching live cup matches
+    // Reset ALL seasonal points (Division + Ranking VRS) & settle weekly finances for the new season
     for (const t of Object.values(this.world.teams)) {
       t.divisionPoints = 0;
       t.divisionPlayed = 0;
@@ -7092,6 +7119,9 @@ export class CSWorldEngine {
       t.divisionRoundsLost = 0;
       t.weeklyMatchesPlayed = 0;
       t.weeklyWins = 0;
+      t.vrsPoints = 0;
+      t.vrsDelta = 0;
+      t.vrsHistory = [0];
 
       const roster = Object.values(this.world.players).filter((p) => p.teamId === t.id);
       const citiesMap = this.world.cities ?? {};
@@ -7268,7 +7298,7 @@ export class CSWorldEngine {
 
     this.world.seasonNumber = prevSeason + 1;
     this.world.seasonStartedAt = now;
-    this.world.seasonEndsAt = now + SEASON_DURATION_MS;
+    this.world.seasonEndsAt = computeAlignedSeasonEndsAt(now);
     const nextDates = computeSeasonMajorDates(this.world.seasonStartedAt, this.world.seasonEndsAt, now);
     this.world.majorDirector = {
       status: 'evaluating',
@@ -7288,11 +7318,22 @@ export class CSWorldEngine {
     this.pushNews(
       'TEMPORADA',
       `Temporada ${prevSeason} encerrada! ${div1Champ?.name ?? 'Campeão'} conquista a Divisão 1`,
-      `Promoções e rebaixamentos aplicados nas 5 divisões. A Temporada ${this.world.seasonNumber} já está no ar com novas Etapas de Divisão (Zona A & B)!`,
+      `Promoções e rebaixamentos aplicados nas 5 divisões. A Temporada ${this.world.seasonNumber} começou com todos os pontos de Divisão e o Ranking Mundial VRS zerados (encerramento previsto às 01:00 BRT após as finais).`,
       div1Champ ? [div1Champ.id] : [],
       now
     );
     this.saveNow();
+  }
+
+  private hasBlockingNobleTournament(): boolean {
+    return Object.values(this.world.tournaments).some(
+      (t) =>
+        t.status !== 'finished' &&
+        (t.tier === 'Masters' ||
+          t.tier === 'Regional' ||
+          t.tier === 'RMR' ||
+          t.tier === 'Major')
+    );
   }
 
   // ===================== PUBLIC READ & ACTION APIS =====================

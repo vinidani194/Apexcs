@@ -372,7 +372,9 @@ export const HomeView: React.FC<HomeViewProps> = ({
             </span>
             <span className="text-slate-600" aria-hidden="true">·</span>
             <span className="font-mono tabular-nums text-slate-400">
-              {t('home.cycleClosesIn')} {seasonCountdown}
+              {now >= world.seasonEndsAt
+                ? 'Aguardando fim das finais ao vivo para virar a temporada'
+                : `${t('home.cycleClosesIn')} ${seasonCountdown}`}
             </span>
           </div>
           <div className="flex items-center gap-2">
