@@ -90,12 +90,16 @@ import {
   SeasonAwardsEntry,
   TeamAmbassador,
   TeamAntiStrat,
+  PlayerInquiryReport,
+  TransferOffer,
 } from '../types/game.ts';
 import { realtimeHub } from './realtime.ts';
 import {
   AMBASSADOR_CATALOG,
   PERSONALITY_META,
   computeSeasonAwards,
+  createPlayerAgent,
+  evaluatePlayerInquiry,
   getAntiStratCost,
   getAntiStratEdgePct,
   getLoanTerms,
@@ -186,6 +190,7 @@ interface PersistentWorld {
   activeGlobalEvent?: GlobalCircuitEvent | null;
   grandSlam?: GrandSlamState;
   seasonAwardsHistory?: SeasonAwardsEntry[];
+  transferOffers?: TransferOffer[];
 }
 
 const DIVISION_CIRCUIT_CONFIG: Record<
@@ -578,8 +583,9 @@ function createPlayer(params: {
     isWonderkid,
   });
 
+  const playerId = uid('pl');
   return {
-    id: uid('pl'),
+    id: playerId,
     nickname: `${baseNick}${suffix}`,
     realName: `${pick(FIRST_NAMES)} ${pick(LAST_NAMES)}`,
     nationality: pick(NATIONALITIES),
@@ -604,6 +610,7 @@ function createPlayer(params: {
     perks,
     contractSeasonsLeft,
     buyoutClause,
+    agent: createPlayerAgent(playerId, age, overall),
     careerStats: {
       mapsPlayed: randInt(6, 48),
       kills: randInt(90, 820),
@@ -1062,6 +1069,35 @@ export class CSWorldEngine {
       if (typeof pl.benchMatchesStreak !== 'number') {
         pl.benchMatchesStreak = 0;
       }
+      if (!pl.agent) {
+        pl.agent = createPlayerAgent(pl.id, pl.age, pl.overall);
+      }
+    }
+    if (!this.world.transferOffers) {
+      this.world.transferOffers = [];
+    }
+
+    // Repair any persisted team lineups that have duplicate starter roles while a missing role sits on the bench
+    let repairedLineups = 0;
+    const coreRolesInit: PlayerRole[] = ['IGL', 'AWPer', 'Entry', 'Rifler', 'Lurker'];
+    for (const tm of Object.values(this.world.teams)) {
+      const roster = Object.values(this.world.players).filter((p) => p.teamId === tm.id);
+      if (roster.length <= 5) continue;
+      const starters = roster.filter((p) => p.isStarter);
+      const bench = roster.filter((p) => !p.isStarter);
+      const starterRoleCounts: Record<string, number> = {};
+      for (const s of starters) starterRoleCounts[s.role] = (starterRoleCounts[s.role] ?? 0) + 1;
+      const hasDup = Object.values(starterRoleCounts).some((c) => c > 1);
+      const benchHasMissing = coreRolesInit.some(
+        (r) => !starterRoleCounts[r] && bench.some((b) => b.role === r)
+      );
+      if (starters.length !== 5 || (hasDup && benchHasMissing)) {
+        const res = this.autoRotateTeamSquad(tm.id, now, true, { isBigStage: true });
+        if (res.swappedCount > 0) repairedLineups++;
+      }
+    }
+    if (repairedLineups > 0) {
+      this.dirty = true;
     }
 
     // Refresh any persisted division stage descriptions that still carry legacy wording
@@ -5732,12 +5768,57 @@ export class CSWorldEngine {
     return candidate.overall >= sameRole[0].overall + 2 || (roster.length < 8 && candidate.overall >= sameRole[0].overall - 4);
   }
 
-  private integrateNewSigningIntoSquad(teamId: string, signing: Player, now: number) {
+  private integrateNewSigningIntoSquad(
+    teamId: string,
+    signing: Player,
+    now: number
+  ): { releasedPlayer: Player | null } {
     signing.benchMatchesStreak = 0;
     signing.listedForTransfer = false;
     signing.loanAvailable = false;
 
     const team = this.world.teams[teamId];
+    let releasedPlayer: Player | null = null;
+
+    // 1) Same-role excess cleanup: if the club ALREADY has 2+ players in signing.role (1 starter + 1+ backup),
+    // automatically dismiss the weakest reserve of THAT EXACT SAME ROLE if signing has a higher OVR!
+    // The dismissed reserve enters Free Agency at a slight market discount, feeding lower-division clubs!
+    const existingSameRole = Object.values(this.world.players)
+      .filter((p) => p.teamId === teamId && p.id !== signing.id && p.role === signing.role && !p.isStandIn)
+      .sort((a, b) => a.overall - b.overall);
+
+    if (existingSameRole.length >= 2) {
+      // Prefer releasing a bench player of the exact same role who is permanent (not loaned-in) and weaker than signing
+      const weakestBenchSameRole =
+        existingSameRole.find((p) => !p.isStarter && !p.loanedFromTeamId && p.overall < signing.overall) ??
+        existingSameRole.find((p) => !p.loanedFromTeamId && p.overall < signing.overall);
+      if (weakestBenchSameRole) {
+        weakestBenchSameRole.teamId = null;
+        weakestBenchSameRole.isStarter = false;
+        weakestBenchSameRole.listedForTransfer = false;
+        weakestBenchSameRole.loanAvailable = false;
+        weakestBenchSameRole.benchMatchesStreak = 0;
+        weakestBenchSameRole.marketValue = Math.max(
+          12_000,
+          Math.round((weakestBenchSameRole.marketValue * 0.9) / 1000) * 1000
+        );
+        weakestBenchSameRole.askingPrice = weakestBenchSameRole.marketValue;
+        releasedPlayer = weakestBenchSameRole;
+        if (team?.isHuman) {
+          this.pushTeamNotification(
+            team.id,
+            {
+              category: 'market',
+              title: `Dispensa na posição (${signing.role}): ${weakestBenchSameRole.nickname}`,
+              body: `Com a chegada de ${signing.nickname} (${signing.overall} OVR), o reserva de menor OVR da posição (${weakestBenchSameRole.nickname} · ${weakestBenchSameRole.overall} OVR) foi dispensado para o mercado livre.`,
+              actionTab: 'team',
+            },
+            now
+          );
+        }
+      }
+    }
+
     const roster = Object.values(this.world.players).filter((p) => p.teamId === teamId && p.id !== signing.id);
     const starters = roster.filter((p) => p.isStarter);
 
@@ -5751,10 +5832,24 @@ export class CSWorldEngine {
         weakestSameRole.isStarter = false;
         weakestSameRole.benchMatchesStreak = 0;
         signing.isStarter = true;
-      } else if (!weakestSameRole && weakestOverall && signing.overall >= weakestOverall.overall + 1) {
-        weakestOverall.isStarter = false;
-        weakestOverall.benchMatchesStreak = 0;
-        signing.isStarter = true;
+      } else if (!weakestSameRole) {
+        // Missing role in starting 5: replace the weakest starter from a duplicated role first (or weakest overall if >= +1 OVR)
+        const roleCounts: Record<string, number> = {};
+        for (const s of starters) roleCounts[s.role] = (roleCounts[s.role] ?? 0) + 1;
+        const dupStarters = starters
+          .filter((s) => (roleCounts[s.role] ?? 0) > 1)
+          .sort((a, b) => a.overall - b.overall);
+        if (dupStarters[0]) {
+          dupStarters[0].isStarter = false;
+          dupStarters[0].benchMatchesStreak = 0;
+          signing.isStarter = true;
+        } else if (weakestOverall && signing.overall >= weakestOverall.overall + 1) {
+          weakestOverall.isStarter = false;
+          weakestOverall.benchMatchesStreak = 0;
+          signing.isStarter = true;
+        } else {
+          signing.isStarter = false;
+        }
       } else {
         signing.isStarter = false;
       }
@@ -5763,6 +5858,268 @@ export class CSWorldEngine {
     if (team && !team.isHuman) {
       this.autoRotateTeamSquad(teamId, now, false, { isBigStage: true });
     }
+    return { releasedPlayer };
+  }
+
+  // Ensures a club that lost a player (or lacks a same-role backup) replaces that exact position:
+  // 1) Promote Academy prospect of that role -> 2) Sign Free Agent / Listed player of that role -> 3) Domino Inquiry on another club!
+  private ensureClubRoleReplacement(
+    teamId: string,
+    role: PlayerRole,
+    now: number,
+    dominoDepth = 0
+  ): boolean {
+    const team = this.world.teams[teamId];
+    if (!team) return false;
+    if (team.isHuman) {
+      const offline = this.isHumanTeamOffline(team, now);
+      const ap = this.getEffectiveAutopilotSettings(team);
+      if (!offline || !ap.autoTransfers) return false;
+    }
+    if (this.getRosterLockStatus(team.id, now).locked) return false;
+
+    const roster = Object.values(this.world.players).filter((p) => p.teamId === team.id);
+    const sameRoleCount = roster.filter((p) => p.role === role).length;
+    if (sameRoleCount >= 2 || roster.length >= MAX_ROSTER_SIZE) return false;
+
+    // A) Academy Promotion First!
+    const academyIdx = (team.academyPipeline ?? []).findIndex((p) => p.role === role);
+    if (academyIdx !== -1) {
+      const [prospect] = team.academyPipeline.splice(academyIdx, 1);
+      prospect.teamId = team.id;
+      prospect.isAcademy = false;
+      prospect.contractSeasonsLeft = 4;
+      prospect.buyoutClause = computeBuyoutClause(prospect);
+      this.world.players[prospect.id] = prospect;
+      this.integrateNewSigningIntoSquad(team.id, prospect, now);
+      this.dirty = true;
+      return true;
+    }
+
+    // B) Market Search Specifically for `role` (Free Agents + Listed Players)
+    const reserveCash = team.isHuman ? 75_000 : 25_000;
+    const spendable = Math.max(0, team.cash - reserveCash);
+    const candidates = Object.values(this.world.players)
+      .filter((p) => {
+        if (p.role !== role || p.isAcademy || p.isStandIn || p.loanedFromTeamId) return false;
+        if (p.teamId === team.id) return false;
+        if (p.teamId !== null) {
+          if (!p.listedForTransfer) return false;
+          if (this.getRosterLockStatus(p.teamId, now).locked) return false;
+          const sellerCount = Object.values(this.world.players).filter((x) => x.teamId === p.teamId).length;
+          if (sellerCount <= 5) return false;
+        }
+        const price = p.teamId ? p.askingPrice : p.marketValue;
+        return price <= spendable;
+      })
+      .sort((a, b) => b.overall - a.overall);
+
+    const pickMarket = candidates[0];
+    if (pickMarket) {
+      const price = pickMarket.teamId ? pickMarket.askingPrice : pickMarket.marketValue;
+      const prevTeam = pickMarket.teamId ? this.world.teams[pickMarket.teamId] : null;
+      team.cash -= price;
+      if (prevTeam) {
+        this.settleTransferWithSellOnAndAgency(team, prevTeam, pickMarket, price, false, now);
+      }
+      pickMarket.teamId = team.id;
+      pickMarket.contractSeasonsLeft = 3;
+      pickMarket.buyoutClause = computeBuyoutClause(pickMarket);
+      this.integrateNewSigningIntoSquad(team.id, pickMarket, now);
+      this.dirty = true;
+      return true;
+    }
+
+    // C) Domino Club-to-Club Inquiry (if urgent starter gap or wealthy club missing role backup)
+    if (dominoDepth < 2 && spendable >= 85_000) {
+      const dominoDone = this.tryAiClubInquiry(team, role, now, dominoDepth + 1);
+      if (dominoDone) return true;
+    }
+
+    // D) Emergency Academy Graduate if starter role is completely missing (0 in role)
+    if (sameRoleCount === 0) {
+      const baseOvr = clamp(63 + (5 - team.division) * 3 + (team.hq?.academyHub ?? 0) * 2, 62, 82);
+      const grad = createPlayer({
+        baseOvr,
+        role,
+        teamId: team.id,
+        isStarter: true,
+        age: randInt(17, 19),
+      });
+      this.world.players[grad.id] = grad;
+      this.integrateNewSigningIntoSquad(team.id, grad, now);
+      this.dirty = true;
+      return true;
+    }
+    return false;
+  }
+
+  private tryAiClubInquiry(
+    buyer: Team,
+    preferredRole: PlayerRole | null,
+    now: number,
+    dominoDepth = 0
+  ): boolean {
+    if (this.getRosterLockStatus(buyer.id, now).locked) return false;
+    const buyerRoster = Object.values(this.world.players).filter((p) => p.teamId === buyer.id);
+    const coreRoles: PlayerRole[] = ['IGL', 'AWPer', 'Entry', 'Rifler', 'Lurker'];
+
+    // Determine target role: preferredRole -> role with <2 players -> weakest starter role
+    let targetRole = preferredRole;
+    if (!targetRole) {
+      const thinRole = coreRoles.find((r) => buyerRoster.filter((p) => p.role === r).length < 2);
+      if (thinRole) {
+        targetRole = thinRole;
+      } else {
+        const weakestStarter = buyerRoster
+          .filter((p) => p.isStarter)
+          .sort((a, b) => a.overall - b.overall)[0];
+        targetRole = weakestStarter?.role ?? pick(coreRoles);
+      }
+    }
+
+    const bestInRole = buyerRoster
+      .filter((p) => p.role === targetRole)
+      .sort((a, b) => b.overall - a.overall)[0];
+    const minNeededOvr = bestInRole ? bestInRole.overall + 2 : clamp(68 + (5 - buyer.division) * 4, 68, 86);
+
+    const budget = Math.floor(buyer.cash * (buyer.division <= 2 ? 0.72 : 0.58));
+    if (budget < 55_000) return false;
+
+    // Look for a target player of `targetRole` on another club (AI or Human!)
+    const candidates = Object.values(this.world.players)
+      .filter((p) => {
+        if (p.role !== targetRole || !p.teamId || p.teamId === buyer.id) return false;
+        if (p.isAcademy || p.isStandIn || p.loanedFromTeamId) return false;
+        if (p.overall < minNeededOvr) return false;
+        const seller = this.world.teams[p.teamId];
+        if (!seller) return false;
+        if (this.getRosterLockStatus(seller.id, now).locked) return false;
+        const sellerRoster = Object.values(this.world.players).filter((x) => x.teamId === seller.id);
+        if (sellerRoster.length <= 5) return false;
+        // Avoid spamming duplicate active offers for the same player from the same club
+        const dupOffer = (this.world.transferOffers ?? []).some(
+          (o) =>
+            o.playerId === p.id &&
+            o.fromTeamId === buyer.id &&
+            (o.status === 'pending' || o.status === 'countered') &&
+            o.expiresAt > now
+        );
+        if (dupOffer) return false;
+        const buyout = p.buyoutClause ?? computeBuyoutClause(p);
+        return buyout * 0.72 <= budget;
+      })
+      .sort((a, b) => b.overall - a.overall)
+      .slice(0, 8);
+
+    if (candidates.length === 0) return false;
+    const target = candidates[0];
+    const seller = this.world.teams[target.teamId!];
+    if (!seller) return false;
+
+    const sellerSameRoleCount = Object.values(this.world.players).filter(
+      (x) => x.teamId === seller.id && x.role === target.role
+    ).length;
+    const hasBiddingWar = (this.world.transferOffers ?? []).some(
+      (o) => o.playerId === target.id && o.fromTeamId !== buyer.id && o.status === 'pending' && o.expiresAt > now
+    );
+    const report = evaluatePlayerInquiry({
+      player: target,
+      buyer,
+      seller,
+      sellerSameRoleCount,
+      hasBiddingWar,
+    });
+
+    if (report.interestScore < 35) return false;
+
+    const offerFee = Math.min(
+      report.buyoutClause,
+      Math.max(
+        Math.round((target.marketValue * 0.98) / 1000) * 1000,
+        Math.round((report.estimatedClubAsk * (report.agentVerdict === 'Facilitando' ? 0.96 : 1.0)) / 1000) * 1000
+      )
+    );
+    const agentCommission = Math.round(((offerFee * report.agentCommissionPct) / 100) / 1000) * 1000;
+    const totalCost = offerFee + agentCommission;
+    if (totalCost > buyer.cash * 0.8) return false;
+
+    // If seller is a HUMAN club -> send a real interactive TransferOffer so the human manager can Accept / Counter / Reject!
+    if (seller.isHuman) {
+      this.world.transferOffers = this.world.transferOffers ?? [];
+      const offer: TransferOffer = {
+        id: uid('offer'),
+        playerId: target.id,
+        playerNickname: target.nickname,
+        playerRole: target.role,
+        playerOverall: target.overall,
+        fromTeamId: buyer.id,
+        fromTeamTag: buyer.tag,
+        fromTeamName: buyer.name,
+        toTeamId: seller.id,
+        toTeamTag: seller.tag,
+        toTeamName: seller.name,
+        offeredFee: offerFee,
+        buyoutClause: report.buyoutClause,
+        agentCommission,
+        agentProfile: report.agent.profile,
+        agentName: report.agent.name,
+        agentVerdict: report.agentVerdict,
+        agentNote: report.agentQuote,
+        isBiddingWar: hasBiddingWar,
+        status: 'pending',
+        createdAt: now,
+        expiresAt: now + 6 * 60 * 60 * 1000,
+      };
+      this.world.transferOffers.unshift(offer);
+      if (this.world.transferOffers.length > 60) {
+        this.world.transferOffers = this.world.transferOffers.slice(0, 60);
+      }
+      this.pushTeamNotification(
+        seller.id,
+        {
+          category: 'market',
+          title: `SONDAGEM RECEBIDA: [${buyer.tag}] quer ${target.nickname} (${target.role})!`,
+          body: `${buyer.name} ofereceu $${offerFee.toLocaleString('pt-BR')} (Multa: $${report.buyoutClause.toLocaleString('pt-BR')}). Agente ${report.agent.name}: ${report.agentVerdict}. Responda em Mercado → Sondagens.`,
+          actionTab: 'market',
+        },
+        now
+      );
+      this.dirty = true;
+      return true;
+    }
+
+    // AI-to-AI Club Negotiation respecting Buyout Clause & Agent verdict
+    const sellerAccepts = offerFee >= report.buyoutClause || offerFee >= report.estimatedClubAsk * 0.94;
+    if (!sellerAccepts) return false;
+
+    buyer.cash -= totalCost;
+    this.settleTransferWithSellOnAndAgency(buyer, seller, target, offerFee, offerFee >= report.buyoutClause, now);
+    const lostRole = target.role;
+    target.teamId = buyer.id;
+    target.salary = report.suggestedSalary;
+    target.contractSeasonsLeft = 3;
+    target.buyoutClause = computeBuyoutClause(target);
+    const { releasedPlayer } = this.integrateNewSigningIntoSquad(buyer.id, target, now);
+
+    // Domino Effect: Seller immediately seeks a replacement for `lostRole`!
+    this.ensureClubRoleReplacement(seller.id, lostRole, now, dominoDepth);
+
+    if (offerFee >= 120_000 || target.overall >= 82) {
+      const dominoTag = dominoDepth > 0 ? ' (Efeito Dominó)' : '';
+      const releaseNote = releasedPlayer
+        ? ` ${releasedPlayer.nickname} (${releasedPlayer.overall} OVR) foi dispensado da posição e foi para o mercado livre.`
+        : '';
+      this.pushNews(
+        'MERCADO',
+        `SONDAGEM FECHADA${dominoTag}: ${buyer.name} tira ${target.nickname} (${target.role} · ${target.overall} OVR) da ${seller.tag}!`,
+        `Negócio fechado por $${offerFee.toLocaleString('pt-BR')} (+$${agentCommission.toLocaleString('pt-BR')} ao agente ${report.agent.name} · ${report.agentVerdict}).${releaseNote}`,
+        [buyer.id, seller.id],
+        now
+      );
+    }
+    this.dirty = true;
+    return true;
   }
 
   private autoRotateTeamSquad(
@@ -5796,7 +6153,7 @@ export class CSWorldEngine {
       p.overall - (isInjured(p) ? 24 : 0) - Math.max(0, p.fatigue - 42) * 0.52 + (p.morale - 70) * 0.04;
 
     // Position-Aware & Star-Promotion selection:
-    // 1) Pick the best ready player for each of the 5 core CS roles present in the roster
+    // 1) Pick the best ready player for each of the 5 core CS roles present in the roster (guarantees 1 per role whenever available!)
     const chosen: Player[] = [];
     const chosenIds = new Set<string>();
     const coreRoles: PlayerRole[] = ['IGL', 'AWPer', 'Entry', 'Rifler', 'Lurker'];
@@ -5814,7 +6171,7 @@ export class CSWorldEngine {
       chosenIds.add(picked.id);
     }
 
-    // 2) Fill remaining slots up to 5 with best overall readiness players (preferring healthy & rested)
+    // 2) Only if the roster itself lacks one of the 5 core roles, fill remaining slots up to 5 with best ready players
     if (chosen.length < 5) {
       const remaining = roster
         .filter((p) => !chosenIds.has(p.id))
@@ -5826,7 +6183,7 @@ export class CSWorldEngine {
       }
     }
 
-    // 3) Safety: if any chosen starter is injured or heavily fatigued (>= 46%) and a bench player is fresher, swap them
+    // 3) Safety: if any chosen starter is injured or heavily fatigued (>= 46%), swap ONLY with a fresher bench player of the EXACT SAME ROLE!
     let benchPool = roster.filter((p) => !chosenIds.has(p.id));
     for (let i = 0; i < chosen.length; i++) {
       const st = chosen[i];
@@ -5834,21 +6191,16 @@ export class CSWorldEngine {
       const sameRoleFresh = benchPool
         .filter((b) => b.role === st.role && !isInjured(b) && b.fatigue <= st.fatigue - 10)
         .sort((a, b) => readiness(b) - readiness(a))[0];
-      const anyFresh = benchPool
-        .filter((b) => !isInjured(b) && b.fatigue <= st.fatigue - 14 && readiness(b) >= readiness(st) - 2)
-        .sort((a, b) => readiness(b) - readiness(a))[0];
-      const sub = sameRoleFresh ?? anyFresh;
-      if (sub) {
+      if (sameRoleFresh) {
         chosenIds.delete(st.id);
-        chosenIds.add(sub.id);
-        chosen[i] = sub;
-        benchPool = benchPool.filter((b) => b.id !== sub.id).concat(st);
+        chosenIds.add(sameRoleFresh.id);
+        chosen[i] = sameRoleFresh;
+        benchPool = benchPool.filter((b) => b.id !== sameRoleFresh.id).concat(st);
       }
     }
 
     // 4) Active Match-Time Rotation on regular Division / opening matches (AI & Human clubs):
-    // Keeps bench players (including demoted starters of the same role) getting real minutes every 2-3 matches
-    // even when Bio-Lab keeps the #1 starter below 45% fatigue, preventing bench unrest and keeping stars fresh for Finals/Masters/Major!
+    // STRICTLY SAME-ROLE ONLY — never breaks the 5-role balance by swapping cross-position!
     const isRegularMatch = matchContext && !matchContext.isBigStage;
     if (isRegularMatch && benchPool.length > 0) {
       let rotationsApplied = 0;
@@ -5859,8 +6211,6 @@ export class CSWorldEngine {
       for (const b of waitingBench) {
         if (rotationsApplied >= 2) break;
         const streak = b.benchMatchesStreak ?? 0;
-
-        // First look for a same-role starter who played the last match and isn't vastly ahead in OVR
         const sameRoleIdx = chosen.findIndex(
           (st) =>
             st.role === b.role &&
@@ -5874,26 +6224,6 @@ export class CSWorldEngine {
           chosen[sameRoleIdx] = b;
           benchPool = benchPool.filter((x) => x.id !== b.id).concat(st);
           rotationsApplied++;
-          continue;
-        }
-
-        // If an 84+ OVR reserve has waited 3+ matches with no same-role starter to swap, rotate with a non-IGL/AWPer starter within 5 OVR
-        if (b.overall >= 84 && streak >= 3) {
-          const flexIdx = chosen.findIndex(
-            (st) =>
-              st.role !== 'IGL' &&
-              st.role !== 'AWPer' &&
-              (st.benchMatchesStreak ?? 0) === 0 &&
-              b.overall >= st.overall - 5
-          );
-          if (flexIdx !== -1) {
-            const st = chosen[flexIdx];
-            chosenIds.delete(st.id);
-            chosenIds.add(b.id);
-            chosen[flexIdx] = b;
-            benchPool = benchPool.filter((x) => x.id !== b.id).concat(st);
-            rotationsApplied++;
-          }
         }
       }
     }
@@ -7395,18 +7725,35 @@ export class CSWorldEngine {
         target.teamId = buyer.id;
         target.contractSeasonsLeft = randInt(2, 4);
         target.buyoutClause = computeBuyoutClause(target);
-        // Immediately promote higher-OVR signing, move weaker same-role starter to bench rotation, and reset bench streak!
+        // Immediately promote higher-OVR signing, dismiss weaker same-role reserve if role already full (2+), and reset bench streak!
         this.integrateNewSigningIntoSquad(buyer.id, target, now);
+        if (prevTeam && !prevTeam.isHuman) {
+          this.ensureClubRoleReplacement(prevTeam.id, target.role, now, 0);
+        }
         if (price >= 120_000 || target.isWonderkid) {
           this.pushNews(
             'MERCADO',
             `${buyer.name} fecha com ${target.isWonderkid ? 'a joia ' : ''}${target.nickname} (${target.role} · ${target.overall} OVR) por $${price.toLocaleString('pt-BR')}`,
-            `O clube (#${buyer.vrsRank} VRS · Div. ${buyer.division}) reforçou a posição de ${target.role} e ajustou a rotação titular (${buyerPlayers.length + 1}/${MAX_ROSTER_SIZE}).`,
+            `O clube (#${buyer.vrsRank} VRS · Div. ${buyer.division}) reforçou a posição de ${target.role} e ajustou a rotação titular.`,
             prevTeam ? [buyer.id, prevTeam.id] : [buyer.id],
             now
           );
         }
         this.dirty = true;
+        return;
+      }
+
+      // 3a-bis. Ensure every AI club maintains at least 1 backup per role (Academy first, then Market)
+      const coreRolesCheck: PlayerRole[] = ['IGL', 'AWPer', 'Entry', 'Rifler', 'Lurker'];
+      const missingBackupRole = coreRolesCheck.find(
+        (r) => buyerPlayers.filter((p) => p.role === r).length < 2
+      );
+      if (missingBackupRole && this.ensureClubRoleReplacement(buyer.id, missingBackupRole, now, 0)) {
+        return;
+      }
+
+      // 3a-ter. Club-to-Club Scouting & Inquiries (Sondagens com Agentes & Efeito Dominó)
+      if (Math.random() < 0.34 && this.tryAiClubInquiry(buyer, missingBackupRole ?? null, now, 0)) {
         return;
       }
 
@@ -8294,6 +8641,16 @@ export class CSWorldEngine {
         .filter((p) => p.loanAvailable && p.teamId !== null && !p.loanedFromTeamId && !p.isStandIn)
         .sort((a, b) => b.overall - a.overall)
         .slice(0, 36),
+      myTransferOffers: myTeam
+        ? (this.world.transferOffers ?? [])
+            .map((o) =>
+              (o.status === 'pending' || o.status === 'countered') && o.expiresAt <= now
+                ? { ...o, status: 'expired' as const }
+                : o
+            )
+            .filter((o) => o.fromTeamId === myTeam.id || o.toTeamId === myTeam.id)
+            .slice(0, 24)
+        : [],
       isAdmin,
       adminLogs: isAdmin ? (this.world.adminLogs ?? []).slice(0, 25) : undefined,
     };
@@ -8548,8 +8905,21 @@ export class CSWorldEngine {
       pl.isStarter = false;
     } else {
       if (starters.length >= 5) {
-        // Swap with lowest-overall starter or most fatigued starter automatically
-        const swapOut = [...starters].sort((a, b) => b.fatigue - a.fatigue || a.overall - b.overall)[0];
+        // Strictly prefer swapping with a starter of the EXACT SAME ROLE first!
+        const sameRoleStarters = starters
+          .filter((s) => s.role === pl.role)
+          .sort((a, b) => b.fatigue - a.fatigue || a.overall - b.overall);
+        let swapOut = sameRoleStarters[0];
+        if (!swapOut) {
+          // If pl.role was missing from the starting 5, replace a starter from a duplicated role first!
+          const roleCounts: Record<string, number> = {};
+          for (const s of starters) roleCounts[s.role] = (roleCounts[s.role] ?? 0) + 1;
+          swapOut =
+            starters
+              .filter((s) => (roleCounts[s.role] ?? 0) > 1)
+              .sort((a, b) => b.fatigue - a.fatigue || a.overall - b.overall)[0] ??
+            [...starters].sort((a, b) => b.fatigue - a.fatigue || a.overall - b.overall)[0];
+        }
         if (swapOut) swapOut.isStarter = false;
       }
       pl.isStarter = true;
@@ -8737,38 +9107,50 @@ export class CSWorldEngine {
     if (pl.teamId === team.id) throw new Error('Este atleta já pertence ao seu time.');
 
     const currentRoster = Object.values(this.world.players).filter((p) => p.teamId === team.id);
-    if (currentRoster.length >= MAX_ROSTER_SIZE) {
-      throw new Error(`Limite máximo de ${MAX_ROSTER_SIZE} jogadores (5 titulares + 5 reservas) atingido.`);
+    const sameRoleCurrent = currentRoster.filter((p) => p.role === pl.role && !p.isStandIn);
+    const willAutoReleaseWeaker =
+      sameRoleCurrent.length >= 2 && sameRoleCurrent.some((x) => !x.loanedFromTeamId && x.overall < pl.overall);
+    if (currentRoster.length >= MAX_ROSTER_SIZE && !willAutoReleaseWeaker) {
+      throw new Error(
+        `Limite máximo de ${MAX_ROSTER_SIZE} jogadores atingido e não há reserva de menor OVR na função ${pl.role} para substituição automática.`
+      );
     }
 
     const price = pl.teamId ? pl.askingPrice : pl.marketValue;
     if (team.cash < price) throw new Error('Caixa insuficiente para fechar a transferência.');
 
+    const now = Date.now();
     const previousTeam = pl.teamId ? this.world.teams[pl.teamId] : null;
     if (previousTeam) {
       const prevRoster = Object.values(this.world.players).filter((p) => p.teamId === previousTeam.id);
       if (prevRoster.length <= 5) {
         throw new Error(`${previousTeam.tag} não pode vender pois ficaria com menos de 5 jogadores.`);
       }
-      this.settleTransferWithSellOnAndAgency(team, previousTeam, pl, price, false, Date.now());
+      this.settleTransferWithSellOnAndAgency(team, previousTeam, pl, price, false, now);
     }
 
     team.cash -= price;
     pl.teamId = team.id;
-    this.integrateNewSigningIntoSquad(team.id, pl, Date.now());
+    const { releasedPlayer } = this.integrateNewSigningIntoSquad(team.id, pl, now);
     pl.morale = clamp(pl.morale + 10, 0, 100);
+    if (previousTeam && !previousTeam.isHuman) {
+      this.autoRotateTeamSquad(previousTeam.id, now, true, { isBigStage: true });
+      this.ensureClubRoleReplacement(previousTeam.id, pl.role, now, 0);
+    }
 
     if (price >= 35000) {
       this.pushNews(
         'MERCADO',
         `${team.name} fecha contratação de ${pl.nickname} por $${price.toLocaleString('pt-BR')}`,
-        `O manager ${team.managerName} acertou a chegada do ${pl.role} (${pl.overall} OVR)${previousTeam ? ` ex-${previousTeam.tag}` : ' como agente livre'}.`,
+        `O manager ${team.managerName} acertou a chegada do ${pl.role} (${pl.overall} OVR)${previousTeam ? ` ex-${previousTeam.tag}` : ' como agente livre'}.${
+          releasedPlayer ? ` ${releasedPlayer.nickname} (${releasedPlayer.overall} OVR) foi dispensado da posição.` : ''
+        }`,
         previousTeam ? [team.id, previousTeam.id] : [team.id]
       );
     }
     this.recordDailyMissionProgress(team.id, 'club_action', 1);
     this.saveNow();
-    return { team, player: pl };
+    return { team, player: pl, releasedPlayer };
   }
 
   public sellOrReleasePlayer(ownerUid: string, playerId: string, mode: 'sell' | 'release') {
@@ -10624,8 +11006,13 @@ export class CSWorldEngine {
     }
 
     const buyerRoster = Object.values(this.world.players).filter((p) => p.teamId === buyer.id);
-    if (buyerRoster.length >= MAX_ROSTER_SIZE) {
-      throw new Error(`Limite máximo de ${MAX_ROSTER_SIZE} jogadores no elenco atingido. Venda ou dispense um atleta antes.`);
+    const sameRoleBuyer = buyerRoster.filter((p) => p.role === player.role && !p.isStandIn);
+    const willAutoReleaseWeaker =
+      sameRoleBuyer.length >= 2 && sameRoleBuyer.some((x) => !x.loanedFromTeamId && x.overall < player.overall);
+    if (buyerRoster.length >= MAX_ROSTER_SIZE && !willAutoReleaseWeaker) {
+      throw new Error(
+        `Limite máximo de ${MAX_ROSTER_SIZE} jogadores atingido e não há reserva de menor OVR na função ${player.role} para substituição automática.`
+      );
     }
 
     const sellerRoster = Object.values(this.world.players).filter((p) => p.teamId === seller.id);
@@ -10654,31 +11041,13 @@ export class CSWorldEngine {
     this.integrateNewSigningIntoSquad(buyer.id, player, now);
     buyer.fanbase = Math.min(2_500_000, (buyer.fanbase ?? 1800) + Math.round(player.overall * 18));
 
-    // Ensure selling AI club immediately maintains 5 active starters
+    // Ensure selling club immediately restores same-role lineup & triggers Domino replacement!
     if (!seller.isHuman) {
-      const remaining = sellerRoster.filter((p) => p.id !== player.id);
-      if (wasStarterOnSeller) {
-        const bestBench = remaining.filter((p) => !p.isStarter).sort((a, b) => b.overall - a.overall)[0];
-        if (bestBench) {
-          bestBench.isStarter = true;
-        }
-      }
-      if (remaining.length < 5) {
-        const emergency = createPlayer({
-          baseOvr: clamp(66 + (5 - seller.division) * 4, 64, 84),
-          role: player.role,
-          teamId: seller.id,
-          isStarter: true,
-        });
-        this.world.players[emergency.id] = emergency;
-      }
+      this.autoRotateTeamSquad(seller.id, now, true, { isBigStage: true });
+      this.ensureClubRoleReplacement(seller.id, player.role, now, 0);
     } else {
-      // Promote bench player if a human club lost a starter via buyout
       if (wasStarterOnSeller) {
-        const remainingBench = sellerRoster
-          .filter((p) => p.id !== player.id && !p.isStarter)
-          .sort((a, b) => b.overall - a.overall)[0];
-        if (remainingBench) remainingBench.isStarter = true;
+        this.autoRotateTeamSquad(seller.id, now, true, { isBigStage: true });
       }
       this.pushTeamNotification(
         seller.id,
@@ -11433,6 +11802,415 @@ export class CSWorldEngine {
     const [removed] = team.ambassadors.splice(idx, 1);
     this.saveNow();
     return { team, removed };
+  }
+
+  // ===== CLUB-TO-CLUB SCOUTING, AGENT INQUIRIES & TRANSFER OFFERS =====
+
+  public scoutRivalPlayers(
+    ownerUid: string | null,
+    filters: { q?: string; role?: string; division?: number; minOvr?: number }
+  ) {
+    const myTeam = ownerUid
+      ? Object.values(this.world.teams).find((t) => t.ownerUid === ownerUid) ?? null
+      : null;
+    const q = (filters.q ?? '').trim().toLowerCase();
+    const role = filters.role && filters.role !== 'ALL' ? filters.role : null;
+    const division = filters.division && filters.division >= 1 && filters.division <= 5 ? filters.division : null;
+    const minOvr = typeof filters.minOvr === 'number' && Number.isFinite(filters.minOvr) ? filters.minOvr : 0;
+
+    return Object.values(this.world.players)
+      .filter((p) => {
+        if (!p.teamId || p.isAcademy || p.isStandIn || p.loanedFromTeamId) return false;
+        if (myTeam && p.teamId === myTeam.id) return false;
+        if (role && p.role !== role) return false;
+        if (p.overall < minOvr) return false;
+        const tm = this.world.teams[p.teamId];
+        if (!tm) return false;
+        if (division && tm.division !== division) return false;
+        if (q) {
+          const match =
+            p.nickname.toLowerCase().includes(q) ||
+            p.realName.toLowerCase().includes(q) ||
+            tm.name.toLowerCase().includes(q) ||
+            tm.tag.toLowerCase().includes(q) ||
+            (p.agent?.name.toLowerCase().includes(q) ?? false);
+          if (!match) return false;
+        }
+        return true;
+      })
+      .sort((a, b) => b.overall - a.overall)
+      .slice(0, 60);
+  }
+
+  public inquirePlayer(ownerUid: string, playerId: string): PlayerInquiryReport {
+    const buyer = this.getHumanTeam(ownerUid);
+    const pl = this.world.players[playerId];
+    if (!pl || !pl.teamId) {
+      throw new Error('Este atleta é agente livre ou não foi encontrado. Contrate direto no Mercado Livre.');
+    }
+    if (pl.teamId === buyer.id) {
+      throw new Error('Este jogador já pertence ao seu clube.');
+    }
+    if (pl.isStandIn || pl.loanedFromTeamId) {
+      throw new Error('Atletas emprestados ou Stand-ins não podem ser sondados diretamente.');
+    }
+    const seller = this.world.teams[pl.teamId];
+    if (!seller) throw new Error('Clube atual do jogador não encontrado.');
+
+    if (!pl.agent) {
+      pl.agent = createPlayerAgent(pl.id, pl.age, pl.overall);
+    }
+    const sellerSameRoleCount = Object.values(this.world.players).filter(
+      (x) => x.teamId === seller.id && x.role === pl.role
+    ).length;
+    const now = Date.now();
+    const hasBiddingWar = (this.world.transferOffers ?? []).some(
+      (o) => o.playerId === pl.id && o.fromTeamId !== buyer.id && (o.status === 'pending' || o.status === 'countered') && o.expiresAt > now
+    );
+
+    return evaluatePlayerInquiry({
+      player: pl,
+      buyer,
+      seller,
+      sellerSameRoleCount,
+      hasBiddingWar,
+    });
+  }
+
+  public sendTransferOffer(ownerUid: string, playerId: string, offeredFeeRaw: number) {
+    const buyer = this.getHumanTeam(ownerUid);
+    const now = Date.now();
+    const lock = this.getRosterLockStatus(buyer.id, now);
+    if (lock.locked) throw new Error(lock.reason ?? 'Roster Lock ativo no seu clube.');
+
+    const pl = this.world.players[playerId];
+    if (!pl || !pl.teamId) throw new Error('Jogador não pertence a nenhum clube.');
+    if (pl.teamId === buyer.id) throw new Error('Este atleta já pertence ao seu clube.');
+    if (pl.isStandIn || pl.loanedFromTeamId) {
+      throw new Error('Jogadores emprestados ou Stand-ins não podem receber proposta direta.');
+    }
+
+    const seller = this.world.teams[pl.teamId];
+    if (!seller) throw new Error('Clube dono do passe não encontrado.');
+    const sellerLock = this.getRosterLockStatus(seller.id, now);
+    if (sellerLock.locked) throw new Error(`${seller.tag} está em Roster Lock no momento.`);
+
+    const sellerRoster = Object.values(this.world.players).filter((x) => x.teamId === seller.id);
+    if (sellerRoster.length <= 5) {
+      throw new Error(`${seller.tag} tem apenas 5 atletas e não pode liberar sem reposição.`);
+    }
+
+    const buyerRoster = Object.values(this.world.players).filter((x) => x.teamId === buyer.id);
+    const sameRoleOnBuyer = buyerRoster.filter((x) => x.role === pl.role && !x.isStandIn);
+    const willAutoReleaseWeaker =
+      sameRoleOnBuyer.length >= 2 && sameRoleOnBuyer.some((x) => !x.loanedFromTeamId && x.overall < pl.overall);
+    if (buyerRoster.length >= MAX_ROSTER_SIZE && !willAutoReleaseWeaker) {
+      throw new Error(`Seu elenco está cheio (${MAX_ROSTER_SIZE}/${MAX_ROSTER_SIZE}) e não há reserva de menor OVR na função ${pl.role} para liberar vaga.`);
+    }
+
+    const report = this.inquirePlayer(ownerUid, playerId);
+    const offeredFee = Math.max(10_000, Math.round(offeredFeeRaw / 1000) * 1000);
+    const agentCommission = Math.round(((offeredFee * report.agentCommissionPct) / 100) / 1000) * 1000;
+    const totalCost = offeredFee + agentCommission;
+
+    if (buyer.cash < totalCost) {
+      throw new Error(
+        `Caixa insuficiente para proposta + comissão do agente (${report.agentCommissionPct}%): total $${totalCost.toLocaleString('pt-BR')}.`
+      );
+    }
+
+    // If Agent refuses negotiations below buyout clause
+    if (report.interestScore < 28 && offeredFee < report.buyoutClause) {
+      throw new Error(
+        `${report.agent.name} recusou abrir negociação: "${report.agentQuote}" (Só conversa mediante pagamento integral da multa de $${report.buyoutClause.toLocaleString('pt-BR')}).`
+      );
+    }
+
+    this.world.transferOffers = this.world.transferOffers ?? [];
+    // Expire previous pending offer from same buyer to same player
+    for (const prev of this.world.transferOffers) {
+      if (prev.playerId === pl.id && prev.fromTeamId === buyer.id && (prev.status === 'pending' || prev.status === 'countered')) {
+        prev.status = 'expired';
+      }
+    }
+
+    // Check / spark Bidding War on 84+ OVR stars when offering below buyout!
+    let isBiddingWar = report.hasBiddingWar;
+    if (!seller.isHuman && !isBiddingWar && pl.overall >= 84 && offeredFee < report.buyoutClause && Math.random() < 0.25) {
+      isBiddingWar = true;
+      const rivalBidder = Object.values(this.world.teams)
+        .filter((t) => !t.isHuman && t.id !== seller.id && t.id !== buyer.id && t.division <= Math.min(3, buyer.division + 1) && t.cash >= offeredFee)
+        .sort((a, b) => b.cash - a.cash)[0];
+      if (rivalBidder) {
+        this.pushNews(
+          'MERCADO',
+          `DISPUTA NO MERCADO: Agente de ${pl.nickname} abre leilão entre ${buyer.tag} e ${rivalBidder.tag}!`,
+          `${report.agent.name} (${report.agent.profile === 'shark' ? 'Tubarão' : 'Agente'}) avisou a ${seller.tag} que há mais de um interessado pelo ${pl.role} (${pl.overall} OVR) e elevou a pedida.`,
+          [buyer.id, seller.id, rivalBidder.id],
+          now
+        );
+      }
+    }
+
+    const offer: TransferOffer = {
+      id: uid('offer'),
+      playerId: pl.id,
+      playerNickname: pl.nickname,
+      playerRole: pl.role,
+      playerOverall: pl.overall,
+      fromTeamId: buyer.id,
+      fromTeamTag: buyer.tag,
+      fromTeamName: buyer.name,
+      toTeamId: seller.id,
+      toTeamTag: seller.tag,
+      toTeamName: seller.name,
+      offeredFee,
+      buyoutClause: report.buyoutClause,
+      agentCommission,
+      agentProfile: report.agent.profile,
+      agentName: report.agent.name,
+      agentVerdict: report.agentVerdict,
+      agentNote: report.agentQuote,
+      isBiddingWar,
+      status: 'pending',
+      createdAt: now,
+      expiresAt: now + 6 * 60 * 60 * 1000,
+    };
+
+    // If seller is HUMAN -> store pending offer & notify seller!
+    if (seller.isHuman) {
+      this.world.transferOffers.unshift(offer);
+      this.pushTeamNotification(
+        seller.id,
+        {
+          category: 'market',
+          title: `PROPOSTA OFICIAL: [${buyer.tag}] oferece $${offeredFee.toLocaleString('pt-BR')} por ${pl.nickname}`,
+          body: `${buyer.name} enviou proposta pelo seu ${pl.role} (${pl.overall} OVR · Multa $${report.buyoutClause.toLocaleString('pt-BR')}). Agente ${report.agent.name}: ${report.agentVerdict}.`,
+          actionTab: 'market',
+        },
+        now
+      );
+      this.saveNow();
+      return { offer, outcome: 'pending_human' as const, releasedPlayer: null };
+    }
+
+    // Seller is AI -> evaluate immediately!
+    const effectiveAsk = isBiddingWar
+      ? Math.min(report.buyoutClause, Math.round((report.estimatedClubAsk * 1.12) / 1000) * 1000)
+      : report.estimatedClubAsk;
+
+    if (offeredFee >= report.buyoutClause || offeredFee >= effectiveAsk) {
+      offer.status = 'accepted';
+      this.world.transferOffers.unshift(offer);
+      const { releasedPlayer } = this.executeAcceptedTransferOffer(offer, report.suggestedSalary, now);
+      this.saveNow();
+      return { offer, outcome: 'accepted' as const, releasedPlayer };
+    }
+
+    if (offeredFee >= effectiveAsk * 0.78) {
+      offer.status = 'countered';
+      offer.counterFee = effectiveAsk;
+      this.world.transferOffers.unshift(offer);
+      this.saveNow();
+      return { offer, outcome: 'countered' as const, releasedPlayer: null };
+    }
+
+    offer.status = 'rejected';
+    this.world.transferOffers.unshift(offer);
+    this.saveNow();
+    return { offer, outcome: 'rejected' as const, releasedPlayer: null };
+  }
+
+  public respondTransferOffer(
+    ownerUid: string,
+    offerId: string,
+    action: 'accept' | 'reject' | 'counter',
+    counterFeeRaw?: number
+  ) {
+    const myTeam = this.getHumanTeam(ownerUid);
+    const now = Date.now();
+    this.world.transferOffers = this.world.transferOffers ?? [];
+    const offer = this.world.transferOffers.find((o) => o.id === offerId);
+    if (!offer) throw new Error('Proposta não encontrada.');
+    if (offer.status !== 'pending' && offer.status !== 'countered') {
+      throw new Error('Esta proposta já foi encerrada.');
+    }
+    if (offer.expiresAt <= now) {
+      offer.status = 'expired';
+      this.saveNow();
+      throw new Error('Esta proposta expirou.');
+    }
+
+    const isSeller = offer.toTeamId === myTeam.id;
+    const isBuyer = offer.fromTeamId === myTeam.id;
+    if (!isSeller && !isBuyer) {
+      throw new Error('Você não faz parte desta negociação.');
+    }
+
+    if (action === 'reject') {
+      offer.status = 'rejected';
+      const peerId = isSeller ? offer.fromTeamId : offer.toTeamId;
+      const peer = this.world.teams[peerId];
+      if (peer?.isHuman) {
+        this.pushTeamNotification(
+          peer.id,
+          {
+            category: 'market',
+            title: `Proposta recusada: ${offer.playerNickname}`,
+            body: `[${myTeam.tag}] encerrou a negociação por ${offer.playerNickname}.`,
+            actionTab: 'market',
+          },
+          now
+        );
+      }
+      this.saveNow();
+      return { offer, releasedPlayer: null };
+    }
+
+    if (action === 'counter') {
+      if (!isSeller) throw new Error('Apenas o clube dono do jogador pode enviar contraproposta.');
+      const nextCounter = Math.min(
+        offer.buyoutClause,
+        Math.max(offer.offeredFee + 5_000, Math.round((counterFeeRaw ?? offer.buyoutClause) / 1000) * 1000)
+      );
+      offer.counterFee = nextCounter;
+      offer.status = 'countered';
+
+      // If buyer is AI, AI immediately decides whether to accept the human's counter-offer!
+      const buyer = this.world.teams[offer.fromTeamId];
+      if (buyer && !buyer.isHuman) {
+        const comm = Math.round(((nextCounter * (this.world.players[offer.playerId]?.agent?.commissionPct ?? 8)) / 100) / 1000) * 1000;
+        if (nextCounter <= offer.offeredFee * 1.18 && buyer.cash >= nextCounter + comm) {
+          offer.offeredFee = nextCounter;
+          offer.agentCommission = comm;
+          offer.status = 'accepted';
+          const pl = this.world.players[offer.playerId];
+          const newSal = pl ? Math.round((pl.salary * 1.08) / 100) * 100 : undefined;
+          const { releasedPlayer } = this.executeAcceptedTransferOffer(offer, newSal, now);
+          this.saveNow();
+          return { offer, releasedPlayer };
+        } else {
+          offer.status = 'rejected';
+          this.saveNow();
+          return { offer, releasedPlayer: null };
+        }
+      }
+      if (buyer?.isHuman) {
+        this.pushTeamNotification(
+          buyer.id,
+          {
+            category: 'market',
+            title: `Contraproposta recebida: ${offer.playerNickname}`,
+            body: `[${myTeam.tag}] pediu $${nextCounter.toLocaleString('pt-BR')} para liberar ${offer.playerNickname}.`,
+            actionTab: 'market',
+          },
+          now
+        );
+      }
+      this.saveNow();
+      return { offer, releasedPlayer: null };
+    }
+
+    // action === 'accept'
+    if (offer.status === 'countered' && isBuyer && offer.counterFee) {
+      offer.offeredFee = offer.counterFee;
+      const pl = this.world.players[offer.playerId];
+      const commPct = pl?.agent?.commissionPct ?? 8;
+      offer.agentCommission = Math.round(((offer.offeredFee * commPct) / 100) / 1000) * 1000;
+    } else if (offer.status === 'pending' && !isSeller) {
+      throw new Error('Aguardando resposta do clube dono do passe.');
+    }
+
+    const pl = this.world.players[offer.playerId];
+    if (!pl || pl.teamId !== offer.toTeamId) {
+      offer.status = 'expired';
+      this.saveNow();
+      throw new Error('O jogador não pertence mais a este clube.');
+    }
+    const buyer = this.world.teams[offer.fromTeamId];
+    const seller = this.world.teams[offer.toTeamId];
+    if (!buyer || !seller) throw new Error('Clubes da negociação inválidos.');
+    if (this.getRosterLockStatus(buyer.id, now).locked || this.getRosterLockStatus(seller.id, now).locked) {
+      throw new Error('Roster Lock ativo em um dos clubes.');
+    }
+    const totalCost = offer.offeredFee + offer.agentCommission;
+    if (buyer.cash < totalCost) {
+      throw new Error(`Clube comprador sem saldo suficiente ($${totalCost.toLocaleString('pt-BR')} com comissão do agente).`);
+    }
+
+    offer.status = 'accepted';
+    const suggestedSalary = Math.round((pl.salary * (offer.agentProfile === 'shark' ? 1.15 : 1.07)) / 100) * 100;
+    const { releasedPlayer } = this.executeAcceptedTransferOffer(offer, suggestedSalary, now);
+    this.saveNow();
+    return { offer, releasedPlayer };
+  }
+
+  private executeAcceptedTransferOffer(
+    offer: TransferOffer,
+    suggestedSalary: number | undefined,
+    now: number
+  ): { releasedPlayer: Player | null } {
+    const buyer = this.world.teams[offer.fromTeamId];
+    const seller = this.world.teams[offer.toTeamId];
+    const pl = this.world.players[offer.playerId];
+    if (!buyer || !seller || !pl) return { releasedPlayer: null };
+
+    const totalCost = offer.offeredFee + offer.agentCommission;
+    buyer.cash -= totalCost;
+    const isBuyout = offer.offeredFee >= offer.buyoutClause;
+    const settlement = this.settleTransferWithSellOnAndAgency(buyer, seller, pl, offer.offeredFee, isBuyout, now);
+    const lostRole = pl.role;
+
+    pl.teamId = buyer.id;
+    if (suggestedSalary && suggestedSalary > pl.salary) {
+      pl.salary = suggestedSalary;
+    }
+    pl.contractSeasonsLeft = 3;
+    pl.buyoutClause = computeBuyoutClause(pl);
+    pl.morale = clamp(pl.morale + 10, 35, 100);
+
+    const { releasedPlayer } = this.integrateNewSigningIntoSquad(buyer.id, pl, now);
+
+    // Ensure seller keeps 5 valid starters & triggers Domino replacement if AI/offline!
+    this.autoRotateTeamSquad(seller.id, now, !seller.isHuman, { isBigStage: true });
+    if (!seller.isHuman) {
+      this.ensureClubRoleReplacement(seller.id, lostRole, now, 0);
+    } else {
+      const remainingSameRole = Object.values(this.world.players).filter(
+        (x) => x.teamId === seller.id && x.role === lostRole
+      ).length;
+      this.pushTeamNotification(
+        seller.id,
+        {
+          category: 'market',
+          title: `Venda fechada: ${pl.nickname} → [${buyer.tag}]`,
+          body: `Você recebeu $${settlement.sellerNet.toLocaleString('pt-BR')} líquidos.${
+            remainingSameRole < 2
+              ? ` Atenção: você está com ${remainingSameRole} jogador(es) na função ${lostRole} — busque reposição na Base ou Mercado!`
+              : ''
+          }`,
+          actionTab: 'market',
+        },
+        now
+      );
+    }
+
+    if (buyer.isHuman) {
+      this.recordDailyMissionProgress(buyer.id, 'club_action', 1, now);
+    }
+
+    const releaseText = releasedPlayer
+      ? ` ${releasedPlayer.nickname} (${releasedPlayer.overall} OVR) foi dispensado da função ${lostRole}.`
+      : '';
+    this.pushNews(
+      'MERCADO',
+      `TRANSFERÊNCIA FECHADA: ${buyer.name} contrata ${pl.nickname} (${pl.role} · ${pl.overall} OVR) da ${seller.tag}!`,
+      `Acordo fechado por $${offer.offeredFee.toLocaleString('pt-BR')} (+$${offer.agentCommission.toLocaleString('pt-BR')} de comissão ao agente ${offer.agentName}).${releaseText}`,
+      [buyer.id, seller.id],
+      now
+    );
+    this.dirty = true;
+    return { releasedPlayer };
   }
 }
 

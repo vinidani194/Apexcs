@@ -1172,6 +1172,77 @@ async function startServer() {
     }
   });
 
+  app.get('/api/market/scout', optionalAuth, (req: AuthRequest, res: Response) => {
+    try {
+      const q = typeof req.query.q === 'string' ? req.query.q : undefined;
+      const role = typeof req.query.role === 'string' ? req.query.role : undefined;
+      const division = req.query.division ? Number(req.query.division) : undefined;
+      const minOvr = req.query.minOvr ? Number(req.query.minOvr) : undefined;
+      const players = worldEngine.scoutRivalPlayers(req.user?.uid ?? null, {
+        q,
+        role,
+        division: Number.isFinite(division) ? division : undefined,
+        minOvr: Number.isFinite(minOvr) ? minOvr : undefined,
+      });
+      res.json({ players });
+    } catch (err: unknown) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Erro ao sondar atletas.' });
+    }
+  });
+
+  app.post('/api/market/inquire', requireAuth, (req: AuthRequest, res: Response) => {
+    try {
+      const { playerId } = req.body ?? {};
+      if (typeof playerId !== 'string' || !playerId) {
+        res.status(400).json({ error: 'ID do jogador inválido.' });
+        return;
+      }
+      const report = worldEngine.inquirePlayer(req.user!.uid, playerId);
+      res.json({ report });
+    } catch (err: unknown) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Erro ao sondar jogador.' });
+    }
+  });
+
+  app.post('/api/market/offer', requireAuth, (req: AuthRequest, res: Response) => {
+    try {
+      const { playerId, offeredFee } = req.body ?? {};
+      const feeNum = Number(offeredFee);
+      if (typeof playerId !== 'string' || !playerId || !Number.isFinite(feeNum) || feeNum <= 0) {
+        res.status(400).json({ error: 'Informe um jogador e um valor de proposta válido.' });
+        return;
+      }
+      const result = worldEngine.sendTransferOffer(req.user!.uid, playerId, feeNum);
+      res.json(result);
+    } catch (err: unknown) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Erro ao enviar proposta.' });
+    }
+  });
+
+  app.post('/api/market/offer/respond', requireAuth, (req: AuthRequest, res: Response) => {
+    try {
+      const { offerId, action, counterFee } = req.body ?? {};
+      if (
+        typeof offerId !== 'string' ||
+        !offerId ||
+        (action !== 'accept' && action !== 'reject' && action !== 'counter')
+      ) {
+        res.status(400).json({ error: 'Parâmetros inválidos para responder proposta.' });
+        return;
+      }
+      const parsedCounter = counterFee !== undefined ? Number(counterFee) : undefined;
+      const result = worldEngine.respondTransferOffer(
+        req.user!.uid,
+        offerId,
+        action,
+        Number.isFinite(parsedCounter) ? parsedCounter : undefined
+      );
+      res.json(result);
+    } catch (err: unknown) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Erro ao responder proposta.' });
+    }
+  });
+
   app.all('/api/*', (_req: Request, res: Response) => {
     res.status(404).json({ error: 'Rota da API não encontrada.' });
   });

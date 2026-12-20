@@ -1,17 +1,19 @@
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import {
+  AGENT_PROFILE_META,
   PERIPHERAL_CATALOG,
   PLAYER_PERKS_CATALOG,
   Player,
   PlayerAuction,
   PlayerRole,
   Team,
+  TransferOffer,
   WorldSnapshot,
 } from '../../types/game.ts';
 import { authFetch } from '../../lib/firebase.ts';
 import { useI18n } from '../../lib/i18n.tsx';
 import { PlayerModal } from '../PlayerModal.tsx';
-import { Search, Gavel, Lock, Clock } from 'lucide-react';
+import { Search, Gavel, Lock, Clock, Handshake, Flame, Check, X, RefreshCw } from 'lucide-react';
 
 interface MarketViewProps {
   world: WorldSnapshot;
@@ -33,7 +35,7 @@ export const MarketView: React.FC<MarketViewProps> = ({
   onRefresh,
 }) => {
   const { t } = useI18n();
-  const [tab, setTab] = useState<'free' | 'listed' | 'loans' | 'auctions'>('free');
+  const [tab, setTab] = useState<'free' | 'listed' | 'loans' | 'auctions' | 'inquiries'>('free');
   const [roleFilter, setRoleFilter] = useState<'ALL' | PlayerRole>('ALL');
   const [search, setSearch] = useState('');
   const [selected, setSelected] = useState<Player | null>(null);
@@ -42,14 +44,55 @@ export const MarketView: React.FC<MarketViewProps> = ({
   const [nowMs, setNowMs] = useState(Date.now());
   const [feedback, setFeedback] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
 
+  // Club scouting & offers state
+  const [scoutPlayers, setScoutPlayers] = useState<Player[]>([]);
+  const [scoutLoading, setScoutLoading] = useState(false);
+  const [scoutSearch, setScoutSearch] = useState('');
+  const [scoutRole, setScoutRole] = useState<'ALL' | PlayerRole>('ALL');
+  const [scoutDiv, setScoutDiv] = useState<'ALL' | number>('ALL');
+  const [counterDrafts, setCounterDrafts] = useState<Record<string, number>>({});
+
   useEffect(() => {
-    const t = setInterval(() => setNowMs(Date.now()), 1000);
-    return () => clearInterval(t);
+    const timer = setInterval(() => setNowMs(Date.now()), 1000);
+    return () => clearInterval(timer);
   }, []);
+
+  const loadScoutPlayers = useCallback(async () => {
+    setScoutLoading(true);
+    try {
+      const params = new URLSearchParams();
+      if (scoutSearch.trim()) params.set('q', scoutSearch.trim());
+      if (scoutRole !== 'ALL') params.set('role', scoutRole);
+      if (scoutDiv !== 'ALL') params.set('division', String(scoutDiv));
+      const res = await authFetch(`/api/market/scout?${params.toString()}`);
+      const data = await res.json();
+      if (res.ok && Array.isArray(data.players)) {
+        setScoutPlayers(data.players);
+      }
+    } catch {
+      // Keep previous list on transient network glitch
+    } finally {
+      setScoutLoading(false);
+    }
+  }, [scoutSearch, scoutRole, scoutDiv]);
+
+  useEffect(() => {
+    if (tab !== 'inquiries') return;
+    const handle = setTimeout(() => {
+      void loadScoutPlayers();
+    }, 180);
+    return () => clearTimeout(handle);
+  }, [tab, loadScoutPlayers]);
 
   const auctions: PlayerAuction[] = world.auctions ?? [];
   const activeAuctionsCount = auctions.filter((a) => a.status === 'active').length;
   const loanPool: Player[] = world.loanMarket ?? [];
+  const myOffers: TransferOffer[] = world.myTransferOffers ?? [];
+  const incomingOffers = myOffers.filter((o) => world.myTeamId && o.toTeamId === world.myTeamId);
+  const outgoingOffers = myOffers.filter((o) => world.myTeamId && o.fromTeamId === world.myTeamId);
+  const actionableOffersCount =
+    incomingOffers.filter((o) => o.status === 'pending' && o.expiresAt > nowMs).length +
+    outgoingOffers.filter((o) => o.status === 'countered' && o.expiresAt > nowMs).length;
 
   const pool = tab === 'free' ? world.freeAgents : tab === 'loans' ? loanPool : world.transferListed;
   const filtered = pool.filter((p) => {
@@ -72,7 +115,10 @@ export const MarketView: React.FC<MarketViewProps> = ({
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || 'Erro ao contratar atleta.');
-      setFeedback({ type: 'ok', text: `${data.player.nickname} contratado para o seu elenco!` });
+      const relNote = data.releasedPlayer
+        ? ` (${data.releasedPlayer.nickname} dispensado da reserva da função ${data.player.role}.)`
+        : '';
+      setFeedback({ type: 'ok', text: `${data.player.nickname} contratado para o seu elenco!${relNote}` });
       setSelected(null);
       onRefresh();
     } catch (err: unknown) {
@@ -82,6 +128,54 @@ export const MarketView: React.FC<MarketViewProps> = ({
         text: msg,
       });
       throw new Error(msg);
+    }
+  };
+
+  const handleRespondOffer = async (
+    offerId: string,
+    action: 'accept' | 'reject' | 'counter',
+    counterFee?: number
+  ) => {
+    setFeedback(null);
+    setBusyId(offerId);
+    try {
+      const res = await authFetch('/api/market/offer/respond', {
+        method: 'POST',
+        body: JSON.stringify({ offerId, action, counterFee }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Erro ao responder proposta.');
+      const off: TransferOffer = data.offer;
+      if (off.status === 'accepted') {
+        const relText = data.releasedPlayer
+          ? ` (${data.releasedPlayer.nickname} dispensado para abrir vaga na função ${off.playerRole}.)`
+          : '';
+        setFeedback({
+          type: 'ok',
+          text: `Transferência fechada! ${off.playerNickname} negociado por $${off.offeredFee.toLocaleString('pt-BR')}.${relText}`,
+        });
+      } else if (off.status === 'countered') {
+        setFeedback({
+          type: 'ok',
+          text: `Contraproposta de $${(off.counterFee ?? 0).toLocaleString('pt-BR')} enviada por ${off.playerNickname}.`,
+        });
+      } else {
+        setFeedback({
+          type: 'ok',
+          text: `Negociação por ${off.playerNickname} encerrada.`,
+        });
+      }
+      onRefresh();
+      if (tab === 'inquiries') {
+        void loadScoutPlayers();
+      }
+    } catch (err: unknown) {
+      setFeedback({
+        type: 'err',
+        text: err instanceof Error ? err.message : 'Erro ao responder proposta.',
+      });
+    } finally {
+      setBusyId(null);
     }
   };
 
@@ -222,6 +316,26 @@ export const MarketView: React.FC<MarketViewProps> = ({
           >
             <Gavel className="w-3.5 h-3.5" />
             {t('mkt.tabAuctions')} ({activeAuctionsCount})
+          </button>
+          <button
+            onClick={() => setTab('inquiries')}
+            className={`px-3.5 py-1.5 text-xs font-semibold rounded transition-colors whitespace-nowrap shrink-0 flex items-center gap-1.5 cursor-pointer ${
+              tab === 'inquiries'
+                ? 'bg-amber-500 text-slate-950'
+                : 'text-slate-400 hover:text-white'
+            }`}
+          >
+            <Handshake className="w-3.5 h-3.5" />
+            Sondagens & Propostas
+            {actionableOffersCount > 0 && (
+              <span
+                className={`px-1.5 py-0.5 text-[10px] font-mono font-bold rounded tabular-nums ${
+                  tab === 'inquiries' ? 'bg-slate-950 text-amber-400' : 'bg-rose-600 text-white'
+                }`}
+              >
+                {actionableOffersCount}
+              </span>
+            )}
           </button>
         </div>
       </div>
@@ -417,6 +531,426 @@ export const MarketView: React.FC<MarketViewProps> = ({
             })}
           </div>
         </div>
+      ) : tab === 'inquiries' ? (
+        <div className="space-y-6">
+          {/* Propostas Recebidas & Enviadas */}
+          {world.myTeamId && (
+            <div className="grid grid-cols-1 xl:grid-cols-2 gap-5">
+              {/* Recebidas */}
+              <div className="bg-[#121722] border border-slate-800 rounded-lg overflow-hidden">
+                <div className="px-4 py-3 border-b border-slate-800 bg-[#0F141D] flex items-center justify-between">
+                  <span className="text-xs font-semibold text-white">
+                    Propostas Recebidas ({incomingOffers.length})
+                  </span>
+                  <span className="text-[11px] font-mono text-slate-400">
+                    Clubes interessados no seu elenco
+                  </span>
+                </div>
+                <div className="divide-y divide-slate-800/70">
+                  {incomingOffers.length === 0 ? (
+                    <div className="p-5 text-xs text-slate-500">
+                      Nenhuma proposta recebida no momento. Clubes rivais podem sondar atletas do seu elenco durante o mercado.
+                    </div>
+                  ) : (
+                    incomingOffers.slice(0, 12).map((off) => {
+                      const isExpired = off.expiresAt <= nowMs && (off.status === 'pending' || off.status === 'countered');
+                      const effectiveStatus = isExpired ? 'expired' : off.status;
+                      const defaultCounter = Math.min(
+                        off.buyoutClause,
+                        Math.max(off.offeredFee + 15000, Math.round((off.offeredFee * 1.15) / 1000) * 1000)
+                      );
+                      const counterVal = counterDrafts[off.id] ?? defaultCounter;
+
+                      return (
+                        <div key={off.id} className="p-4 space-y-2.5 text-xs">
+                          <div className="flex items-start justify-between gap-3">
+                            <div>
+                              <div className="font-semibold text-white">
+                                [{off.fromTeamTag}] {off.fromTeamName} →{' '}
+                                <span className="text-amber-400">{off.playerNickname}</span>
+                              </div>
+                              <div className="text-[11px] font-mono text-slate-400 mt-0.5">
+                                {off.playerRole} · {off.playerOverall} OVR · Agente {off.agentName} ({off.agentVerdict})
+                              </div>
+                            </div>
+                            <span
+                              className={`text-[11px] font-mono font-semibold uppercase whitespace-nowrap shrink-0 ${
+                                effectiveStatus === 'pending'
+                                  ? 'text-amber-400'
+                                  : effectiveStatus === 'accepted'
+                                  ? 'text-emerald-400'
+                                  : effectiveStatus === 'countered'
+                                  ? 'text-sky-400'
+                                  : 'text-slate-500'
+                              }`}
+                            >
+                              {effectiveStatus === 'pending'
+                                ? 'Pendente'
+                                : effectiveStatus === 'countered'
+                                ? 'Contraproposta'
+                                : effectiveStatus === 'accepted'
+                                ? 'Aceita'
+                                : effectiveStatus === 'rejected'
+                                ? 'Recusada'
+                                : 'Expirada'}
+                            </span>
+                          </div>
+
+                          <div className="flex flex-wrap items-center justify-between gap-2 bg-[#0B0E14] border border-slate-800 rounded px-3 py-2 font-mono tabular-nums">
+                            <div>
+                              <span className="text-slate-500">Oferta: </span>
+                              <span className="text-emerald-400 font-bold">
+                                ${off.offeredFee.toLocaleString('pt-BR')}
+                              </span>
+                            </div>
+                            <div>
+                              <span className="text-slate-500">Multa: </span>
+                              <span className="text-slate-300">
+                                ${off.buyoutClause.toLocaleString('pt-BR')}
+                              </span>
+                            </div>
+                          </div>
+
+                          <p className="text-[11px] text-slate-400 italic">
+                            &ldquo;{off.agentNote}&rdquo;
+                          </p>
+
+                          {effectiveStatus === 'pending' && (
+                            <div className="flex flex-wrap items-center gap-2 pt-1">
+                              <button
+                                type="button"
+                                disabled={busyId === off.id}
+                                onClick={() => handleRespondOffer(off.id, 'accept')}
+                                className="px-3 py-1.5 bg-emerald-600 hover:bg-emerald-500 disabled:opacity-45 text-white font-semibold rounded flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer"
+                              >
+                                <Check className="w-3.5 h-3.5" />
+                                Aceitar
+                              </button>
+                              <input
+                                type="number"
+                                min={off.offeredFee + 5000}
+                                max={off.buyoutClause}
+                                step={5000}
+                                value={counterVal}
+                                onChange={(e) =>
+                                  setCounterDrafts((prev) => ({
+                                    ...prev,
+                                    [off.id]: Number(e.target.value),
+                                  }))
+                                }
+                                className="w-28 bg-[#0B0E14] border border-slate-700 rounded px-2 py-1.5 text-xs font-mono text-white tabular-nums"
+                              />
+                              <button
+                                type="button"
+                                disabled={busyId === off.id}
+                                onClick={() => handleRespondOffer(off.id, 'counter', counterVal)}
+                                className="px-3 py-1.5 bg-[#1B2332] hover:bg-amber-500 hover:text-slate-950 disabled:opacity-45 border border-slate-700 text-slate-100 font-semibold rounded whitespace-nowrap shrink-0 cursor-pointer"
+                              >
+                                Contraproposta
+                              </button>
+                              <button
+                                type="button"
+                                disabled={busyId === off.id}
+                                onClick={() => handleRespondOffer(off.id, 'reject')}
+                                className="px-2.5 py-1.5 bg-rose-950/60 hover:bg-rose-900/70 disabled:opacity-45 border border-rose-800/70 text-rose-200 font-semibold rounded flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer"
+                              >
+                                <X className="w-3.5 h-3.5" />
+                                Recusar
+                              </button>
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })
+                  )}
+                </div>
+              </div>
+
+              {/* Enviadas */}
+              <div className="bg-[#121722] border border-slate-800 rounded-lg overflow-hidden">
+                <div className="px-4 py-3 border-b border-slate-800 bg-[#0F141D] flex items-center justify-between">
+                  <span className="text-xs font-semibold text-white">
+                    Propostas Enviadas ({outgoingOffers.length})
+                  </span>
+                  <span className="text-[11px] font-mono text-slate-400">
+                    Negociações do seu clube
+                  </span>
+                </div>
+                <div className="divide-y divide-slate-800/70">
+                  {outgoingOffers.length === 0 ? (
+                    <div className="p-5 text-xs text-slate-500">
+                      Você ainda não enviou propostas diretas. Use o Radar de Sondagem abaixo ou clique em atletas no Ranking para sondar agentes.
+                    </div>
+                  ) : (
+                    outgoingOffers.slice(0, 12).map((off) => {
+                      const isExpired = off.expiresAt <= nowMs && (off.status === 'pending' || off.status === 'countered');
+                      const effectiveStatus = isExpired ? 'expired' : off.status;
+
+                      return (
+                        <div key={off.id} className="p-4 space-y-2 text-xs">
+                          <div className="flex items-start justify-between gap-3">
+                            <div>
+                              <div className="font-semibold text-white flex items-center gap-1.5">
+                                <span>
+                                  {off.playerNickname} ({off.playerRole} · {off.playerOverall} OVR)
+                                </span>
+                                {off.isBiddingWar && (
+                                  <span className="text-[10px] font-mono text-amber-400 flex items-center gap-0.5">
+                                    <Flame className="w-3 h-3" />
+                                    LEILÃO
+                                  </span>
+                                )}
+                              </div>
+                              <div className="text-[11px] font-mono text-slate-400 mt-0.5">
+                                Clube: [{off.toTeamTag}] {off.toTeamName} · Agente {off.agentName} ({off.agentVerdict})
+                              </div>
+                            </div>
+                            <span
+                              className={`text-[11px] font-mono font-semibold uppercase whitespace-nowrap shrink-0 ${
+                                effectiveStatus === 'countered'
+                                  ? 'text-amber-400'
+                                  : effectiveStatus === 'accepted'
+                                  ? 'text-emerald-400'
+                                  : effectiveStatus === 'pending'
+                                  ? 'text-sky-400'
+                                  : 'text-slate-500'
+                              }`}
+                            >
+                              {effectiveStatus === 'countered'
+                                ? 'Contraproposta'
+                                : effectiveStatus === 'accepted'
+                                ? 'Fechada'
+                                : effectiveStatus === 'pending'
+                                ? 'Aguardando'
+                                : effectiveStatus === 'rejected'
+                                ? 'Recusada'
+                                : 'Expirada'}
+                            </span>
+                          </div>
+
+                          <div className="flex flex-wrap items-center justify-between gap-2 bg-[#0B0E14] border border-slate-800 rounded px-3 py-2 font-mono tabular-nums">
+                            <div>
+                              <span className="text-slate-500">Sua Oferta: </span>
+                              <span className="text-white">${off.offeredFee.toLocaleString('pt-BR')}</span>
+                              <span className="text-slate-500"> (+${off.agentCommission.toLocaleString('pt-BR')} ag.)</span>
+                            </div>
+                            {off.counterFee && effectiveStatus === 'countered' && (
+                              <div>
+                                <span className="text-amber-400 font-bold">
+                                  Pedida: ${off.counterFee.toLocaleString('pt-BR')}
+                                </span>
+                              </div>
+                            )}
+                          </div>
+
+                          {effectiveStatus === 'countered' && off.counterFee && (
+                            <div className="flex flex-wrap items-center gap-2 pt-1">
+                              <button
+                                type="button"
+                                disabled={busyId === off.id}
+                                onClick={() => handleRespondOffer(off.id, 'accept')}
+                                className="px-3 py-1.5 bg-amber-500 hover:bg-amber-400 disabled:opacity-45 text-slate-950 font-semibold rounded flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer"
+                              >
+                                <Check className="w-3.5 h-3.5" />
+                                Aceitar Contraproposta (${off.counterFee.toLocaleString('pt-BR')})
+                              </button>
+                              <button
+                                type="button"
+                                disabled={busyId === off.id}
+                                onClick={() => handleRespondOffer(off.id, 'reject')}
+                                className="px-3 py-1.5 bg-rose-950/60 hover:bg-rose-900/70 disabled:opacity-45 border border-rose-800/70 text-rose-200 font-semibold rounded whitespace-nowrap shrink-0 cursor-pointer"
+                              >
+                                Cancelar
+                              </button>
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })
+                  )}
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* Radar de Sondagem de Clubes */}
+          <div className="space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <h2 className="text-sm font-semibold text-white">
+                  Radar de Sondagem — Atletas com Contrato em Clubes Rivais
+                </h2>
+                <p className="text-xs text-slate-400">
+                  Clique em qualquer jogador para consultar o agente, avaliar a multa rescisória e enviar proposta oficial.
+                </p>
+              </div>
+              <button
+                type="button"
+                disabled={scoutLoading}
+                onClick={() => void loadScoutPlayers()}
+                className="px-3 py-1.5 bg-[#121722] hover:bg-slate-800 border border-slate-700 text-slate-200 text-xs font-semibold rounded flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${scoutLoading ? 'animate-spin' : ''}`} />
+                Atualizar Radar
+              </button>
+            </div>
+
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="flex flex-wrap items-center gap-2">
+                <div className="relative">
+                  <Search className="w-3.5 h-3.5 text-slate-500 absolute left-3 top-2.5" />
+                  <input
+                    type="text"
+                    value={scoutSearch}
+                    onChange={(e) => setScoutSearch(e.target.value)}
+                    placeholder="Buscar nickname, nome ou clube..."
+                    className="bg-[#121722] border border-slate-800 rounded pl-9 pr-3 py-1.5 text-xs text-white focus:outline-none focus:border-amber-500 w-64"
+                  />
+                </div>
+                <select
+                  value={scoutDiv}
+                  onChange={(e) =>
+                    setScoutDiv(e.target.value === 'ALL' ? 'ALL' : Number(e.target.value))
+                  }
+                  className="bg-[#121722] border border-slate-800 rounded px-3 py-1.5 text-xs text-white focus:outline-none focus:border-amber-500"
+                >
+                  <option value="ALL">Todas Divisões</option>
+                  <option value={1}>Divisão 1</option>
+                  <option value={2}>Divisão 2</option>
+                  <option value={3}>Divisão 3</option>
+                  <option value={4}>Divisão 4</option>
+                  <option value={5}>Divisão 5</option>
+                </select>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-1 p-1 bg-[#121722] border border-slate-800 rounded-md">
+                {(['ALL', 'IGL', 'AWPer', 'Entry', 'Rifler', 'Lurker'] as const).map((r) => (
+                  <button
+                    key={r}
+                    onClick={() => setScoutRole(r)}
+                    className={`px-2.5 py-1 text-[11px] font-semibold rounded transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                      scoutRole === r
+                        ? 'bg-amber-500 text-slate-950'
+                        : 'text-slate-400 hover:text-white'
+                    }`}
+                  >
+                    {r === 'ALL' ? t('mkt.allRoles') : r}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="bg-[#121722] border border-slate-800 rounded-lg overflow-hidden">
+              <div className="overflow-x-auto">
+                <table className="w-full text-left border-collapse">
+                  <thead>
+                    <tr className="border-b border-slate-800 bg-[#0F141D] text-[11px] font-mono text-slate-400">
+                      <th className="py-3 px-4">Jogador</th>
+                      <th className="py-3 px-3">Função</th>
+                      <th className="py-3 px-3">Clube</th>
+                      <th className="py-3 px-3">Agente</th>
+                      <th className="py-3 px-3 text-right">Idade</th>
+                      <th className="py-3 px-3 text-right">OVR</th>
+                      <th className="py-3 px-3 text-right">Multa Rescisória</th>
+                      <th className="py-3 px-4 text-right">Ação</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-800/70 text-xs font-mono">
+                    {scoutLoading && scoutPlayers.length === 0 ? (
+                      <tr>
+                        <td colSpan={8} className="py-8 text-center text-slate-500 font-sans">
+                          Buscando relatórios de scouting...
+                        </td>
+                      </tr>
+                    ) : scoutPlayers.length === 0 ? (
+                      <tr>
+                        <td colSpan={8} className="py-8 text-center text-slate-500 font-sans">
+                          Nenhum atleta encontrado com os filtros atuais.
+                        </td>
+                      </tr>
+                    ) : (
+                      scoutPlayers.map((p) => {
+                        const club = p.teamId ? teamsMap[p.teamId] : null;
+                        const buyout = p.buyoutClause ?? Math.round(p.marketValue * 2.2);
+                        return (
+                          <tr
+                            key={p.id}
+                            onClick={() => setSelected(p)}
+                            className="cursor-pointer hover:bg-slate-800/30 transition-colors"
+                          >
+                            <td className="py-2.5 px-4 font-sans">
+                              <div className="font-semibold text-white">
+                                {p.nickname}
+                                {p.isWonderkid && (
+                                  <span className="ml-2 text-[11px] font-mono font-semibold text-emerald-400">
+                                    · JOIA 5★
+                                  </span>
+                                )}
+                                {!p.isStarter && (
+                                  <span className="ml-2 text-[11px] font-mono text-slate-400">
+                                    · Reserva
+                                  </span>
+                                )}
+                              </div>
+                              <div className="text-[11px] text-slate-500">
+                                {p.realName} · {p.nationality}
+                                {p.personality ? ` · ${p.personality}` : ''}
+                              </div>
+                            </td>
+                            <td className="py-2.5 px-3 text-slate-300">{p.role}</td>
+                            <td className="py-2.5 px-3 font-sans text-slate-300">
+                              {club ? (
+                                <span>
+                                  {club.name}{' '}
+                                  <span className="font-mono text-slate-400">
+                                    [{club.tag}] · D{club.division}
+                                  </span>
+                                </span>
+                              ) : (
+                                '—'
+                              )}
+                            </td>
+                            <td className="py-2.5 px-3 text-slate-300 whitespace-nowrap">
+                              {p.agent ? (
+                                <span>
+                                  <span className="text-amber-300">
+                                    {AGENT_PROFILE_META[p.agent.profile].shortTag}
+                                  </span>{' '}
+                                  <span className="text-slate-500 tabular-nums">
+                                    ({p.agent.commissionPct}%)
+                                  </span>
+                                </span>
+                              ) : (
+                                '—'
+                              )}
+                            </td>
+                            <td className="py-2.5 px-3 text-right text-slate-300 tabular-nums">{p.age}</td>
+                            <td className="py-2.5 px-3 text-right font-bold text-amber-400 tabular-nums">{p.overall}</td>
+                            <td className="py-2.5 px-3 text-right text-emerald-400 font-semibold tabular-nums">
+                              ${buyout.toLocaleString('pt-BR')}
+                            </td>
+                            <td className="py-2.5 px-4 text-right">
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  setSelected(p);
+                                }}
+                                className="px-2.5 py-1 bg-[#1B2332] hover:bg-amber-500 hover:text-slate-950 border border-slate-700 text-slate-100 text-[11px] font-semibold rounded whitespace-nowrap cursor-pointer"
+                              >
+                                Sondar
+                              </button>
+                            </td>
+                          </tr>
+                        );
+                      })
+                    )}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          </div>
+        </div>
       ) : (
         <>
           {/* Filter Bar */}
@@ -491,6 +1025,7 @@ export const MarketView: React.FC<MarketViewProps> = ({
                           <div className="text-[11px] text-slate-500">
                             {p.realName} · {p.nationality}
                             {p.personality ? ` · ${p.personality}` : ''}
+                            {p.agent ? ` · Agente: ${AGENT_PROFILE_META[p.agent.profile].shortTag} (${p.agent.commissionPct}%)` : ''}
                           </div>
                         </td>
                         <td className="py-2.5 px-3 text-slate-300">{p.role}</td>
@@ -542,11 +1077,24 @@ export const MarketView: React.FC<MarketViewProps> = ({
           canBuy={Boolean(
             tab !== 'auctions' &&
               tab !== 'loans' &&
+              tab !== 'inquiries' &&
               world.myTeamId &&
               selected.teamId !== world.myTeamId &&
               !world.rosterLockActive
           )}
+          canInquire={Boolean(
+            world.myTeamId &&
+              selected.teamId &&
+              selected.teamId !== world.myTeamId &&
+              !world.rosterLockActive
+          )}
           onBuy={handleBuy}
+          onOfferSent={() => {
+            onRefresh();
+            if (tab === 'inquiries') {
+              void loadScoutPlayers();
+            }
+          }}
           onClose={() => setSelected(null)}
         />
       )}

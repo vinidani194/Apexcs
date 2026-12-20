@@ -342,6 +342,7 @@ export interface Player {
   loanWageSharePct?: number; // Percentage of weekly wage paid by borrower (e.g. 60)
   isStandIn?: boolean; // Temporary emergency stand-in
   standInExpiresAt?: number | null; // Timestamp when stand-in departs
+  agent?: PlayerAgent;
   careerStats: {
     mapsPlayed: number;
     kills: number;
@@ -353,6 +354,89 @@ export interface Player {
     clutchesWon: number;
   };
   recentRatings: number[];
+}
+
+export type AgentProfileType = 'shark' | 'loyal' | 'spotlight' | 'developer';
+
+export interface PlayerAgent {
+  name: string;
+  profile: AgentProfileType;
+  commissionPct: number; // 4..18%
+  reputation: number; // 1..5
+}
+
+export const AGENT_PROFILE_META: Record<
+  AgentProfileType,
+  { label: string; shortTag: string; summary: string }
+> = {
+  shark: {
+    label: 'Tubarão de Mercado',
+    shortTag: 'Tubarão',
+    summary: 'Cobra comissão alta (12–18%), mas força transferência rápido para clubes mais ricos ou de divisão superior.',
+  },
+  loyal: {
+    label: 'Fiel ao Projeto',
+    shortTag: 'Fiel',
+    summary: 'Comissão baixa (4–6%), dificulta sondagens quando o atleta está feliz e exige propostas próximas à multa.',
+  },
+  spotlight: {
+    label: 'Caça-Holofote',
+    shortTag: 'Holofote',
+    summary: 'Facilita negócios para clubes da Div 1–2, Top VRS ou com grande torcida/embaixadores.',
+  },
+  developer: {
+    label: 'Formador de Carreira',
+    shortTag: 'Formador',
+    summary: 'Prioriza clubes com Bio-Lab/Base evoluídos e boa rotação de elenco para desenvolver o jogador.',
+  },
+};
+
+export type TransferOfferStatus = 'pending' | 'countered' | 'accepted' | 'rejected' | 'expired';
+
+export interface TransferOffer {
+  id: string;
+  playerId: string;
+  playerNickname: string;
+  playerRole: PlayerRole;
+  playerOverall: number;
+  fromTeamId: string;
+  fromTeamTag: string;
+  fromTeamName: string;
+  toTeamId: string;
+  toTeamTag: string;
+  toTeamName: string;
+  offeredFee: number;
+  buyoutClause: number;
+  agentCommission: number;
+  agentProfile: AgentProfileType;
+  agentName: string;
+  agentVerdict: 'Facilitando' | 'Neutro' | 'Dificultando';
+  agentNote: string;
+  counterFee?: number;
+  isBiddingWar?: boolean;
+  status: TransferOfferStatus;
+  createdAt: number;
+  expiresAt: number;
+}
+
+export interface PlayerInquiryReport {
+  playerId: string;
+  playerNickname: string;
+  playerRole: PlayerRole;
+  playerOverall: number;
+  ownerTeamId: string;
+  ownerTeamTag: string;
+  ownerTeamName: string;
+  agent: PlayerAgent;
+  interestLevel: 'Alto' | 'Moderado' | 'Baixo' | 'Recusado';
+  interestScore: number; // 0..100
+  agentVerdict: 'Facilitando' | 'Neutro' | 'Dificultando';
+  agentQuote: string;
+  estimatedClubAsk: number;
+  buyoutClause: number;
+  agentCommissionPct: number;
+  suggestedSalary: number;
+  hasBiddingWar: boolean;
 }
 
 export interface TeamTactics {
@@ -1340,6 +1424,7 @@ export interface WorldSnapshot {
   grandSlam?: GrandSlamState;
   seasonAwardsHistory?: SeasonAwardsEntry[];
   loanMarket?: Player[];
+  myTransferOffers?: TransferOffer[];
   isAdmin?: boolean;
   adminLogs?: AdminActionLog[];
 }

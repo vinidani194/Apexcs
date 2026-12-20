@@ -1196,7 +1196,13 @@ export const RankingView: React.FC<RankingViewProps> = ({
               selectedTeam.id !== world.myTeamId &&
               !world.rosterLockActive
           )}
+          canInquire={Boolean(
+            world.myTeamId &&
+              selectedTeam.id !== world.myTeamId &&
+              !world.rosterLockActive
+          )}
           onBuyout={handleBuyout}
+          onOfferSent={onRefresh}
           onClose={() => setInspectedPlayer(null)}
         />
       )}

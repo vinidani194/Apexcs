@@ -1,9 +1,12 @@
 import {
+  AgentProfileType,
   BombsiteDuo,
   ClubAmbassadorSpec,
   GlobalCircuitEvent,
   GlobalCircuitEventId,
   Player,
+  PlayerAgent,
+  PlayerInquiryReport,
   PlayerPersonality,
   SeasonAwardPlayerSummary,
   SeasonAwardsEntry,
@@ -414,5 +417,161 @@ export function computeSeasonAwards(
     rookieOfSeason: rookieOfSeason ? { ...rookieOfSeason } : null,
     bestIgl: bestIgl ? { ...bestIgl } : null,
     bestAwper: bestAwper ? { ...bestAwper } : null,
+  };
+}
+
+const AGENT_NAMES = [
+  'Jorge Mendes-CS',
+  'Mino Kjaer',
+  'Rafael Fonseca',
+  'Viktor Sokolov',
+  'Lucas Almeida',
+  'Henrik Lindqvist',
+  'Marek Kowalski',
+  'Camila Torres',
+  'Tomás Navarro',
+  'Dario Conti',
+  'Sven Lindholm',
+  'André Vasconcelos',
+  'Nikola Petrovic',
+  'Bruno Carvalho',
+  'Alexei Morozov',
+  'Gabriel Tavares',
+];
+
+export function createPlayerAgent(seedStr: string, playerAge: number, playerOverall: number): PlayerAgent {
+  let h = 0;
+  for (let i = 0; i < seedStr.length; i++) {
+    h = (h * 31 + seedStr.charCodeAt(i)) >>> 0;
+  }
+  const profiles: AgentProfileType[] = ['shark', 'loyal', 'spotlight', 'developer'];
+  let profile = profiles[h % profiles.length];
+  if (playerAge <= 20 && (h % 10) < 4) profile = 'developer';
+  else if (playerOverall >= 88 && (h % 10) < 4) profile = 'shark';
+  else if (playerOverall >= 84 && (h % 10) === 5) profile = 'spotlight';
+
+  const commissionPct =
+    profile === 'shark'
+      ? 12 + (h % 7) // 12..18%
+      : profile === 'spotlight'
+      ? 8 + (h % 5) // 8..12%
+      : profile === 'developer'
+      ? 5 + (h % 4) // 5..8%
+      : 4 + (h % 3); // 4..6%
+
+  const reputation = Math.min(5, Math.max(1, Math.round((playerOverall - 60) / 8) + (profile === 'shark' ? 1 : 0)));
+  return {
+    name: AGENT_NAMES[h % AGENT_NAMES.length],
+    profile,
+    commissionPct,
+    reputation,
+  };
+}
+
+export function evaluatePlayerInquiry(params: {
+  player: Player;
+  buyer: Team;
+  seller: Team;
+  sellerSameRoleCount: number;
+  hasBiddingWar: boolean;
+}): PlayerInquiryReport {
+  const { player, buyer, seller, sellerSameRoleCount, hasBiddingWar } = params;
+  const agent = player.agent ?? createPlayerAgent(player.id, player.age, player.overall);
+  const buyoutClause = player.buyoutClause ?? Math.round(player.marketValue * 1.75);
+
+  let score = 50;
+  const divDiff = seller.division - buyer.division; // positive = buyer is in a HIGHER division
+  score += divDiff * 12;
+  const vrsDiff = buyer.vrsPoints - seller.vrsPoints;
+  score += Math.max(-18, Math.min(20, Math.round(vrsDiff / 35)));
+
+  // Playing time & morale factor
+  if (!player.isStarter) score += 14;
+  if ((player.benchMatchesStreak ?? 0) >= 4) score += 10;
+  if (player.morale <= 55) score += 12;
+  else if (player.morale >= 88) score -= 8;
+
+  // Agent profile impact!
+  let agentDelta = 0;
+  let agentQuote = '';
+  if (agent.profile === 'shark') {
+    const richBonus = buyer.cash > seller.cash * 1.15 || buyer.division <= seller.division ? 20 : 6;
+    agentDelta = richBonus;
+    agentQuote =
+      richBonus >= 15
+        ? `${agent.name} (Tubarão): "Meu cliente quer um contrato maior. Se colocarem dinheiro forte e minha comissão (${agent.commissionPct}%), eu destravo a saída hoje."`
+        : `${agent.name} (Tubarão): "Só abro conversa se a oferta salarial e a taxa valerem muito a pena."`;
+  } else if (agent.profile === 'loyal') {
+    agentDelta = player.morale >= 68 && player.isStarter ? -18 : -4;
+    agentQuote =
+      agentDelta <= -12
+        ? `${agent.name} (Fiel): "${player.nickname} está feliz no projeto da ${seller.tag}. Só sai se pagarem praticamente a multa cheia."`
+        : `${agent.name} (Fiel): "Respeitamos a ${seller.tag}, mas se o projeto de vocês for sério podemos conversar."`;
+  } else if (agent.profile === 'spotlight') {
+    const bigClub =
+      buyer.division <= 2 ||
+      buyer.vrsRank <= 16 ||
+      (buyer.fanbase ?? 0) >= 25_000 ||
+      (buyer.ambassadors?.length ?? 0) > 0;
+    agentDelta = bigClub ? 22 : -14;
+    agentQuote = bigClub
+      ? `${agent.name} (Holofote): "A vitrine da ${buyer.tag} é exatamente o que queremos! Vou pressionar a ${seller.tag} para facilitar o negócio."`
+      : `${agent.name} (Holofote): "Buscamos mais mídia, torcida ou Divisão 1/2. Vai ser difícil convencer ${player.nickname} agora."`;
+  } else {
+    // developer
+    const goodInfra =
+      (buyer.hq?.bioLab ?? 0) >= 2 ||
+      (buyer.hq?.bootcamp ?? 0) >= 2 ||
+      (buyer.hq?.academyHub ?? 0) >= 2 ||
+      (buyer.offlineAutopilot?.autoRotateWhenOnline ?? true);
+    agentDelta = goodInfra && player.age <= 24 ? 20 : goodInfra ? 10 : -10;
+    agentQuote =
+      agentDelta >= 10
+        ? `${agent.name} (Formador): "A estrutura de treino e rotação da ${buyer.tag} é ideal para a evolução de ${player.nickname}. Estou apoiando a mudança!"`
+        : `${agent.name} (Formador): "Precisamos de melhor estrutura (CT/Bio-Lab) e garantia de minutos para evoluir a carreira dele."`;
+  }
+
+  score = Math.max(5, Math.min(98, score + agentDelta));
+
+  const agentVerdict: PlayerInquiryReport['agentVerdict'] =
+    agentDelta >= 10 ? 'Facilitando' : agentDelta <= -8 ? 'Dificultando' : 'Neutro';
+  const interestLevel: PlayerInquiryReport['interestLevel'] =
+    score >= 70 ? 'Alto' : score >= 46 ? 'Moderado' : score >= 28 ? 'Baixo' : 'Recusado';
+
+  // Estimate what the owning club will ask for (bounded by buyoutClause!)
+  let askMult = player.listedForTransfer ? 0.96 : player.isStarter ? 1.32 : 1.08;
+  if (sellerSameRoleCount <= 1) askMult += 0.22; // Owning club has no backup for this role -> resists harder!
+  else if (sellerSameRoleCount >= 3) askMult -= 0.14; // Excess in role -> easier to deal
+  if (agentVerdict === 'Facilitando') askMult -= 0.08;
+  if (agentVerdict === 'Dificultando') askMult += 0.12;
+  if (hasBiddingWar) askMult += 0.14;
+
+  const rawAsk = Math.round((player.marketValue * askMult) / 1000) * 1000;
+  const estimatedClubAsk = Math.max(
+    Math.round((player.marketValue * 0.85) / 1000) * 1000,
+    Math.min(buyoutClause, rawAsk)
+  );
+
+  const salaryMult = agent.profile === 'shark' ? 1.15 : agent.profile === 'loyal' ? 1.03 : 1.08;
+  const suggestedSalary = Math.round((player.salary * salaryMult) / 100) * 100;
+
+  return {
+    playerId: player.id,
+    playerNickname: player.nickname,
+    playerRole: player.role,
+    playerOverall: player.overall,
+    ownerTeamId: seller.id,
+    ownerTeamTag: seller.tag,
+    ownerTeamName: seller.name,
+    agent,
+    interestLevel,
+    interestScore: score,
+    agentVerdict,
+    agentQuote,
+    estimatedClubAsk,
+    buyoutClause,
+    agentCommissionPct: agent.commissionPct,
+    suggestedSalary,
+    hasBiddingWar,
   };
 }
