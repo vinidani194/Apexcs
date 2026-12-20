@@ -733,6 +733,7 @@ export interface OfflineAutopilotSettings {
   autoLineupAndTactics: boolean;
   autoTransfers: boolean;
   autoUpgradesAndSponsors: boolean;
+  autoRotateWhenOnline?: boolean;
   lastRunAt?: number;
   lastSummary?: string | null;
 }

@@ -1086,11 +1086,12 @@ async function startServer() {
 
   app.post('/api/team/autopilot', requireAuth, (req: AuthRequest, res: Response) => {
     try {
-      const { autoLineupAndTactics, autoTransfers, autoUpgradesAndSponsors } = req.body ?? {};
+      const { autoLineupAndTactics, autoTransfers, autoUpgradesAndSponsors, autoRotateWhenOnline } = req.body ?? {};
       const result = worldEngine.updateOfflineAutopilotSettings(req.user!.uid, {
         autoLineupAndTactics: typeof autoLineupAndTactics === 'boolean' ? autoLineupAndTactics : undefined,
         autoTransfers: typeof autoTransfers === 'boolean' ? autoTransfers : undefined,
         autoUpgradesAndSponsors: typeof autoUpgradesAndSponsors === 'boolean' ? autoUpgradesAndSponsors : undefined,
+        autoRotateWhenOnline: typeof autoRotateWhenOnline === 'boolean' ? autoRotateWhenOnline : undefined,
       });
       res.json(result);
     } catch (err: unknown) {

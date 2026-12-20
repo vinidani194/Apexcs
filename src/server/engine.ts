@@ -2879,26 +2879,36 @@ export class CSWorldEngine {
         pl.fatigue = clamp(pl.fatigue - restRecovery, 0, 100);
 
         pl.benchMatchesStreak = (pl.benchMatchesStreak ?? 0) + 1;
-        if (pl.overall >= 86 && pl.benchMatchesStreak >= 4) {
-          pl.morale = clamp(pl.morale - 6, 20, 100);
-          if (pl.benchMatchesStreak >= 6 && plTeam) {
+        if (pl.overall >= 86 && plTeam) {
+          const sameRoleCount = Object.values(this.world.players).filter(
+            (x) => x.teamId === plTeam.id && x.role === pl.role
+          ).length;
+          // Only trigger bench unrest if truly sidelined without rotation (12+ straight matches, or 9+ when club hoards 3+ in the same role)
+          const unrestThreshold = sameRoleCount >= 3 ? 9 : 12;
+          if (pl.benchMatchesStreak >= 8) {
+            pl.morale = clamp(pl.morale - 4, 25, 100);
+          }
+          if (pl.benchMatchesStreak >= unrestThreshold) {
             if (!plTeam.isHuman && !pl.listedForTransfer) {
               pl.listedForTransfer = true;
               pl.askingPrice = Math.round((pl.marketValue * 0.96) / 1000) * 1000;
               this.pushNews(
                 'MERCADO',
                 `INSATISFAÇÃO NO BANCO: ${pl.nickname} (${pl.overall} OVR) pede saída da ${plTeam.name}!`,
-                `Após ${pl.benchMatchesStreak} jogos seguidos como reserva, a estrela exigiu espaço e entrou na lista de transferências por $${pl.askingPrice.toLocaleString('pt-BR')}.`,
+                `Após ${pl.benchMatchesStreak} jogos seguidos fora da rotação, a estrela exigiu espaço e entrou na lista de transferências por $${pl.askingPrice.toLocaleString('pt-BR')}.`,
                 [plTeam.id],
                 now
               );
-            } else if (plTeam.isHuman && (pl.benchMatchesStreak === 6 || pl.benchMatchesStreak === 8)) {
+            } else if (
+              plTeam.isHuman &&
+              (pl.benchMatchesStreak === unrestThreshold || pl.benchMatchesStreak === unrestThreshold + 4)
+            ) {
               this.pushTeamNotification(
                 plTeam.id,
                 {
                   category: 'club',
-                  title: `${pl.nickname} (${pl.overall} OVR) insatisfeito no banco!`,
-                  body: `O astro acumula ${pl.benchMatchesStreak} jogos seguidos fora da lineup titular (Moral ${pl.morale}%). Faça rodízio ou negocie-o antes de desvalorizar.`,
+                  title: `${pl.nickname} (${pl.overall} OVR) pede mais minutos em jogo`,
+                  body: `O jogador acumula ${pl.benchMatchesStreak} jogos seguidos no banco (Moral ${pl.morale}%). Ative a Rotação Automática ou escale-o nos jogos de divisão.`,
                   actionTab: 'team',
                 },
                 now
@@ -5698,6 +5708,7 @@ export class CSWorldEngine {
       autoLineupAndTactics: team.offlineAutopilot?.autoLineupAndTactics ?? true,
       autoTransfers: team.offlineAutopilot?.autoTransfers ?? true,
       autoUpgradesAndSponsors: team.offlineAutopilot?.autoUpgradesAndSponsors ?? true,
+      autoRotateWhenOnline: team.offlineAutopilot?.autoRotateWhenOnline ?? true,
       lastRunAt: team.offlineAutopilot?.lastRunAt,
       lastSummary: team.offlineAutopilot?.lastSummary ?? null,
     };
@@ -5721,13 +5732,52 @@ export class CSWorldEngine {
     return candidate.overall >= sameRole[0].overall + 2 || (roster.length < 8 && candidate.overall >= sameRole[0].overall - 4);
   }
 
-  private autoRotateTeamSquad(teamId: string, now: number, forceForHuman = false): { swappedCount: number; swappedNames: string[] } {
+  private integrateNewSigningIntoSquad(teamId: string, signing: Player, now: number) {
+    signing.benchMatchesStreak = 0;
+    signing.listedForTransfer = false;
+    signing.loanAvailable = false;
+
+    const team = this.world.teams[teamId];
+    const roster = Object.values(this.world.players).filter((p) => p.teamId === teamId && p.id !== signing.id);
+    const starters = roster.filter((p) => p.isStarter);
+
+    if (starters.length < 5) {
+      signing.isStarter = true;
+    } else {
+      const sameRoleStarters = starters.filter((s) => s.role === signing.role).sort((a, b) => a.overall - b.overall);
+      const weakestSameRole = sameRoleStarters[0];
+      const weakestOverall = [...starters].sort((a, b) => a.overall - b.overall)[0];
+      if (weakestSameRole && signing.overall > weakestSameRole.overall) {
+        weakestSameRole.isStarter = false;
+        weakestSameRole.benchMatchesStreak = 0;
+        signing.isStarter = true;
+      } else if (!weakestSameRole && weakestOverall && signing.overall >= weakestOverall.overall + 1) {
+        weakestOverall.isStarter = false;
+        weakestOverall.benchMatchesStreak = 0;
+        signing.isStarter = true;
+      } else {
+        signing.isStarter = false;
+      }
+    }
+
+    if (team && !team.isHuman) {
+      this.autoRotateTeamSquad(teamId, now, false, { isBigStage: true });
+    }
+  }
+
+  private autoRotateTeamSquad(
+    teamId: string,
+    now: number,
+    forceForHuman = false,
+    matchContext?: { isBigStage: boolean }
+  ): { swappedCount: number; swappedNames: string[] } {
     const team = this.world.teams[teamId];
     if (!team) return { swappedCount: 0, swappedNames: [] };
     if (team.isHuman && !forceForHuman) {
       const offline = this.isHumanTeamOffline(team, now);
       const ap = this.getEffectiveAutopilotSettings(team);
-      if (!offline || !ap.autoLineupAndTactics) {
+      const allowOnlineRotation = Boolean(matchContext && ap.autoRotateWhenOnline);
+      if ((!offline || !ap.autoLineupAndTactics) && !allowOnlineRotation) {
         return { swappedCount: 0, swappedNames: [] };
       }
     }
@@ -5757,7 +5807,7 @@ export class CSWorldEngine {
         .sort((a, b) => readiness(b) - readiness(a) || b.overall - a.overall);
       if (rolePool.length === 0) continue;
 
-      // Prefer a healthy non-exhausted (< 56% fatigue) player in this role; if the top OVR player is fresh enough, they always start!
+      // Prefer a healthy non-exhausted (< 56% fatigue) player in this role; top OVR starts by default!
       const freshInRole = rolePool.find((p) => !isInjured(p) && p.fatigue < 56);
       const picked = freshInRole ?? rolePool[0];
       chosen.push(picked);
@@ -5776,7 +5826,7 @@ export class CSWorldEngine {
       }
     }
 
-    // 3) Safety: if any chosen starter is injured or heavily fatigued (>= 46%) and a bench player is significantly fresher with close/better readiness, swap them
+    // 3) Safety: if any chosen starter is injured or heavily fatigued (>= 46%) and a bench player is fresher, swap them
     let benchPool = roster.filter((p) => !chosenIds.has(p.id));
     for (let i = 0; i < chosen.length; i++) {
       const st = chosen[i];
@@ -5793,6 +5843,58 @@ export class CSWorldEngine {
         chosenIds.add(sub.id);
         chosen[i] = sub;
         benchPool = benchPool.filter((b) => b.id !== sub.id).concat(st);
+      }
+    }
+
+    // 4) Active Match-Time Rotation on regular Division / opening matches (AI & Human clubs):
+    // Keeps bench players (including demoted starters of the same role) getting real minutes every 2-3 matches
+    // even when Bio-Lab keeps the #1 starter below 45% fatigue, preventing bench unrest and keeping stars fresh for Finals/Masters/Major!
+    const isRegularMatch = matchContext && !matchContext.isBigStage;
+    if (isRegularMatch && benchPool.length > 0) {
+      let rotationsApplied = 0;
+      const waitingBench = [...benchPool]
+        .filter((b) => !isInjured(b) && b.fatigue < 45 && (b.benchMatchesStreak ?? 0) >= 2)
+        .sort((a, b) => (b.benchMatchesStreak ?? 0) - (a.benchMatchesStreak ?? 0) || b.overall - a.overall);
+
+      for (const b of waitingBench) {
+        if (rotationsApplied >= 2) break;
+        const streak = b.benchMatchesStreak ?? 0;
+
+        // First look for a same-role starter who played the last match and isn't vastly ahead in OVR
+        const sameRoleIdx = chosen.findIndex(
+          (st) =>
+            st.role === b.role &&
+            (st.benchMatchesStreak ?? 0) === 0 &&
+            (b.overall >= st.overall - 6 || (b.overall >= 82 && streak >= 3) || st.fatigue >= 28)
+        );
+        if (sameRoleIdx !== -1) {
+          const st = chosen[sameRoleIdx];
+          chosenIds.delete(st.id);
+          chosenIds.add(b.id);
+          chosen[sameRoleIdx] = b;
+          benchPool = benchPool.filter((x) => x.id !== b.id).concat(st);
+          rotationsApplied++;
+          continue;
+        }
+
+        // If an 84+ OVR reserve has waited 3+ matches with no same-role starter to swap, rotate with a non-IGL/AWPer starter within 5 OVR
+        if (b.overall >= 84 && streak >= 3) {
+          const flexIdx = chosen.findIndex(
+            (st) =>
+              st.role !== 'IGL' &&
+              st.role !== 'AWPer' &&
+              (st.benchMatchesStreak ?? 0) === 0 &&
+              b.overall >= st.overall - 5
+          );
+          if (flexIdx !== -1) {
+            const st = chosen[flexIdx];
+            chosenIds.delete(st.id);
+            chosenIds.add(b.id);
+            chosen[flexIdx] = b;
+            benchPool = benchPool.filter((x) => x.id !== b.id).concat(st);
+            rotationsApplied++;
+          }
+        }
       }
     }
 
@@ -5818,9 +5920,17 @@ export class CSWorldEngine {
   }
 
   private kickoffScheduledMatch(match: Match, now: number) {
-    // AI clubs AND offline human clubs automatically rotate fatigued/injured starters and promote higher-OVR stars before kickoff!
-    this.autoRotateTeamSquad(match.teamAId, now);
-    this.autoRotateTeamSquad(match.teamBId, now);
+    // Big Stage (Masters, Regional, Relegation, RMR, Major, Finals/Playoffs) fields strongest 5;
+    // Regular Division / opening matches actively rotate bench players (for both AI and Human clubs)!
+    const isBigStage =
+      match.tournamentTier === 'Major' ||
+      match.tournamentTier === 'RMR' ||
+      match.tournamentTier === 'Masters' ||
+      match.tournamentTier === 'Regional' ||
+      match.tournamentTier === 'Relegation' ||
+      /final|semi|playoff|ouro|decis/i.test(match.stageLabel ?? '');
+    this.autoRotateTeamSquad(match.teamAId, now, false, { isBigStage });
+    this.autoRotateTeamSquad(match.teamBId, now, false, { isBigStage });
     this.syncMatchPlayerStats(match);
     match.status = 'live';
     match.startedAt = now;
@@ -6125,10 +6235,9 @@ export class CSWorldEngine {
           if (winnerTeam && winnerTeam.cash >= auc.currentBid && roster.length < MAX_ROSTER_SIZE) {
             winnerTeam.cash -= auc.currentBid;
             auc.player.teamId = winnerTeam.id;
-            auc.player.isStarter = roster.filter((p) => p.isStarter).length < 5;
-            auc.player.listedForTransfer = false;
             auc.player.morale = clamp(auc.player.morale + 10, 0, 100);
             this.world.players[auc.player.id] = auc.player;
+            this.integrateNewSigningIntoSquad(winnerTeam.id, auc.player, now);
             this.pushNews(
               'MERCADO',
               `MARTELO BATIDO: ${winnerTeam.name} vence leilão por ${auc.player.nickname}!`,
@@ -6575,15 +6684,7 @@ export class CSWorldEngine {
       if (target) {
         team.cash -= target.marketValue;
         target.teamId = team.id;
-        target.listedForTransfer = false;
-        if (weakestStarter && starters.length >= 5) {
-          weakestStarter.isStarter = false;
-          weakestStarter.listedForTransfer = true;
-          weakestStarter.askingPrice = Math.round(weakestStarter.marketValue * 1.05);
-          target.isStarter = true;
-        } else {
-          target.isStarter = true;
-        }
+        this.integrateNewSigningIntoSquad(team.id, target, now);
         // Release excess bench if roster grew > MAX_ROSTER_SIZE
         const updatedRoster = Object.values(this.world.players).filter((p) => p.teamId === team.id);
         if (updatedRoster.length > MAX_ROSTER_SIZE) {
@@ -7073,14 +7174,10 @@ export class CSWorldEngine {
           if (upgrade) {
             crisisClub.cash -= upgrade.marketValue;
             upgrade.teamId = crisisClub.id;
-            upgrade.isStarter = true;
-            upgrade.listedForTransfer = false;
             upgrade.contractSeasonsLeft = 3;
             upgrade.buyoutClause = computeBuyoutClause(upgrade);
-            weakest.isStarter = false;
-            weakest.listedForTransfer = true;
-            weakest.askingPrice = Math.round(weakest.marketValue * 0.95);
-            shakeupDetail = ` A diretoria também reformulou a lineup contratando ${upgrade.nickname} (${upgrade.overall} OVR) no lugar de ${weakest.nickname}.`;
+            this.integrateNewSigningIntoSquad(crisisClub.id, upgrade, now);
+            shakeupDetail = ` A diretoria também reformulou a lineup contratando ${upgrade.nickname} (${upgrade.overall} OVR) para assumir a titularidade.`;
           } else {
             weakest.listedForTransfer = true;
             weakest.askingPrice = Math.round(weakest.marketValue * 0.92);
@@ -7296,12 +7393,10 @@ export class CSWorldEngine {
           }
         }
         target.teamId = buyer.id;
-        target.listedForTransfer = false;
-        target.loanAvailable = false;
         target.contractSeasonsLeft = randInt(2, 4);
         target.buyoutClause = computeBuyoutClause(target);
-        // Immediately run position-aware rotation so higher-OVR signing starts right away & weaker same-role moves to bench!
-        this.autoRotateTeamSquad(buyer.id, now);
+        // Immediately promote higher-OVR signing, move weaker same-role starter to bench rotation, and reset bench streak!
+        this.integrateNewSigningIntoSquad(buyer.id, target, now);
         if (price >= 120_000 || target.isWonderkid) {
           this.pushNews(
             'MERCADO',
@@ -7337,11 +7432,9 @@ export class CSWorldEngine {
             buyer.cash -= fee;
             this.settleTransferWithSellOnAndAgency(buyer, seller, gem, fee, true, now);
             gem.teamId = buyer.id;
-            gem.listedForTransfer = false;
-            gem.loanAvailable = false;
             gem.contractSeasonsLeft = 3;
             gem.buyoutClause = computeBuyoutClause(gem);
-            this.autoRotateTeamSquad(buyer.id, now);
+            this.integrateNewSigningIntoSquad(buyer.id, gem, now);
             this.pushNews(
               'MERCADO',
               `BOMBA! ${buyer.name} paga multa de $${(fee / 1_000_000).toFixed(2)}M por ${gem.nickname}!`,
@@ -7543,10 +7636,9 @@ export class CSWorldEngine {
               this.settleTransferWithSellOnAndAgency(team, prevTeam, candidate, price, false, now);
             }
             candidate.teamId = team.id;
-            candidate.listedForTransfer = false;
-            candidate.loanAvailable = false;
             candidate.contractSeasonsLeft = 3;
             candidate.buyoutClause = computeBuyoutClause(candidate);
+            this.integrateNewSigningIntoSquad(team.id, candidate, now);
             this.autoRotateTeamSquad(team.id, now);
             actions.push(`Contratou ${candidate.nickname} (${candidate.role} ${candidate.overall} OVR · $${price.toLocaleString('pt-BR')})`);
           }
@@ -8663,26 +8755,7 @@ export class CSWorldEngine {
 
     team.cash -= price;
     pl.teamId = team.id;
-    pl.listedForTransfer = false;
-    pl.loanAvailable = false;
-    // Automatically promote new star over a lower-OVR starter of the same role (demoting weaker player to bench rotation)
-    const starters = currentRoster.filter((p) => p.isStarter);
-    if (starters.length < 5) {
-      pl.isStarter = true;
-    } else {
-      const sameRoleStarters = starters.filter((s) => s.role === pl.role).sort((a, b) => a.overall - b.overall);
-      const weakestSameRole = sameRoleStarters[0];
-      const weakestOverall = [...starters].sort((a, b) => a.overall - b.overall)[0];
-      if (weakestSameRole && pl.overall > weakestSameRole.overall) {
-        weakestSameRole.isStarter = false;
-        pl.isStarter = true;
-      } else if (!weakestSameRole && weakestOverall && pl.overall >= weakestOverall.overall + 2) {
-        weakestOverall.isStarter = false;
-        pl.isStarter = true;
-      } else {
-        pl.isStarter = false;
-      }
-    }
+    this.integrateNewSigningIntoSquad(team.id, pl, Date.now());
     pl.morale = clamp(pl.morale + 10, 0, 100);
 
     if (price >= 35000) {
@@ -10575,11 +10648,10 @@ export class CSWorldEngine {
 
     const wasStarterOnSeller = player.isStarter;
     player.teamId = buyer.id;
-    player.isStarter = buyerRoster.filter((p) => p.isStarter).length < 5;
-    player.listedForTransfer = false;
     player.contractSeasonsLeft = 3;
     player.buyoutClause = computeBuyoutClause(player);
     player.morale = clamp(player.morale + 10, 30, 100);
+    this.integrateNewSigningIntoSquad(buyer.id, player, now);
     buyer.fanbase = Math.min(2_500_000, (buyer.fanbase ?? 1800) + Math.round(player.overall * 18));
 
     // Ensure selling AI club immediately maintains 5 active starters
@@ -11124,7 +11196,12 @@ export class CSWorldEngine {
   // ===== OFFLINE AI AUTOPILOT PREFERENCES (ALL ON BY DEFAULT) =====
   public updateOfflineAutopilotSettings(
     ownerUid: string,
-    patch: Partial<Pick<OfflineAutopilotSettings, 'autoLineupAndTactics' | 'autoTransfers' | 'autoUpgradesAndSponsors'>>
+    patch: Partial<
+      Pick<
+        OfflineAutopilotSettings,
+        'autoLineupAndTactics' | 'autoTransfers' | 'autoUpgradesAndSponsors' | 'autoRotateWhenOnline'
+      >
+    >
   ) {
     const team = this.getHumanTeam(ownerUid);
     const cur = this.getEffectiveAutopilotSettings(team);
@@ -11138,6 +11215,10 @@ export class CSWorldEngine {
         typeof patch.autoUpgradesAndSponsors === 'boolean'
           ? patch.autoUpgradesAndSponsors
           : cur.autoUpgradesAndSponsors,
+      autoRotateWhenOnline:
+        typeof patch.autoRotateWhenOnline === 'boolean'
+          ? patch.autoRotateWhenOnline
+          : cur.autoRotateWhenOnline,
     };
     this.saveNow();
     return { team, offlineAutopilot: team.offlineAutopilot };
@@ -11203,18 +11284,7 @@ export class CSWorldEngine {
     pl.loanWageSharePct = terms.wageSharePct;
     pl.teamId = borrower.id;
     pl.morale = clamp(pl.morale + 8, 20, 100);
-
-    // Smart promotion on arrival if stronger than same-role starter
-    const starters = borrowerRoster.filter((p) => p.isStarter);
-    const sameRoleStarter = starters.filter((s) => s.role === pl.role).sort((a, b) => a.overall - b.overall)[0];
-    if (starters.length < 5) {
-      pl.isStarter = true;
-    } else if (sameRoleStarter && pl.overall > sameRoleStarter.overall) {
-      sameRoleStarter.isStarter = false;
-      pl.isStarter = true;
-    } else {
-      pl.isStarter = false;
-    }
+    this.integrateNewSigningIntoSquad(borrower.id, pl, now);
 
     this.autoRotateTeamSquad(parentTeam.id, now);
     if (parentTeam.isHuman) {

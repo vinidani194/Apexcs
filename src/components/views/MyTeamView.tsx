@@ -201,6 +201,7 @@ export const MyTeamView: React.FC<MyTeamViewProps> = ({
     autoLineupAndTactics: myTeam.offlineAutopilot?.autoLineupAndTactics ?? true,
     autoTransfers: myTeam.offlineAutopilot?.autoTransfers ?? true,
     autoUpgradesAndSponsors: myTeam.offlineAutopilot?.autoUpgradesAndSponsors ?? true,
+    autoRotateWhenOnline: myTeam.offlineAutopilot?.autoRotateWhenOnline ?? true,
     lastSummary: myTeam.offlineAutopilot?.lastSummary ?? null,
     lastRunAt: myTeam.offlineAutopilot?.lastRunAt,
   };
@@ -462,18 +463,19 @@ export const MyTeamView: React.FC<MyTeamViewProps> = ({
               <Bot className="w-4 h-4 text-sky-400 shrink-0 mt-0.5" />
               <div className="min-w-0">
                 <div className="text-xs font-semibold text-white">
-                  Piloto Automático IA (Ativo Automaticamente Quando Offline)
+                  Rotação Automática &amp; Piloto Automático IA (Offline)
                 </div>
                 <div className="text-[11px] text-slate-400">
                   {autopilotCfg.lastSummary
                     ? `Última ação da IA offline: ${autopilotCfg.lastSummary}`
-                    : 'Assim que você ficar offline, a IA assume rotação por função/OVR, táticas, reforços, evoluções do QG e patrocínios.'}
+                    : 'Nos jogos de divisão os reservas rodam automaticamente para manter ritmo; em finais/Masters entram os 5 mais fortes; offline a IA assume tudo.'}
                 </div>
               </div>
             </div>
             <div className="flex flex-wrap items-center gap-3 text-[11px] font-mono text-slate-300">
               {(
                 [
+                  ['autoRotateWhenOnline', 'Rodízio Auto (Jogos)'],
                   ['autoLineupAndTactics', 'Escalação & Táticas'],
                   ['autoTransfers', 'Mercado (Por Função)'],
                   ['autoUpgradesAndSponsors', 'QG & Patrocínios'],
