@@ -242,7 +242,7 @@ export const ArgentineStagePanel: React.FC<ArgentineStagePanelProps> = ({
             <div className="flex items-center justify-between">
               <div className="text-xs font-semibold text-sky-400 flex items-center gap-1.5">
                 <Shield className="w-3.5 h-3.5" />
-                Chave Prata · Sobrevivência (+3 / +1 pts anti-Relegation)
+                Chave Prata · Sobrevivência (+3 / +1 pts na Divisão)
               </div>
               {arg.silverChampionId && (
                 <span className="text-[11px] font-mono text-sky-300 font-semibold">

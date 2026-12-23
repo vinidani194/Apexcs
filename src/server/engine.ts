@@ -90,6 +90,7 @@ import {
   SeasonAwardsEntry,
   TeamAmbassador,
   TeamAntiStrat,
+  TournamentPostStudy,
   PlayerInquiryReport,
   TransferOffer,
 } from '../types/game.ts';
@@ -717,6 +718,11 @@ export class CSWorldEngine {
             parsed.version = 7;
             this.world = parsed;
             this.upgradeWorldToV7(Date.now());
+          }
+          if ((parsed.version ?? 7) < 8) {
+            parsed.version = 8;
+            this.world = parsed;
+            this.upgradeWorldToV8(Date.now());
             this.ensureDivisionCyclesInitialized();
             this.saveSync(this.world);
             return this.world;
@@ -898,6 +904,114 @@ export class CSWorldEngine {
         this.spawnSingleDivisionCycle(div, now, true, true);
       }
     }
+  }
+
+  private upgradeWorldToV8(now: number) {
+    // 1. Cleanly close all stale/active tournaments & cancel unfinished matches from the previous season
+    for (const tour of Object.values(this.world.tournaments)) {
+      if (tour.status !== 'finished') {
+        tour.status = 'finished';
+        tour.finishedAt = now;
+      }
+    }
+    for (const m of Object.values(this.world.matches)) {
+      if (m.status !== 'finished') {
+        delete this.world.matches[m.id];
+      }
+    }
+
+    // 2. Start the new season NOW with all seasonal Division & VRS points reset to 0
+    const nextSeason = Math.max(2, (this.world.seasonNumber ?? 1) + 1);
+    this.world.seasonNumber = nextSeason;
+    this.world.seasonStartedAt = now;
+    this.world.seasonEndsAt = computeAlignedSeasonEndsAt(now);
+    const nextDates = computeSeasonMajorDates(this.world.seasonStartedAt, this.world.seasonEndsAt, now);
+
+    this.world.majorDirector = {
+      status: 'evaluating',
+      regionalCupsScheduledAt: nextDates.regionalCupsScheduledAt,
+      regionalCupsSpawnedSeason: null,
+      rmrScheduledAt: nextDates.rmrScheduledAt,
+      scheduledAt: nextDates.majorScheduledAt,
+      tournamentId: null,
+      rmrTournamentId: null,
+      stabilityScore: 72,
+      seasonProgressPct: 0,
+      rationale: `Temporada ${nextSeason}: Masters diário às 21:00 BRT e Copas Regionais diárias às 22:15 BRT (sem Relegation diário). RMR em ${getBrtParts(nextDates.rmrScheduledAt).label} e Major em ${getBrtParts(nextDates.majorScheduledAt).label}.`,
+      invitedTeamIds: [],
+    };
+
+    if (this.world.grandSlam) {
+      this.world.grandSlam.regionalKingSeasonCounts = {};
+    }
+
+    for (const t of Object.values(this.world.teams)) {
+      t.divisionPoints = 0;
+      t.divisionPlayed = 0;
+      t.divisionWins = 0;
+      t.divisionLosses = 0;
+      t.divisionRegWins = 0;
+      t.divisionOtWins = 0;
+      t.divisionOtLosses = 0;
+      t.divisionRoundsWon = 0;
+      t.divisionRoundsLost = 0;
+      t.weeklyMatchesPlayed = 0;
+      t.weeklyWins = 0;
+      t.vrsPoints = 0;
+      t.vrsDelta = 0;
+      t.vrsHistory = [0];
+      t.lastTournamentReview = null;
+    }
+    this.recomputeVrsRanks();
+
+    // 3. Clear old daily cup keys & launch fresh Division 1-5 cycles immediately
+    this.world.lastDailyCupDateKey = {};
+    this.ensureDivisionCyclesInitialized();
+    for (let div = 1; div <= 5; div++) {
+      this.world.divisionCycles![div].cycleNumber += 1;
+      this.world.divisionCycles![div].nextCycleAt = null;
+      this.spawnSingleDivisionCycle(div, now, true, true);
+    }
+
+    // 4. Close stale sub-90 auctions from the previous season and open a fresh 5-role 90+ OVR opening superstar auction pack
+    for (const oldAuc of this.world.auctions ?? []) {
+      if (oldAuc.status === 'active' && oldAuc.player.overall < 90) {
+        if (oldAuc.highestBidderTeamId && this.world.teams[oldAuc.highestBidderTeamId]) {
+          this.world.teams[oldAuc.highestBidderTeamId].cash += oldAuc.currentBid;
+        }
+        oldAuc.status = 'closed';
+      }
+    }
+    this.spawnPostTournamentSuperstarAuctions(
+      {
+        id: `season_${nextSeason}_open`,
+        name: `Abertura Temporada ${nextSeason}`,
+        tier: 'Masters',
+        format: 'Knockout',
+        matchFormat: 'MD3',
+        status: 'finished',
+        maxTeams: 16,
+        prizePool: 0,
+        scheduledAt: now,
+        startedAt: now,
+        finishedAt: now,
+        participantIds: [],
+        swissTable: [],
+        swissRound: 0,
+        brackets: [],
+        winnerId: null,
+        description: `Leilão de abertura da Temporada ${nextSeason} com 5 estrelas 90+ OVR.`,
+      },
+      now
+    );
+
+    this.pushNews(
+      'TEMPORADA',
+      `TEMPORADA ${nextSeason} INICIADA! Pontos das Divisões e Ranking VRS zerados`,
+      `Novo calendário ativo: Masters todo dia às 21:00 BRT e Copas Regionais todo dia às 22:15 BRT (sem Relegation diário), mantendo RMR e Major nas datas oficiais. Leilão de abertura com 5 craques 90+ OVR (1 de cada posição) já aberto!`,
+      [],
+      now
+    );
   }
 
   private ensureDivisionCyclesInitialized() {
@@ -1768,7 +1882,7 @@ export class CSWorldEngine {
     this.seedPriorSeasonHistories(teams, now);
 
     const world: PersistentWorld = {
-      version: 7,
+      version: 8,
       lastTickAt: now,
       lastMarketTickAt: now,
       lastScheduleCheckAt: now,
@@ -2481,6 +2595,13 @@ export class CSWorldEngine {
           ? Math.min(4.8, (team.activeAntiStrat?.edgePct ?? 4.0) * 0.72)
           : 0;
 
+      // Post-Tournament Study & Tactical Adaptation Bonus (stronger for clubs rebounding from a poor previous tournament!)
+      const review = team.lastTournamentReview;
+      const postStudyBonus =
+        review && review.tournamentId !== match.tournamentId
+          ? review.tacticalEdgePct + (review.mapToImprove === mapState.mapName ? 1.0 : 0)
+          : 0;
+
       // Bombsite Duos Chemistry Bonus
       const duoBonus = getTeamActiveDuosBonusPct(team, new Set(starters.map((p) => p.id)));
 
@@ -2501,6 +2622,7 @@ export class CSWorldEngine {
           stratBonus +
           timeoutBonus +
           antiStratBonus +
+          postStudyBonus +
           duoBonus) *
         this.buyMultiplier(buy)
       );
@@ -4618,7 +4740,232 @@ export class CSWorldEngine {
         prizeWon: info.prize,
         finishedAt: now,
       });
+
+      if (distributeRunnerUpPrizes) {
+        this.studyTeamTournamentTrajectory(team, tour, info.placement, totalTeams, now);
+      }
     }
+
+    // Spawn 5 fresh 90+ OVR superstar auctions (1 of each role: IGL, AWPer, Entry, Rifler, Lurker) at the end of every finished tournament!
+    if (distributeRunnerUpPrizes) {
+      this.spawnPostTournamentSuperstarAuctions(tour, now);
+    }
+  }
+
+  private studyTeamTournamentTrajectory(
+    team: Team,
+    tour: Tournament,
+    placement: number,
+    totalTeams: number,
+    now: number
+  ) {
+    const tourMatches = Object.values(this.world.matches).filter(
+      (m) =>
+        m.tournamentId === tour.id &&
+        m.status === 'finished' &&
+        (m.teamAId === team.id || m.teamBId === team.id)
+    );
+    let wins = 0;
+    let losses = 0;
+    const mapLosses: Partial<Record<CSMap, number>> = {};
+    for (const m of tourMatches) {
+      const won = m.winnerId === team.id;
+      if (won) wins += 1;
+      else losses += 1;
+      for (const mp of m.maps) {
+        if (mp.status === 'finished' && mp.winnerId && mp.winnerId !== team.id) {
+          mapLosses[mp.mapName] = (mapLosses[mp.mapName] ?? 0) + 1;
+        }
+      }
+    }
+
+    const worstMapFromLosses = (Object.entries(mapLosses) as [CSMap, number][]).sort(
+      (a, b) => b[1] - a[1]
+    )[0]?.[0];
+    const lowestMasteryMap = [...OFFICIAL_MAPS].sort(
+      (a, b) => (team.mapMastery[a] ?? 65) - (team.mapMastery[b] ?? 65)
+    )[0];
+    const mapToImprove: CSMap = worstMapFromLosses ?? lowestMasteryMap ?? 'Mirage';
+
+    const starters = Object.values(this.world.players).filter(
+      (p) => p.teamId === team.id && p.isStarter
+    );
+    const weakestStarter = [...starters].sort((a, b) => {
+      const avgA =
+        a.recentRatings.length > 0
+          ? a.recentRatings.reduce((s, r) => s + r, 0) / a.recentRatings.length
+          : a.overall / 80;
+      const avgB =
+        b.recentRatings.length > 0
+          ? b.recentRatings.reduce((s, r) => s + r, 0) / b.recentRatings.length
+          : b.overall / 80;
+      return avgA - avgB || a.overall - b.overall;
+    })[0];
+    const weakestRole: PlayerRole | null = weakestStarter?.role ?? null;
+
+    const ratio = placement / Math.max(2, totalTeams);
+    let grade: TournamentPostStudy['grade'];
+    let tacticalEdgePct: number;
+    let focusLesson: string;
+
+    if (placement <= 2 || ratio <= 0.2) {
+      grade = 'Excelente';
+      tacticalEdgePct = 1.4;
+      focusLesson = `Campanha forte (${placement}º/${totalTeams}, ${wins}V-${losses}D). Manteve a base tática e ajustou detalhes em ${mapToImprove}.`;
+    } else if (ratio <= 0.48) {
+      grade = 'Sólido';
+      tacticalEdgePct = 2.0;
+      focusLesson = `Desempenho consistente (${placement}º/${totalTeams}, ${wins}V-${losses}D). Estudou rotações de meio de round e fortaleceu ${mapToImprove}.`;
+    } else if (ratio <= 0.72) {
+      grade = 'Abaixo';
+      tacticalEdgePct = 3.2;
+      focusLesson = `Campanha abaixo do esperado (${placement}º/${totalTeams}, ${wins}V-${losses}D). Demo review focado em ${mapToImprove}${weakestRole ? ` e suporte à função ${weakestRole}` : ''}.`;
+    } else {
+      grade = 'Crítico';
+      tacticalEdgePct = 4.2;
+      focusLesson = `Revisão profunda pós-eliminação (${placement}º/${totalTeams}, ${wins}V-${losses}D). Reformulou postura CT/TR, protocolo de veto e foco total em ${mapToImprove}${weakestRole ? ` + reforço para ${weakestRole}` : ''}.`;
+    }
+
+    team.lastTournamentReview = {
+      tournamentId: tour.id,
+      tournamentName: tour.name,
+      tier: tour.tier,
+      placement,
+      totalTeams,
+      wins,
+      losses,
+      grade,
+      focusLesson,
+      weakestRole,
+      mapToImprove,
+      tacticalEdgePct,
+      studiedAt: now,
+    };
+
+    const wentPoorly = grade === 'Crítico' || grade === 'Abaixo';
+
+    // Clubs that went poorly apply immediate tactical corrections & demo-study map mastery boost for the next championship
+    if (wentPoorly) {
+      team.mapMastery[mapToImprove] = clamp((team.mapMastery[mapToImprove] ?? 65) + 2, 40, 99);
+    }
+
+    const canAutoAdaptTactics =
+      !team.isHuman ||
+      (this.isHumanTeamOffline(team, now) && this.getEffectiveAutopilotSettings(team).autoLineupAndTactics);
+
+    if (canAutoAdaptTactics && wentPoorly) {
+      const altStyles = TACTICAL_STYLES.filter((s) => s !== team.tactics.style);
+      if (altStyles.length > 0) team.tactics.style = pick(altStyles);
+      const altCt = CT_FOCUSES.filter((c) => c !== team.tactics.ctFocus);
+      if (altCt.length > 0) team.tactics.ctFocus = pick(altCt);
+      const altTr = TR_FOCUSES.filter((tr) => tr !== team.tactics.trFocus);
+      if (altTr.length > 0) team.tactics.trFocus = pick(altTr);
+      team.tactics.preMatchStance = pick(PRE_MATCH_STANCES);
+      team.tactics.aggression = clamp(
+        team.tactics.aggression >= 60 ? randInt(35, 55) : randInt(58, 78),
+        25,
+        85
+      );
+      team.tactics.mapFocus = mapToImprove;
+      team.tactics.trainingFocus = grade === 'Crítico' ? 'Noção & Demo Review' : 'Utilitários & Execuções';
+      const sortedMaps = [...OFFICIAL_MAPS].sort(
+        (a, b) => (team.mapMastery[b] ?? 65) - (team.mapMastery[a] ?? 65)
+      );
+      team.tactics.vetoPickPriority = sortedMaps[0];
+      team.tactics.vetoBanPriority = sortedMaps[sortedMaps.length - 1];
+    }
+
+    if (team.isHuman && wentPoorly) {
+      this.pushTeamNotification(
+        team.id,
+        {
+          category: 'club',
+          title: `Estudo Pós-Torneio (${grade}): ${tour.name}`,
+          body: `${focusLesson} Bônus de adaptação (+${tacticalEdgePct.toFixed(1)}%) pronto para o próximo campeonato!`,
+          actionTab: 'team',
+        },
+        now
+      );
+    }
+  }
+
+  private spawnPostTournamentSuperstarAuctions(tour: Tournament, now: number) {
+    if (!this.world.auctions) this.world.auctions = [];
+
+    // Avoid duplicate 5-role burst if another tournament finished within the last 90 seconds
+    const recent90Burst = this.world.auctions.filter(
+      (a) => a.status === 'active' && a.player.overall >= 90 && now - a.startedAt < 90_000
+    );
+    if (recent90Burst.length >= 5) return;
+
+    // Keep all active auctions with user/AI bids intact; retire old unbid active auctions if we'd exceed 10 active slots
+    const activeWithBids = this.world.auctions.filter(
+      (a) => a.status === 'active' && a.endsAt > now && a.bidCount > 0
+    );
+    const activeNoBids = this.world.auctions
+      .filter((a) => a.status === 'active' && a.endsAt > now && a.bidCount === 0)
+      .sort((a, b) => b.startedAt - a.startedAt)
+      .slice(0, 3);
+    const closed = this.world.auctions
+      .filter((a) => a.status !== 'active' || a.endsAt <= now)
+      .sort((a, b) => b.endsAt - a.endsAt)
+      .slice(0, 6);
+
+    const spawnedNames: string[] = [];
+    const newAuctions: PlayerAuction[] = [];
+    const coreRoles: PlayerRole[] = ['IGL', 'AWPer', 'Entry', 'Rifler', 'Lurker'];
+
+    for (const role of coreRoles) {
+      const targetOvr = randInt(90, 94);
+      const star = createPlayer({
+        baseOvr: targetOvr,
+        role,
+        teamId: null,
+        isStarter: false,
+        isWonderkid: Math.random() < 0.25,
+        age: randInt(19, 25),
+      });
+      // Guarantee OVR is strictly 90+ for every single post-tournament auction superstar
+      while (star.overall < 90) {
+        star.attributes.aim = Math.min(99, star.attributes.aim + 2);
+        star.attributes.reflex = Math.min(99, star.attributes.reflex + 2);
+        star.attributes.gameSense = Math.min(99, star.attributes.gameSense + 2);
+        star.attributes.utility = Math.min(99, star.attributes.utility + 1);
+        star.attributes.clutch = Math.min(99, star.attributes.clutch + 1);
+        star.overall = computeOverall(star.attributes);
+      }
+      refreshPlayerValuation(star);
+      star.gear = createDefaultGear(92);
+
+      const startBid = Math.max(
+        650_000,
+        Math.round((star.marketValue * 0.7) / 10000) * 10000
+      );
+      const auc: PlayerAuction = {
+        id: uid('auc'),
+        player: star,
+        currentBid: startBid,
+        minNextBid: startBid,
+        highestBidderTeamId: null,
+        highestBidderTag: null,
+        startedAt: now,
+        endsAt: now + randInt(20, 30) * 60 * 1000,
+        status: 'active',
+        bidCount: 0,
+      };
+      newAuctions.push(auc);
+      spawnedNames.push(`${star.nickname} (${role} · ${star.overall})`);
+    }
+
+    this.world.auctions = [...newAuctions, ...activeWithBids, ...activeNoBids, ...closed];
+    this.pushNews(
+      'MERCADO',
+      `LEILÃO 90+ PÓS-${tour.name.toUpperCase()}: 5 craques (1 por posição) entraram no martelo!`,
+      `Novos astros disponíveis no leilão: ${spawnedNames.join(' · ')}.`,
+      [],
+      now
+    );
+    this.dirty = true;
   }
 
   private crownTournamentChampion(tour: Tournament, winnerId: string, now: number) {
@@ -6797,7 +7144,15 @@ export class CSWorldEngine {
           const roster = winnerTeam
             ? Object.values(this.world.players).filter((p) => p.teamId === winnerTeam.id)
             : [];
-          if (winnerTeam && winnerTeam.cash >= auc.currentBid && roster.length < MAX_ROSTER_SIZE) {
+          const sameRoleOnWinner = roster.filter((p) => p.role === auc.player.role && !p.isStandIn);
+          const canAutoMakeRoom =
+            sameRoleOnWinner.length >= 2 &&
+            sameRoleOnWinner.some((p) => !p.loanedFromTeamId && p.overall < auc.player.overall);
+          if (
+            winnerTeam &&
+            winnerTeam.cash >= auc.currentBid &&
+            (roster.length < MAX_ROSTER_SIZE || canAutoMakeRoom)
+          ) {
             winnerTeam.cash -= auc.currentBid;
             auc.player.teamId = winnerTeam.id;
             auc.player.morale = clamp(auc.player.morale + 10, 0, 100);
@@ -7401,25 +7756,8 @@ export class CSWorldEngine {
   private runTournamentSchedulerAndDirector(now: number) {
     const brt = getBrtParts(now);
 
-    // 1a. Daily Step-by-Step Relegation Playoffs (Acesso & Rebaixamento) — 1x per day at 19:30 BRT
-    const relegationKey = `1930:Relegation`;
-    if (
-      brt.hour === 19 &&
-      brt.minute >= 30 &&
-      this.world.lastDailyCupDateKey[relegationKey] !== brt.dateKey
-    ) {
-      this.world.lastDailyCupDateKey[relegationKey] = brt.dateKey;
-      const majorLiveOrSoon = Object.values(this.world.tournaments).some(
-        (t) =>
-          t.tier === 'Major' &&
-          (t.status === 'live' || (t.status === 'upcoming' && t.scheduledAt - now <= 2 * 60 * 60 * 1000))
-      );
-      if (!majorLiveOrSoon) {
-        this.spawnDailyRelegationPlayoffs(now + 2 * 60 * 1000, false, now);
-        this.dirty = true;
-      }
-    }
-
+    // Daily schedule: ONLY Daily Masters (21:00 BRT) and Daily Regional Cups (22:15 BRT) — NO daily Relegation!
+    // Promotion & Relegation happen at the end of each 7-day season; RMR (Day 5) & Major (Day 6) remain on their fixed days.
     const isRmrOrMajorDay = isRmrOrMajorDayKey(
       brt.dateKey,
       this.world.majorDirector.rmrScheduledAt,
@@ -7833,33 +8171,22 @@ export class CSWorldEngine {
         this.dirty = true;
       }
 
-      // Proactive AI HQ Building Upgrade (any division with excess cash, not just promoted!)
-      if (Math.random() < (isAmbitious ? 0.65 : 0.45)) {
-        actor.hq = actor.hq ?? createDefaultHQ(actor.division, false);
-        const affordableBuildings = HQ_BUILDINGS_CATALOG.filter((spec) => {
-          const lvl = actor.hq?.[spec.key] ?? 0;
-          if (lvl >= spec.maxLevel) return false;
-          const cost = Math.round(spec.baseCost * Math.pow(spec.costMultiplier, lvl));
-          return actor.cash >= cost + 75_000;
-        }).sort((a, b) => (actor.hq?.[a.key] ?? 0) - (actor.hq?.[b.key] ?? 0));
-        const spec = affordableBuildings[0];
-        if (spec) {
-          const lvl = actor.hq[spec.key] ?? 0;
-          const cost = Math.round(spec.baseCost * Math.pow(spec.costMultiplier, lvl));
-          actor.cash -= cost;
-          actor.hq[spec.key] = lvl + 1;
-          this.dirty = true;
-        }
+      // Proactive AI HQ Building Upgrades — push buildings all the way to MAX LEVEL whenever cash allows!
+      const hqReserve = isAmbitious ? 55_000 : 70_000;
+      const hqBudgetSteps = actor.cash >= 600_000 ? 2 : 1;
+      if (Math.random() < (isAmbitious ? 0.88 : 0.68)) {
+        const upgradedHq = this.upgradeTeamHqTowardsMax(actor, hqReserve, hqBudgetSteps);
+        if (upgradedHq.length > 0) this.dirty = true;
       }
 
       // Proactive AI Staff Upgrade
-      if (Math.random() < (isAmbitious ? 0.5 : 0.3)) {
+      if (Math.random() < (isAmbitious ? 0.6 : 0.38)) {
         actor.staff = actor.staff ?? createDefaultStaff(actor.division, false);
         const roles: (keyof TeamStaff)[] = ['coachLevel', 'analystLevel', 'psychologistLevel'];
-        const roleKey = pick(roles);
+        const roleKey = roles.find((rk) => (actor.staff?.[rk] ?? 0) < 3) ?? pick(roles);
         if (actor.staff[roleKey] < 3) {
           const cost = STAFF_LEVEL_COSTS[actor.staff[roleKey]] ?? STAFF_LEVEL_COSTS[2];
-          if (actor.cash >= cost + 80_000) {
+          if (actor.cash >= cost + 65_000) {
             actor.cash -= cost;
             actor.staff[roleKey] += 1;
             this.dirty = true;
@@ -7867,32 +8194,11 @@ export class CSWorldEngine {
         }
       }
 
-      // AI Starter Peripheral Upgrade
-      if (Math.random() < (isAmbitious ? 0.5 : 0.32)) {
-        const starters = Object.values(this.world.players).filter(
-          (p) => p.teamId === actor.id && p.isStarter
-        );
-        if (starters.length > 0) {
-          const pl = pick(starters);
-          pl.gear = pl.gear ?? createDefaultGear(pl.overall);
-          const candidateSpec = pick(PERIPHERAL_CATALOG.filter((s) => s.tier >= 2 && !s.crateOnly));
-          if (actor.cash >= candidateSpec.price * (isAmbitious ? 1.5 : 2.1)) {
-            const slotKey =
-              candidateSpec.slot === 'mouse'
-                ? 'mouseId'
-                : candidateSpec.slot === 'keyboard'
-                ? 'keyboardId'
-                : candidateSpec.slot === 'headset'
-                ? 'headsetId'
-                : 'monitorId';
-            const currentSpec = PERIPHERAL_CATALOG.find((s) => s.id === pl.gear![slotKey]);
-            if (!currentSpec || currentSpec.tier < candidateSpec.tier) {
-              actor.cash -= candidateSpec.price;
-              pl.gear[slotKey] = candidateSpec.id;
-              this.dirty = true;
-            }
-          }
-        }
+      // Proactive AI Starter & Rotation Peripheral Upgrades (prioritizes weakest role from post-tournament study!)
+      if (Math.random() < (isAmbitious ? 0.8 : 0.65)) {
+        const gearSteps = actor.cash >= 450_000 ? 2 : 1;
+        const upgradedGear = this.upgradeTeamPeripheralsSmart(actor, 40_000, gearSteps);
+        if (upgradedGear.length > 0) this.dirty = true;
       }
     }
 
@@ -7924,6 +8230,11 @@ export class CSWorldEngine {
           !this.getRosterLockStatus(p.teamId, now).locked
       );
       const marketPool = [...freeAgents, ...listedPlayers];
+      const priorityWeakRole =
+        buyer.lastTournamentReview &&
+        (buyer.lastTournamentReview.grade === 'Crítico' || buyer.lastTournamentReview.grade === 'Abaixo')
+          ? buyer.lastTournamentReview.weakestRole
+          : null;
       const target = marketPool
         .filter((p) => {
           const price = p.teamId ? p.askingPrice : p.marketValue;
@@ -7933,9 +8244,13 @@ export class CSWorldEngine {
             if (sellerCount <= 5) return false;
           }
           if (!this.doesTeamNeedPlayerRole(buyer.id, p, 2)) return false;
-          return p.overall >= minOvr || Boolean(p.isWonderkid);
+          return p.overall >= minOvr || Boolean(p.isWonderkid) || (priorityWeakRole !== null && p.role === priorityWeakRole && p.overall >= minOvr - 3);
         })
-        .sort((a, b) => Number(Boolean(b.isWonderkid)) * 4 + b.overall - (Number(Boolean(a.isWonderkid)) * 4 + a.overall))[0];
+        .sort((a, b) => {
+          const scoreA = Number(Boolean(a.isWonderkid)) * 4 + a.overall + (priorityWeakRole === a.role ? 5 : 0);
+          const scoreB = Number(Boolean(b.isWonderkid)) * 4 + b.overall + (priorityWeakRole === b.role ? 5 : 0);
+          return scoreB - scoreA;
+        })[0];
 
       if (target) {
         const price = target.teamId ? target.askingPrice : target.marketValue;
@@ -8027,6 +8342,15 @@ export class CSWorldEngine {
             this.dirty = true;
             return;
           }
+        }
+      }
+
+      // 3b-bis. If buyer couldn't afford a signing this cycle, invest available cash into Pro Peripherals & HQ buildings!
+      if (buyer.cash >= 95_000) {
+        const gearUp = this.upgradeTeamPeripheralsSmart(buyer, 30_000, 1);
+        const hqUp = gearUp.length === 0 ? this.upgradeTeamHqTowardsMax(buyer, 55_000, 1) : [];
+        if (gearUp.length > 0 || hqUp.length > 0) {
+          this.dirty = true;
         }
       }
     }
@@ -8263,20 +8587,11 @@ export class CSWorldEngine {
           }
         }
 
-        // Upgrade cheapest affordable HQ building when cash has strong surplus
-        team.hq = team.hq ?? createDefaultHQ(team.division, true);
-        const hqSpec = HQ_BUILDINGS_CATALOG.filter((spec) => {
-          const lvl = team.hq?.[spec.key] ?? 0;
-          if (lvl >= spec.maxLevel) return false;
-          const cost = Math.round(spec.baseCost * Math.pow(spec.costMultiplier, lvl));
-          return team.cash >= cost + 95_000;
-        }).sort((a, b) => (team.hq?.[a.key] ?? 0) - (team.hq?.[b.key] ?? 0))[0];
-        if (hqSpec) {
-          const lvl = team.hq[hqSpec.key] ?? 0;
-          const cost = Math.round(hqSpec.baseCost * Math.pow(hqSpec.costMultiplier, lvl));
-          team.cash -= cost;
-          team.hq[hqSpec.key] = lvl + 1;
-          actions.push(`Evoluiu ${hqSpec.name} para Nv.${lvl + 1}`);
+        // Push HQ buildings all the way toward max level (Nv. 5) when cash allows
+        const hqSteps = team.cash >= 650_000 ? 2 : 1;
+        const upgradedHq = this.upgradeTeamHqTowardsMax(team, 85_000, hqSteps);
+        if (upgradedHq.length > 0) {
+          actions.push(`Evoluiu CT: ${upgradedHq.join(', ')}`);
         } else {
           // Otherwise try Staff upgrade
           team.staff = team.staff ?? createDefaultStaff(team.division, true);
@@ -8284,7 +8599,7 @@ export class CSWorldEngine {
           const staffRole = staffRoles.find((rk) => {
             const lvl = team.staff?.[rk] ?? 0;
             const cost = STAFF_LEVEL_COSTS[lvl] ?? STAFF_LEVEL_COSTS[2];
-            return lvl < 3 && team.cash >= cost + 110_000;
+            return lvl < 3 && team.cash >= cost + 100_000;
           });
           if (staffRole) {
             const lvl = team.staff[staffRole] ?? 0;
@@ -8293,6 +8608,13 @@ export class CSWorldEngine {
             team.staff[staffRole] = lvl + 1;
             actions.push(`Evoluiu Staff (${staffRole}) para Nv.${lvl + 1}`);
           }
+        }
+
+        // Also equip Pro Peripherals for players (especially when cash isn't enough for a big signing)
+        const gearSteps = team.cash >= 350_000 ? 2 : 1;
+        const upgradedGear = this.upgradeTeamPeripheralsSmart(team, 55_000, gearSteps);
+        if (upgradedGear.length > 0) {
+          actions.push(`Periféricos Pro: ${upgradedGear.join(', ')}`);
         }
       }
 
@@ -8313,6 +8635,85 @@ export class CSWorldEngine {
         this.dirty = true;
       }
     }
+  }
+
+  private upgradeTeamHqTowardsMax(team: Team, reserveCash: number, maxUpgrades = 1): string[] {
+    team.hq = team.hq ?? createDefaultHQ(team.division, team.isHuman);
+    const logs: string[] = [];
+    for (let step = 0; step < maxUpgrades; step++) {
+      const affordable = HQ_BUILDINGS_CATALOG.filter((spec) => {
+        const lvl = team.hq?.[spec.key] ?? 0;
+        if (lvl >= spec.maxLevel) return false;
+        const cost = Math.round(spec.baseCost * Math.pow(spec.costMultiplier, lvl));
+        return team.cash >= cost + reserveCash;
+      }).sort((a, b) => {
+        const la = team.hq?.[a.key] ?? 0;
+        const lb = team.hq?.[b.key] ?? 0;
+        if (la !== lb) return la - lb;
+        const ca = Math.round(a.baseCost * Math.pow(a.costMultiplier, la));
+        const cb = Math.round(b.baseCost * Math.pow(b.costMultiplier, lb));
+        return ca - cb;
+      });
+      const spec = affordable[0];
+      if (!spec) break;
+      const lvl = team.hq[spec.key] ?? 0;
+      const cost = Math.round(spec.baseCost * Math.pow(spec.costMultiplier, lvl));
+      team.cash -= cost;
+      team.hq[spec.key] = lvl + 1;
+      logs.push(`Evoluiu ${spec.name} para Nv.${lvl + 1}${lvl + 1 >= spec.maxLevel ? ' (MÁX)' : ''}`);
+    }
+    return logs;
+  }
+
+  private upgradeTeamPeripheralsSmart(team: Team, reserveCash: number, maxUpgrades = 1): string[] {
+    const squad = Object.values(this.world.players)
+      .filter((p) => p.teamId === team.id && !p.isStandIn)
+      .sort((a, b) => {
+        const weakRole = team.lastTournamentReview?.weakestRole;
+        const aWeak = weakRole && a.role === weakRole ? 1 : 0;
+        const bWeak = weakRole && b.role === weakRole ? 1 : 0;
+        return Number(b.isStarter) - Number(a.isStarter) || bWeak - aWeak || b.overall - a.overall;
+      });
+    const directSpecs = PERIPHERAL_CATALOG.filter((s) => s.tier >= 2 && !s.crateOnly).sort(
+      (a, b) => b.tier - a.tier
+    );
+    const logs: string[] = [];
+
+    for (let step = 0; step < maxUpgrades; step++) {
+      let bought = false;
+      for (const pl of squad) {
+        pl.gear = pl.gear ?? createDefaultGear(pl.overall);
+        const slots: { slot: 'mouse' | 'keyboard' | 'headset' | 'monitor'; key: keyof PlayerGear }[] = [
+          { slot: 'mouse', key: 'mouseId' },
+          { slot: 'monitor', key: 'monitorId' },
+          { slot: 'keyboard', key: 'keyboardId' },
+          { slot: 'headset', key: 'headsetId' },
+        ];
+        // Pick the lowest-tier gear slot on this player first
+        slots.sort((s1, s2) => {
+          const t1 = PERIPHERAL_CATALOG.find((x) => x.id === pl.gear![s1.key])?.tier ?? 0;
+          const t2 = PERIPHERAL_CATALOG.find((x) => x.id === pl.gear![s2.key])?.tier ?? 0;
+          return t1 - t2;
+        });
+
+        for (const s of slots) {
+          const curTier = PERIPHERAL_CATALOG.find((x) => x.id === pl.gear![s.key])?.tier ?? 0;
+          const bestAffordable = directSpecs.find(
+            (spec) => spec.slot === s.slot && spec.tier > curTier && team.cash >= spec.price + reserveCash
+          );
+          if (bestAffordable) {
+            team.cash -= bestAffordable.price;
+            pl.gear[s.key] = bestAffordable.id;
+            logs.push(`Comprou ${bestAffordable.name} p/ ${pl.nickname}`);
+            bought = true;
+            break;
+          }
+        }
+        if (bought) break;
+      }
+      if (!bought) break;
+    }
+    return logs;
   }
 
   private rolloverWeeklySeason(now: number) {
@@ -8834,7 +9235,7 @@ export class CSWorldEngine {
       circuitCycleNumber: this.world.circuitCycleNumber ?? 1,
       nextCircuitCycleAt: this.world.nextCircuitCycleAt ?? null,
       divisionCycles: this.getPublicDivisionCycles(),
-      nextRelegationAt: getNextRelegationTimestamp(now),
+      nextRelegationAt: undefined,
       nextMastersAt: getNextMastersTimestamp(
         now,
         this.world.majorDirector.rmrScheduledAt,

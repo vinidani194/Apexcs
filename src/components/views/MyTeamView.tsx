@@ -781,6 +781,63 @@ export const MyTeamView: React.FC<MyTeamViewProps> = ({
 
       {subTab === 'tactics' && (
         <div className="space-y-6">
+          {myTeam.lastTournamentReview && (
+            <div className="bg-[#121722] border border-slate-800 rounded-lg p-5 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div className="flex items-center gap-2.5">
+                  <Sparkles className="w-4 h-4 text-amber-400 shrink-0" />
+                  <h2 className="text-base font-display font-bold text-white">
+                    Estudo Pós-Torneio · {myTeam.lastTournamentReview.tournamentName}
+                  </h2>
+                  <span
+                    className={`text-[11px] font-mono font-semibold px-2 py-0.5 rounded border whitespace-nowrap shrink-0 ${
+                      myTeam.lastTournamentReview.grade === 'Crítico'
+                        ? 'bg-rose-500/10 text-rose-400 border-rose-500/30'
+                        : myTeam.lastTournamentReview.grade === 'Abaixo'
+                        ? 'bg-amber-500/10 text-amber-400 border-amber-500/30'
+                        : myTeam.lastTournamentReview.grade === 'Excelente'
+                        ? 'bg-emerald-500/10 text-emerald-400 border-emerald-500/30'
+                        : 'bg-sky-500/10 text-sky-400 border-sky-500/30'
+                    }`}
+                  >
+                    Campanha: {myTeam.lastTournamentReview.grade}
+                  </span>
+                </div>
+                <div className="text-xs font-mono text-emerald-400 font-semibold tabular-nums whitespace-nowrap shrink-0">
+                  +{myTeam.lastTournamentReview.tacticalEdgePct.toFixed(1)}% poder tático no próximo campeonato
+                </div>
+              </div>
+              <p className="text-xs text-slate-300 leading-relaxed">
+                {myTeam.lastTournamentReview.focusLesson}
+              </p>
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 pt-1 text-xs font-mono tabular-nums">
+                <div className="bg-[#0B0E14] border border-slate-800 rounded px-3 py-2">
+                  <div className="text-[10px] text-slate-500 uppercase">Campanha</div>
+                  <div className="text-white font-semibold">
+                    {myTeam.lastTournamentReview.wins}V - {myTeam.lastTournamentReview.losses}D
+                  </div>
+                </div>
+                <div className="bg-[#0B0E14] border border-slate-800 rounded px-3 py-2">
+                  <div className="text-[10px] text-slate-500 uppercase">Mapa Estudado</div>
+                  <div className="text-amber-400 font-semibold">
+                    {myTeam.lastTournamentReview.mapToImprove} (+1.0% extra)
+                  </div>
+                </div>
+                <div className="bg-[#0B0E14] border border-slate-800 rounded px-3 py-2">
+                  <div className="text-[10px] text-slate-500 uppercase">Função Prioritária</div>
+                  <div className="text-sky-400 font-semibold">
+                    {myTeam.lastTournamentReview.weakestRole ?? 'Geral'}
+                  </div>
+                </div>
+                <div className="bg-[#0B0E14] border border-slate-800 rounded px-3 py-2">
+                  <div className="text-[10px] text-slate-500 uppercase">Colocação</div>
+                  <div className="text-white font-semibold">
+                    #{myTeam.lastTournamentReview.placement}/{myTeam.lastTournamentReview.totalTeams} ({myTeam.lastTournamentReview.tier})
+                  </div>
+                </div>
+              </div>
+            </div>
+          )}
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
             <div className="lg:col-span-6 bg-[#121722] border border-slate-800 rounded-lg p-6 space-y-4">
               <h2 className="text-2xl font-display font-bold text-white">

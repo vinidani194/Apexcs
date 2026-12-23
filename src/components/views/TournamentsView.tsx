@@ -32,7 +32,7 @@ export const TournamentsView: React.FC<TournamentsViewProps> = ({
     world.myTeamId && teamsMap[world.myTeamId] ? teamsMap[world.myTeamId].division : 1
   );
   const [selectedCupId, setSelectedCupId] = useState<string | null>(null);
-  const [cupFilter, setCupFilter] = useState<'active' | 'cycle' | 'relegation' | 'regional' | 'masters' | 'major' | 'finished'>('active');
+  const [cupFilter, setCupFilter] = useState<'active' | 'cycle' | 'regional' | 'masters' | 'major' | 'finished'>('active');
   const [feedback, setFeedback] = useState<string | null>(null);
 
   const myTeam = world.myTeamId ? teamsMap[world.myTeamId] : null;
@@ -72,7 +72,6 @@ export const TournamentsView: React.FC<TournamentsViewProps> = ({
             c.tier === 'Premier')
         );
       }
-      if (cupFilter === 'relegation') return c.tier === 'Relegation';
       if (cupFilter === 'regional') return c.tier === 'Regional';
       if (cupFilter === 'masters') return c.tier === 'Masters';
       if (cupFilter === 'major') return c.tier === 'RMR' || c.tier === 'Major';
@@ -179,7 +178,7 @@ export const TournamentsView: React.FC<TournamentsViewProps> = ({
               ))}
             </div>
             <div className="text-xs font-mono text-slate-400">
-              Zona A & B (24/7) · 8 rodadas + Playoffs Ouro & Prata · OT: 3V / 2 V-OT / 1 D-OT / 0 D · 19:30 BRT Relegation
+              Zona A & B (24/7) · 8 rodadas + Playoffs Ouro & Prata · OT: 3V / 2 V-OT / 1 D-OT / 0 D · Acesso/Queda no fim da temporada
             </div>
           </div>
 
@@ -189,7 +188,7 @@ export const TournamentsView: React.FC<TournamentsViewProps> = ({
                 Tabela Acumulada — Divisão {selectedDiv}
               </h2>
               <span className="text-[11px] font-mono text-slate-400">
-                Top 3 desafiam acesso · Bottom 3 defendem vaga no Relegation (19:30 BRT)
+                Top 3 sobem e Bottom 3 caem no encerramento da temporada (7 dias)
               </span>
             </div>
             <div className="overflow-x-auto">
@@ -275,7 +274,7 @@ export const TournamentsView: React.FC<TournamentsViewProps> = ({
                           ) : isPromote ? (
                             <span className="text-emerald-400">Acesso Div. {selectedDiv - 1}</span>
                           ) : isRelegate ? (
-                            <span className="text-rose-400">Relegation 19:30</span>
+                            <span className="text-rose-400">Zona de Queda (Fim Temp.)</span>
                           ) : pos <= 3 ? (
                             <span className="text-sky-400">Bônus Top 3</span>
                           ) : (
@@ -331,11 +330,7 @@ export const TournamentsView: React.FC<TournamentsViewProps> = ({
               <div className="text-xs font-mono text-slate-300 space-y-1.5 leading-relaxed">
                 <div>
                   <span className="text-emerald-400 font-semibold">Etapas de Divisão (24/7):</span>{' '}
-                  16 clubes por divisão em Zona A (8) + Zona B (8) · 7 rodadas intra-zona + Rodada 8 Clássicos Interzonais com OT (3V / 2 V-OT / 1 D-OT / 0 D) + Playoffs paralelos Chave Ouro (Top 4 · Final MD3) & Chave Prata (Sobrevivência) · Ninguém fica parado!
-                </div>
-                <div>
-                  <span className="text-violet-400 font-semibold">19:30 BRT (Diário) · Relegation:</span>{' '}
-                  Top 3 do dia vs Bottom 3 da divisão acima (Div 5↔4, 4↔3, 3↔2 e 2↔1) · Suíça 6 clubes 2V/2D · Acesso imediato + Bônus em caixa.
+                  16 clubes por divisão em Zona A (8) + Zona B (8) · 7 rodadas intra-zona + Rodada 8 Clássicos Interzonais com OT (3V / 2 V-OT / 1 D-OT / 0 D) + Playoffs paralelos Chave Ouro (Top 4 · Final MD3) & Chave Prata (Sobrevivência) · Acesso e rebaixamento definidos na tabela acumulada ao fim da temporada!
                 </div>
                 <div>
                   <span className="text-amber-400 font-semibold">21:00 BRT (Diário) · Masters:</span>{' '}
@@ -361,7 +356,6 @@ export const TournamentsView: React.FC<TournamentsViewProps> = ({
                 [
                   ['active', t('tour.filterActive')],
                   ['cycle', t('tour.filterCycle')],
-                  ['relegation', 'Relegation'],
                   ['regional', 'Regionais'],
                   ['masters', t('tour.filterMasters')],
                   ['major', t('tour.filterMajor')],

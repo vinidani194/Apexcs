@@ -809,8 +809,25 @@ export interface Team {
   lastSeenOnlineAt?: number;
   offlineAutopilot?: OfflineAutopilotSettings;
   activeAntiStrat?: TeamAntiStrat | null;
+  lastTournamentReview?: TournamentPostStudy | null;
   duos?: BombsiteDuo[];
   ambassadors?: TeamAmbassador[];
+}
+
+export interface TournamentPostStudy {
+  tournamentId: string;
+  tournamentName: string;
+  tier: TournamentTier;
+  placement: number;
+  totalTeams: number;
+  wins: number;
+  losses: number;
+  grade: 'Crítico' | 'Abaixo' | 'Sólido' | 'Excelente';
+  focusLesson: string;
+  weakestRole: PlayerRole | null;
+  mapToImprove: CSMap | null;
+  tacticalEdgePct: number;
+  studiedAt: number;
 }
 
 export interface OfflineAutopilotSettings {

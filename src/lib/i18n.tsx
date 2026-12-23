@@ -136,7 +136,7 @@ const MESSAGES = {
 
     // Tournaments View
     'tour.title': 'Campeonatos, Divisões & Major',
-    'tour.subtitle': '5 divisões (80 clubes em Zona A & B) · Relegation 19:30, Masters 21:00 e Copas Regionais 22:15 BRT (exceto RMR/Major).',
+    'tour.subtitle': '5 divisões (80 clubes em Zona A & B) · Masters 21:00 e Copas Regionais 22:15 BRT todo dia (exceto RMR/Major).',
     'tour.tabDivisions': '5 Divisões (Pontos Corridos)',
     'tour.tabCups': 'Copas & Major',
     'tour.tabCalendar': 'Agenda do Major & Hall da Fama',
@@ -319,7 +319,7 @@ const MESSAGES = {
     'live.preparingMap': 'Preparing economy and opening map...',
 
     'tour.title': 'Tournaments, Divisions & Major',
-    'tour.subtitle': '5 divisions (80 clubs in Zone A & B) · 19:30 Relegation, 21:00 Masters & 22:15 BRT Regional Cups (except RMR/Major).',
+    'tour.subtitle': '5 divisions (80 clubs in Zone A & B) · Daily 21:00 Masters & 22:15 BRT Regional Cups (except RMR/Major).',
     'tour.tabDivisions': '5 Divisions (League)',
     'tour.tabCups': 'Cups & Major',
     'tour.tabCalendar': 'Major Schedule & Hall of Fame',
@@ -499,7 +499,7 @@ const MESSAGES = {
     'live.preparingMap': 'Preparando economía y apertura de mapa...',
 
     'tour.title': 'Campeonatos, Divisiones y Major',
-    'tour.subtitle': '5 divisiones (80 clubes en Zona A y B) · Relegation 19:30, Masters 21:00 y Copas Regionales 22:15 BRT (salvo RMR/Major).',
+    'tour.subtitle': '5 divisiones (80 clubes en Zona A y B) · Masters 21:00 y Copas Regionales 22:15 BRT cada día (salvo RMR/Major).',
     'tour.tabDivisions': '5 Divisiones (Liga)',
     'tour.tabCups': 'Copas y Major',
     'tour.tabCalendar': 'Calendario Major y Salón de la Fama',
@@ -679,7 +679,7 @@ const MESSAGES = {
     'live.preparingMap': 'Ekonomi ve harita açılışı hazırlanıyor...',
 
     'tour.title': 'Turnuvalar, Ligler ve Major',
-    'tour.subtitle': '5 lig (80 kulüp Grup A & B) · 19:30 Relegation, 21:00 Masters ve 22:15 BRT Bölgesel Kupalar (RMR/Major günleri hariç).',
+    'tour.subtitle': '5 lig (80 kulüp Grup A & B) · Her gün 21:00 Masters ve 22:15 BRT Bölgesel Kupalar (RMR/Major günleri hariç).',
     'tour.tabDivisions': '5 Lig (Puan Durumu)',
     'tour.tabCups': 'Kupalar ve Major',
     'tour.tabCalendar': 'Major Takvimi & Onur Listesi',
