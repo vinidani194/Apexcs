@@ -638,6 +638,11 @@ export class CSWorldEngine {
   private tickTimer: NodeJS.Timeout | null = null;
   private dirty = false;
   private lastSaveAt = 0;
+  private isSaving = false;
+  private pendingSave = false;
+  private saveDebounceTimer: NodeJS.Timeout | null = null;
+  private lastPruneAt = 0;
+  private publicSnapshotCache: { ts: number; data: Record<string, unknown> } | null = null;
   private stateFile: string;
   private skipDiskWrite: boolean;
   private messageRateWindow = new Map<string, number[]>();
@@ -646,7 +651,12 @@ export class CSWorldEngine {
     this.stateFile = options?.stateFile ?? STATE_FILE;
     this.skipDiskWrite = Boolean(options?.skipDiskWrite);
     this.world = this.loadOrInitialize();
-    this.catchUpElapsed(Date.now());
+    const now = Date.now();
+    this.catchUpElapsed(now);
+    const pruned = this.pruneWorldState(now, true);
+    if (pruned && !this.skipDiskWrite) {
+      this.saveSync(this.world);
+    }
   }
 
   public startLoop() {
@@ -665,7 +675,11 @@ export class CSWorldEngine {
       clearInterval(this.tickTimer);
       this.tickTimer = null;
     }
-    this.saveNow(this.world);
+    if (this.saveDebounceTimer) {
+      clearTimeout(this.saveDebounceTimer);
+      this.saveDebounceTimer = null;
+    }
+    this.saveSync(this.world);
   }
 
   private loadOrInitialize(): PersistentWorld {
@@ -704,7 +718,7 @@ export class CSWorldEngine {
             this.world = parsed;
             this.upgradeWorldToV7(Date.now());
             this.ensureDivisionCyclesInitialized();
-            this.saveNow(this.world);
+            this.saveSync(this.world);
             return this.world;
           }
           this.world = parsed;
@@ -716,7 +730,7 @@ export class CSWorldEngine {
       console.error('Failed to load saved world state, creating fresh world:', err);
     }
     const fresh = this.bootstrapWorld(Date.now());
-    this.saveNow(fresh);
+    this.saveSync(fresh);
     return fresh;
   }
 
@@ -1394,7 +1408,8 @@ export class CSWorldEngine {
     }
   }
 
-  private saveNow(state: PersistentWorld = this.world) {
+  private saveSync(state: PersistentWorld = this.world) {
+    this.publicSnapshotCache = null;
     if (this.skipDiskWrite) {
       this.dirty = false;
       return;
@@ -1410,8 +1425,225 @@ export class CSWorldEngine {
       this.lastSaveAt = Date.now();
       this.dirty = false;
     } catch (err) {
-      console.error('Error saving world state:', err);
+      console.error('Error saving world state synchronously:', err);
     }
+  }
+
+  private saveNow(_state: PersistentWorld = this.world) {
+    this.publicSnapshotCache = null;
+    if (this.skipDiskWrite) {
+      this.dirty = false;
+      return;
+    }
+    this.dirty = true;
+    if (this.saveDebounceTimer) return;
+    const elapsed = Date.now() - this.lastSaveAt;
+    const delayMs = elapsed >= 5000 ? 350 : 2500;
+    this.saveDebounceTimer = setTimeout(() => {
+      this.saveDebounceTimer = null;
+      void this.flushSaveAsync();
+    }, delayMs);
+    this.saveDebounceTimer.unref();
+  }
+
+  private async flushSaveAsync() {
+    if (this.skipDiskWrite) {
+      this.dirty = false;
+      return;
+    }
+    if (this.isSaving) {
+      this.pendingSave = true;
+      return;
+    }
+    this.isSaving = true;
+    this.pendingSave = false;
+    try {
+      const dir = path.dirname(this.stateFile);
+      await fs.promises.mkdir(dir, { recursive: true });
+      const tmp = `${this.stateFile}.tmp`;
+      const payload = JSON.stringify(this.world);
+      await fs.promises.writeFile(tmp, payload);
+      await fs.promises.rename(tmp, this.stateFile);
+      this.lastSaveAt = Date.now();
+      this.dirty = false;
+    } catch (err) {
+      console.error('Error saving world state asynchronously:', err);
+    } finally {
+      this.isSaving = false;
+      if (this.pendingSave) {
+        this.pendingSave = false;
+        this.saveNow();
+      }
+    }
+  }
+
+  private pruneWorldState(now: number, force = false): boolean {
+    if (!force && now - this.lastPruneAt < 5 * 60 * 1000) return false;
+    this.lastPruneAt = now;
+    let changed = false;
+
+    // 1. Prune very old finished tournaments (keep all active + 12 newest finished + latest finished of each noble tier)
+    const allTours = Object.values(this.world.tournaments);
+    const finishedTours = allTours
+      .filter((t) => t.status === 'finished')
+      .sort((a, b) => (b.finishedAt ?? b.scheduledAt) - (a.finishedAt ?? a.scheduledAt));
+
+    const keepTourIds = new Set<string>();
+    for (const t of allTours) {
+      if (t.status !== 'finished') keepTourIds.add(t.id);
+    }
+    const seenNobleTiers = new Set<string>();
+    for (const t of finishedTours) {
+      if (
+        (t.tier === 'Major' ||
+          t.tier === 'RMR' ||
+          t.tier === 'Masters' ||
+          t.tier === 'Regional' ||
+          t.tier === 'Relegation') &&
+        !seenNobleTiers.has(t.tier)
+      ) {
+        seenNobleTiers.add(t.tier);
+        keepTourIds.add(t.id);
+      }
+    }
+    for (const t of finishedTours.slice(0, 12)) {
+      keepTourIds.add(t.id);
+    }
+    for (const t of finishedTours) {
+      if (!keepTourIds.has(t.id)) {
+        delete this.world.tournaments[t.id];
+        changed = true;
+      }
+    }
+
+    // 2. Collect match IDs referenced by any retained tournament so brackets never break
+    const protectedMatchIds = new Set<string>();
+    for (const t of Object.values(this.world.tournaments)) {
+      for (const br of t.brackets) {
+        for (const mid of br.matchIds) protectedMatchIds.add(mid);
+      }
+      if (t.bracketSlots) {
+        for (const sl of t.bracketSlots) {
+          if (sl.matchId) protectedMatchIds.add(sl.matchId);
+        }
+      }
+    }
+
+    // 3. Trim roundLogs on older finished matches (keep full roundLogs on 30 newest finished matches) & delete very old finished matches (> 180)
+    const finishedMatches = Object.values(this.world.matches)
+      .filter((m) => m.status === 'finished')
+      .sort((a, b) => (b.finishedAt ?? b.scheduledAt) - (a.finishedAt ?? a.scheduledAt));
+
+    finishedMatches.forEach((m, idx) => {
+      if (idx >= 30 && m.roundLogs && m.roundLogs.length > 0) {
+        m.roundLogs = [];
+        changed = true;
+      }
+      if (idx >= 180 && !protectedMatchIds.has(m.id)) {
+        delete this.world.matches[m.id];
+        changed = true;
+      }
+    });
+
+    // 4. Prune expired/old transfer offers (keep all active + 60 newest closed)
+    if (Array.isArray(this.world.transferOffers) && this.world.transferOffers.length > 0) {
+      const activeOffers: TransferOffer[] = [];
+      const closedOffers: TransferOffer[] = [];
+      for (const off of this.world.transferOffers) {
+        if ((off.status === 'pending' || off.status === 'countered') && off.expiresAt <= now) {
+          off.status = 'expired';
+          changed = true;
+        }
+        if (off.status === 'pending' || off.status === 'countered') {
+          activeOffers.push(off);
+        } else {
+          closedOffers.push(off);
+        }
+      }
+      if (closedOffers.length > 60) {
+        closedOffers.sort((a, b) => b.createdAt - a.createdAt);
+        this.world.transferOffers = [...activeOffers, ...closedOffers.slice(0, 60)];
+        changed = true;
+      }
+    }
+
+    // 5. Prune closed auctions (keep all active + 12 newest closed)
+    if (Array.isArray(this.world.auctions) && this.world.auctions.length > 20) {
+      const activeAuc = this.world.auctions.filter((a) => a.status === 'active');
+      const closedAuc = this.world.auctions
+        .filter((a) => a.status !== 'active')
+        .sort((a, b) => b.endsAt - a.endsAt)
+        .slice(0, 12);
+      if (activeAuc.length + closedAuc.length < this.world.auctions.length) {
+        this.world.auctions = [...activeAuc, ...closedAuc];
+        changed = true;
+      }
+    }
+
+    // 6. Cap news, adminLogs, directMessages, and team sub-arrays (duos, notifications, tournamentHistory)
+    if (this.world.news.length > 50) {
+      this.world.news = this.world.news.slice(0, 50);
+      changed = true;
+    }
+    if (this.world.adminLogs && this.world.adminLogs.length > 80) {
+      this.world.adminLogs = this.world.adminLogs.slice(0, 80);
+      changed = true;
+    }
+    if (this.world.directMessages && this.world.directMessages.length > 250) {
+      this.world.directMessages = this.world.directMessages
+        .sort((a, b) => b.createdAt - a.createdAt)
+        .slice(0, 250);
+      changed = true;
+    }
+
+    const rosterIdsByTeam = new Map<string, Set<string>>();
+    for (const pl of Object.values(this.world.players)) {
+      if (!pl.teamId) continue;
+      let set = rosterIdsByTeam.get(pl.teamId);
+      if (!set) {
+        set = new Set<string>();
+        rosterIdsByTeam.set(pl.teamId, set);
+      }
+      set.add(pl.id);
+    }
+
+    if (this.world.notificationsByTeam) {
+      for (const tid of Object.keys(this.world.notificationsByTeam)) {
+        const list = this.world.notificationsByTeam[tid];
+        if (Array.isArray(list) && list.length > 35) {
+          this.world.notificationsByTeam[tid] = list.slice(0, 35);
+          changed = true;
+        }
+      }
+    }
+
+    for (const team of Object.values(this.world.teams)) {
+      if (team.tournamentHistory && team.tournamentHistory.length > 40) {
+        team.tournamentHistory = team.tournamentHistory.slice(0, 40);
+        changed = true;
+      }
+      if (team.duos && team.duos.length > 20) {
+        const currentIds = rosterIdsByTeam.get(team.id) ?? new Set<string>();
+        const activeDuos = team.duos.filter(
+          (d) => currentIds.has(d.playerAId) && currentIds.has(d.playerBId)
+        );
+        const historicDuos = team.duos
+          .filter((d) => !(currentIds.has(d.playerAId) && currentIds.has(d.playerBId)))
+          .sort((a, b) => b.matchesTogether - a.matchesTogether)
+          .slice(0, 10);
+        const merged = [...activeDuos, ...historicDuos].slice(0, 30);
+        if (merged.length < team.duos.length) {
+          team.duos = merged;
+          changed = true;
+        }
+      }
+    }
+
+    if (changed) {
+      this.dirty = true;
+      this.publicSnapshotCache = null;
+    }
+    return changed;
   }
 
   private bootstrapWorld(now: number): PersistentWorld {
@@ -5733,8 +5965,11 @@ export class CSWorldEngine {
       this.rolloverWeeklySeason(now);
     }
 
-    // Periodic atomic save every 10s if dirty
-    if (this.dirty && now - this.lastSaveAt >= 10000) {
+    // 8. Periodic memory & disk hygiene every 5 minutes
+    this.pruneWorldState(now);
+
+    // Periodic non-blocking async save every 30s if dirty
+    if (this.dirty && now - this.lastSaveAt >= 30000) {
       this.saveNow();
     }
   }
@@ -8513,28 +8748,28 @@ export class CSWorldEngine {
 
   // ===================== PUBLIC READ & ACTION APIS =====================
 
-  public getSnapshot(ownerUid: string | null, isAdmin = false) {
-    const now = Date.now();
-    const myTeam = ownerUid
-      ? Object.values(this.world.teams).find((t) => t.ownerUid === ownerUid) ?? null
-      : null;
-    if (myTeam) {
-      myTeam.lastSeenOnlineAt = now;
-    }
-
+  private buildPublicSnapshotBase(now: number) {
     const allMatches = Object.values(this.world.matches);
+    const slimMatch = (m: Match, keepLatestRoundLog: boolean): Match => ({
+      ...m,
+      roundLogs: keepLatestRoundLog ? m.roundLogs.slice(0, 1) : [],
+      vetoLog: [],
+      playerStats: {},
+    });
+
     const liveMatches = allMatches
       .filter((m) => m.status === 'live')
       .sort((a, b) => (b.startedAt ?? 0) - (a.startedAt ?? 0))
-      .map((m) => ({
-        ...m,
-        roundLogs: m.roundLogs.slice(0, 2),
-      }));
+      .map((m) => slimMatch(m, true));
 
-    // Always include all matches belonging to non-division cup brackets/slots so BracketTree never misses a match
+    // Include bracket matches for active non-division cups + cups finished within the last 12h
+    const recentCupCutoff = now - 12 * 60 * 60 * 1000;
     const cupMatchIds = new Set<string>();
     for (const tour of Object.values(this.world.tournaments)) {
       if (tour.tier === 'Divisão') continue;
+      if (tour.status === 'finished' && (tour.finishedAt ?? tour.scheduledAt) < recentCupCutoff) {
+        continue;
+      }
       tour.brackets.forEach((br) => br.matchIds.forEach((id) => cupMatchIds.add(id)));
       tour.bracketSlots?.forEach((sl) => {
         if (sl.matchId) cupMatchIds.add(sl.matchId);
@@ -8544,38 +8779,50 @@ export class CSWorldEngine {
     const recentTop = allMatches
       .filter((m) => m.status === 'finished')
       .sort((a, b) => (b.finishedAt ?? 0) - (a.finishedAt ?? 0))
-      .slice(0, 80);
+      .slice(0, 60);
+    const recentTopIds = new Set(recentTop.map((r) => r.id));
     const recentExtraCup = allMatches.filter(
-      (m) => m.status === 'finished' && cupMatchIds.has(m.id) && !recentTop.some((r) => r.id === m.id)
+      (m) => m.status === 'finished' && cupMatchIds.has(m.id) && !recentTopIds.has(m.id)
     );
-    const recentMatches = [...recentTop, ...recentExtraCup].map((m) => ({
-      ...m,
-      roundLogs: m.roundLogs.slice(0, 1),
-    }));
+    const recentMatches = [...recentTop, ...recentExtraCup].map((m) => slimMatch(m, false));
 
     const upcomingTop = allMatches
       .filter((m) => m.status === 'scheduled')
       .sort((a, b) => a.scheduledAt - b.scheduledAt)
-      .slice(0, 80);
+      .slice(0, 60);
+    const upcomingTopIds = new Set(upcomingTop.map((u) => u.id));
     const upcomingExtraCup = allMatches.filter(
-      (m) => m.status === 'scheduled' && cupMatchIds.has(m.id) && !upcomingTop.some((u) => u.id === m.id)
+      (m) => m.status === 'scheduled' && cupMatchIds.has(m.id) && !upcomingTopIds.has(m.id)
     );
-    const upcomingMatches = [...upcomingTop, ...upcomingExtraCup];
+    const upcomingMatches = [...upcomingTop, ...upcomingExtraCup].map((m) => slimMatch(m, false));
 
     const allPlayers = Object.values(this.world.players);
     const freeAgents = allPlayers.filter((p) => p.teamId === null && !p.isAcademy).slice(0, 40);
     const transferListed = allPlayers.filter((p) => p.teamId !== null && p.listedForTransfer).slice(0, 40);
-    const myPlayers = myTeam ? allPlayers.filter((p) => p.teamId === myTeam.id) : [];
+    const loanMarket = allPlayers
+      .filter((p) => p.loanAvailable && p.teamId !== null && !p.loanedFromTeamId && !p.isStandIn)
+      .sort((a, b) => b.overall - a.overall)
+      .slice(0, 36);
 
     const tournaments = Object.values(this.world.tournaments).sort(
       (a, b) => b.scheduledAt - a.scheduledAt
     );
 
-    const lock = this.getRosterLockStatus(myTeam?.id ?? null, now);
     const auctions = [...(this.world.auctions ?? [])].sort((a, b) => {
       if (a.status !== b.status) return a.status === 'active' ? -1 : 1;
       return a.endsAt - b.endsAt;
     });
+
+    // Slim non-owner teams for /api/world (full Team details are always sent for myTeam and GET /api/teams/:id)
+    const teamsSlim = Object.values(this.world.teams)
+      .sort((a, b) => a.vrsRank - b.vrsRank)
+      .map((t) => ({
+        ...t,
+        duos: [],
+        gearInventory: [],
+        sponsors: undefined,
+        tournamentHistory: (t.tournamentHistory ?? []).slice(0, 1),
+      }));
 
     return {
       serverTime: now,
@@ -8601,7 +8848,7 @@ export class CSWorldEngine {
           this.world.majorDirector.scheduledAt
         ),
       },
-      teams: Object.values(this.world.teams).sort((a, b) => a.vrsRank - b.vrsRank),
+      teams: teamsSlim,
       freeAgents,
       transferListed,
       allPlayersCount: allPlayers.length,
@@ -8610,26 +8857,8 @@ export class CSWorldEngine {
       recentMatches,
       upcomingMatches,
       auctions,
-      rosterLockActive: lock.locked,
-      rosterLockReason: lock.reason,
       news: this.world.news.slice(0, 24),
       hallOfFame: this.world.hallOfFame.slice(0, 10),
-      myTeamId: myTeam?.id ?? null,
-      myPlayers,
-      unreadNotificationsCount: myTeam ? this.getUnreadNotificationsCount(myTeam.id) : 0,
-      unreadMessagesCount: myTeam ? this.getUnreadMessagesCount(myTeam.id) : 0,
-      claimableMissionsCount: myTeam ? this.getClaimableMissionsCount(myTeam.id, now) : 0,
-      hasActiveDilemma: Boolean(myTeam?.activeDilemma && myTeam.activeDilemma.expiresAt > now),
-      activeVetoMatchIds: myTeam
-        ? allMatches
-            .filter(
-              (m) =>
-                m.status === 'scheduled' &&
-                m.liveVeto?.status === 'active' &&
-                (m.teamAId === myTeam.id || m.teamBId === myTeam.id)
-            )
-            .map((m) => m.id)
-        : [],
       onlineTeamIds: realtimeHub.getOnlineTeamIds(),
       cities: Object.values(this.world.cities ?? {}),
       solidarityFundPool: this.world.solidarityFundPool ?? 0,
@@ -8637,20 +8866,72 @@ export class CSWorldEngine {
       activeGlobalEvent: this.world.activeGlobalEvent ?? null,
       grandSlam: this.world.grandSlam,
       seasonAwardsHistory: (this.world.seasonAwardsHistory ?? []).slice(0, 6),
-      loanMarket: allPlayers
-        .filter((p) => p.loanAvailable && p.teamId !== null && !p.loanedFromTeamId && !p.isStandIn)
-        .sort((a, b) => b.overall - a.overall)
-        .slice(0, 36),
-      myTransferOffers: myTeam
-        ? (this.world.transferOffers ?? [])
-            .map((o) =>
-              (o.status === 'pending' || o.status === 'countered') && o.expiresAt <= now
-                ? { ...o, status: 'expired' as const }
-                : o
-            )
-            .filter((o) => o.fromTeamId === myTeam.id || o.toTeamId === myTeam.id)
-            .slice(0, 24)
-        : [],
+      loanMarket,
+    };
+  }
+
+  public getSnapshot(ownerUid: string | null, isAdmin = false) {
+    const now = Date.now();
+    const myTeam = ownerUid
+      ? Object.values(this.world.teams).find((t) => t.ownerUid === ownerUid) ?? null
+      : null;
+    if (myTeam) {
+      myTeam.lastSeenOnlineAt = now;
+    }
+
+    let base: ReturnType<CSWorldEngine['buildPublicSnapshotBase']>;
+    if (this.publicSnapshotCache && now - this.publicSnapshotCache.ts < 2000) {
+      base = this.publicSnapshotCache.data as ReturnType<CSWorldEngine['buildPublicSnapshotBase']>;
+    } else {
+      base = this.buildPublicSnapshotBase(now);
+      this.publicSnapshotCache = { ts: now, data: base };
+    }
+
+    const teams = myTeam
+      ? base.teams.map((t) => (t.id === myTeam.id ? myTeam : t))
+      : base.teams;
+
+    const myPlayers = myTeam
+      ? Object.values(this.world.players).filter((p) => p.teamId === myTeam.id)
+      : [];
+    const lock = this.getRosterLockStatus(myTeam?.id ?? null, now);
+
+    const activeVetoMatchIds = myTeam
+      ? Object.values(this.world.matches)
+          .filter(
+            (m) =>
+              m.status === 'scheduled' &&
+              m.liveVeto?.status === 'active' &&
+              (m.teamAId === myTeam.id || m.teamBId === myTeam.id)
+          )
+          .map((m) => m.id)
+      : [];
+
+    const myTransferOffers = myTeam
+      ? (this.world.transferOffers ?? [])
+          .map((o) =>
+            (o.status === 'pending' || o.status === 'countered') && o.expiresAt <= now
+              ? { ...o, status: 'expired' as const }
+              : o
+          )
+          .filter((o) => o.fromTeamId === myTeam.id || o.toTeamId === myTeam.id)
+          .slice(0, 24)
+      : [];
+
+    return {
+      ...base,
+      serverTime: now,
+      teams,
+      rosterLockActive: lock.locked,
+      rosterLockReason: lock.reason,
+      myTeamId: myTeam?.id ?? null,
+      myPlayers,
+      unreadNotificationsCount: myTeam ? this.getUnreadNotificationsCount(myTeam.id) : 0,
+      unreadMessagesCount: myTeam ? this.getUnreadMessagesCount(myTeam.id) : 0,
+      claimableMissionsCount: myTeam ? this.getClaimableMissionsCount(myTeam.id, now) : 0,
+      hasActiveDilemma: Boolean(myTeam?.activeDilemma && myTeam.activeDilemma.expiresAt > now),
+      activeVetoMatchIds,
+      myTransferOffers,
       isAdmin,
       adminLogs: isAdmin ? (this.world.adminLogs ?? []).slice(0, 25) : undefined,
     };

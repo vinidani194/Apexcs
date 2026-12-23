@@ -2,6 +2,7 @@ import 'dotenv/config';
 import express, { Request, Response, NextFunction } from 'express';
 import fs from 'fs';
 import path from 'path';
+import zlib from 'zlib';
 import type { DecodedIdToken } from 'firebase-admin/auth';
 import { adminAuth } from './src/lib/firebase-admin.ts';
 import { isValidCountryCode } from './src/lib/regions.ts';
@@ -102,19 +103,58 @@ async function startServer() {
   });
   app.use(express.json({ limit: '1mb' }));
 
+  // Lightweight async gzip compression for JSON API payloads >= 1 KB (cuts /api/world transfer by ~85%+)
+  app.use('/api', (req: Request, res: Response, next: NextFunction) => {
+    const acceptEncoding = String(req.headers['accept-encoding'] ?? '');
+    if (!acceptEncoding.includes('gzip')) {
+      next();
+      return;
+    }
+    const origJson = res.json.bind(res);
+    res.json = ((body: unknown) => {
+      try {
+        const jsonStr = JSON.stringify(body);
+        if (!jsonStr || jsonStr.length < 1024) {
+          return origJson(body);
+        }
+        res.setHeader('Content-Type', 'application/json; charset=utf-8');
+        res.setHeader('Vary', 'Accept-Encoding');
+        zlib.gzip(Buffer.from(jsonStr), { level: 5 }, (err, compressed) => {
+          if (err || res.headersSent) {
+            if (!res.headersSent) {
+              res.send(jsonStr);
+            }
+            return;
+          }
+          res.setHeader('Content-Encoding', 'gzip');
+          res.setHeader('Content-Length', String(compressed.length));
+          res.end(compressed);
+        });
+        return res;
+      } catch {
+        return origJson(body);
+      }
+    }) as Response['json'];
+    next();
+  });
+
   worldEngine.startLoop();
 
   app.get('/api/health', (_req: Request, res: Response) => {
+    const mem = process.memoryUsage();
     res.json({
       status: 'ok',
       uptimeSec: Math.floor(process.uptime()),
       serverTime: Date.now(),
+      rssMB: Math.round(mem.rss / 1024 / 1024),
+      heapUsedMB: Math.round(mem.heapUsed / 1024 / 1024),
     });
   });
 
   // Public + optional-auth world snapshot
   app.get('/api/world', optionalAuth, (req: AuthRequest, res: Response) => {
     try {
+      res.setHeader('Cache-Control', 'no-store');
       const adminFlag = isAdminEmail(req.user?.email);
       const snapshot = worldEngine.getSnapshot(req.user?.uid ?? null, adminFlag);
       res.json(snapshot);

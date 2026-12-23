@@ -8,12 +8,13 @@
   },
   "scripts": {
     "dev": "tsx server.ts",
-    "start": "NODE_ENV=production tsx server.ts",
-    "start:square": "npm run build && PORT=80 NODE_ENV=production tsx server.ts",
-    "start:discloud": "npm run build && PORT=8080 NODE_ENV=production tsx server.ts",
-    "build": "vite build",
+    "start": "NODE_ENV=production node --max-old-space-size=768 dist-server/server.mjs",
+    "start:square": "npm run build && PORT=80 NODE_ENV=production node --max-old-space-size=768 dist-server/server.mjs",
+    "start:discloud": "npm run build && PORT=8080 NODE_ENV=production node --max-old-space-size=768 dist-server/server.mjs",
+    "build": "vite build && npm run build:server",
+    "build:server": "esbuild server.ts --bundle --platform=node --format=esm --packages=external --outfile=dist-server/server.mjs",
     "preview": "vite preview",
-    "clean": "rm -rf dist server.js",
+    "clean": "rm -rf dist dist-server server.js",
     "lint": "tsc --noEmit"
   },
   "dependencies": {
