@@ -93,8 +93,35 @@ import {
   TournamentPostStudy,
   PlayerInquiryReport,
   TransferOffer,
+  CoachProfile,
+  CoachSpecialty,
+  DailyWeaponMeta,
+  FAN_STORE_CATALOG,
+  FanStorePriceTier,
+  FanStoreProductKey,
+  HeadToHeadRecord,
+  ManagerCareerProfile,
+  ManagerJobOffer,
+  ManagerStyleBonus,
 } from '../types/game.ts';
 import { realtimeHub } from './realtime.ts';
+import {
+  buildDailyWeaponMetaForDate,
+  buildSalesRankingRows,
+  canonicalH2HKey,
+  createDefaultFanStore,
+  createManagerCareerForTeam,
+  generateCoachProfile,
+  getBrtDateKeyAndNextMidnight,
+  getCoachMatchBonus,
+  getDailyWeaponMetaBonus,
+  getFanStoreProductUpgradeCost,
+  getManagerMatchBonus,
+  grantManagerCareerXp,
+  maybeGenerateJobOfferForHuman,
+  settleFanStoreForMatch,
+  updateHeadToHeadWithMatch,
+} from './careerAndEconomy.ts';
 import {
   AMBASSADOR_CATALOG,
   PERSONALITY_META,
@@ -192,6 +219,11 @@ interface PersistentWorld {
   grandSlam?: GrandSlamState;
   seasonAwardsHistory?: SeasonAwardsEntry[];
   transferOffers?: TransferOffer[];
+  managers?: Record<string, ManagerCareerProfile>;
+  managerJobOffers?: ManagerJobOffer[];
+  coaches?: Record<string, CoachProfile>;
+  headToHead?: Record<string, HeadToHeadRecord>;
+  activeWeaponMeta?: DailyWeaponMeta | null;
 }
 
 const DIVISION_CIRCUIT_CONFIG: Record<
@@ -723,12 +755,17 @@ export class CSWorldEngine {
             parsed.version = 8;
             this.world = parsed;
             this.upgradeWorldToV8(Date.now());
-            this.ensureDivisionCyclesInitialized();
-            this.saveSync(this.world);
-            return this.world;
           }
           this.world = parsed;
+          const v9Upgraded = (parsed.version ?? 8) < 9;
+          if (v9Upgraded) {
+            this.world.version = 9;
+          }
           this.ensureDivisionCyclesInitialized();
+          this.ensureV9SystemsInitialized(Date.now());
+          if (v9Upgraded) {
+            this.saveSync(this.world);
+          }
           return this.world;
         }
       }
@@ -736,8 +773,11 @@ export class CSWorldEngine {
       console.error('Failed to load saved world state, creating fresh world:', err);
     }
     const fresh = this.bootstrapWorld(Date.now());
-    this.saveSync(fresh);
-    return fresh;
+    this.world = fresh;
+    this.world.version = 9;
+    this.ensureV9SystemsInitialized(Date.now());
+    this.saveSync(this.world);
+    return this.world;
   }
 
   private upgradeWorldToV4(now: number) {
@@ -2602,6 +2642,12 @@ export class CSWorldEngine {
           ? review.tacticalEdgePct + (review.mapToImprove === mapState.mapName ? 1.0 : 0)
           : 0;
 
+      // Manager Career Level/Reputation/Style + Hired Coach Rating/Specialty + Daily Weapon Meta!
+      const managerBonus = getManagerMatchBonus(team, match);
+      const hiredCoach = team.coachId ? this.world.coaches?.[team.coachId] : null;
+      const coachBonus = getCoachMatchBonus(hiredCoach, side, nextRoundNum);
+      const weaponMetaBonus = getDailyWeaponMetaBonus(this.world.activeWeaponMeta, team, starters);
+
       // Bombsite Duos Chemistry Bonus
       const duoBonus = getTeamActiveDuosBonusPct(team, new Set(starters.map((p) => p.id)));
 
@@ -2623,6 +2669,9 @@ export class CSWorldEngine {
           timeoutBonus +
           antiStratBonus +
           postStudyBonus +
+          managerBonus +
+          coachBonus +
+          weaponMetaBonus +
           duoBonus) *
         this.buyMultiplier(buy)
       );
@@ -3114,8 +3163,45 @@ export class CSWorldEngine {
       loser.watchPartyRevenueTotal = (loser.watchPartyRevenueTotal ?? 0) + watchPartyL;
     }
 
-    winner.cash += matchCash + mediaBonusW + merchW + watchPartyW + ambCashW;
-    loser.cash += Math.round(matchCash * 0.25) + mediaBonusL + merchL + watchPartyL + ambCashL;
+    // Club Fan Store matchday sales (Sócio-Torcedor, Camisas, Bonés, Skins, Ingressos de jogos importantes, Box & VIP)
+    const fanStoreW = settleFanStoreForMatch(winner, match, true, winnerStarters, now);
+    const fanStoreL = settleFanStoreForMatch(loser, match, false, loserStarters, now);
+    const netFanStoreW = this.applyEquityCut(winner, fanStoreW.revenue);
+    const netFanStoreL = this.applyEquityCut(loser, fanStoreL.revenue);
+
+    winner.cash += matchCash + mediaBonusW + merchW + watchPartyW + ambCashW + netFanStoreW;
+    loser.cash += Math.round(matchCash * 0.25) + mediaBonusL + merchL + watchPartyL + ambCashL + netFanStoreL;
+
+    // Record Head-to-Head (H2H) history for every official match
+    this.world.headToHead = this.world.headToHead ?? {};
+    updateHeadToHeadWithMatch(this.world.headToHead, match);
+
+    // Update Manager Career XP, Level & Reputation for BOTH Human and AI managers!
+    this.world.managers = this.world.managers ?? {};
+    const tierXpMult =
+      match.tournamentTier === 'Major'
+        ? 2.8
+        : match.tournamentTier === 'RMR' || match.tournamentTier === 'Masters'
+        ? 1.9
+        : match.tournamentTier === 'Regional'
+        ? 1.6
+        : 1.0;
+    const winMgr = winner.managerId ? this.world.managers[winner.managerId] : null;
+    if (winMgr) {
+      grantManagerCareerXp(winMgr, winner, {
+        xpGain: Math.round((42 + (isUpset ? 28 : 0)) * tierXpMult),
+        repDelta: isUpset ? 2.5 : tierXpMult >= 1.6 ? 1.6 : 0.7,
+        won: true,
+      });
+    }
+    const loseMgr = loser.managerId ? this.world.managers[loser.managerId] : null;
+    if (loseMgr) {
+      grantManagerCareerXp(loseMgr, loser, {
+        xpGain: Math.round(14 * tierXpMult),
+        repDelta: isUpset ? -1.4 : -0.45,
+        won: false,
+      });
+    }
 
     // Update Bombsite Duos Synergy for both clubs' starters
     updateTeamDuosAfterMatch(winner, winnerStarters.map((p) => p.id), true, now);
@@ -4742,6 +4828,23 @@ export class CSWorldEngine {
       });
 
       if (distributeRunnerUpPrizes) {
+        if (info.isTitle) {
+          const champMgr = team.managerId ? this.world.managers?.[team.managerId] : null;
+          if (champMgr) {
+            const titleXp = tour.tier === 'Major' ? 650 : tour.tier === 'Masters' ? 320 : tour.tier === 'Regional' ? 220 : 140;
+            const titleRep = tour.tier === 'Major' ? 8 : tour.tier === 'Masters' ? 4 : 2;
+            grantManagerCareerXp(champMgr, team, {
+              xpGain: titleXp,
+              repDelta: titleRep,
+              titleWon: true,
+            });
+          }
+          const champCoach = team.coachId ? this.world.coaches?.[team.coachId] : null;
+          if (champCoach) {
+            champCoach.titlesWon += 1;
+            champCoach.reputation = clamp(champCoach.reputation + (tour.tier === 'Major' ? 4 : 1), 25, 99);
+          }
+        }
         this.studyTeamTournamentTrajectory(team, tour, info.placement, totalTeams, now);
       }
     }
@@ -6278,7 +6381,26 @@ export class CSWorldEngine {
     }
     this.processAuctions(now);
 
-    // 4b. Daily fallback rotation for Global CS Patch / Event (if >24h since last Masters rotation)
+    // 4b. Daily CS Weapon Meta / Balance Patch rotation (rotates cleanly every day at 00:00 BRT!)
+    const { dateKey: todayMetaKey } = getBrtDateKeyAndNextMidnight(now);
+    if (!this.world.activeWeaponMeta || this.world.activeWeaponMeta.dateKey !== todayMetaKey) {
+      const nextMeta = buildDailyWeaponMetaForDate(
+        now,
+        this.world.seasonNumber,
+        this.world.activeWeaponMeta?.id
+      );
+      this.world.activeWeaponMeta = nextMeta;
+      this.pushNews(
+        'TEMPORADA',
+        `ATUALIZAÇÃO DIÁRIA DO CS (${nextMeta.patchVersion}): ${nextMeta.title}`,
+        `${nextMeta.summary} Buffs ativos hoje: ${nextMeta.buffedNote}.`,
+        [],
+        now
+      );
+      this.dirty = true;
+    }
+
+    // 4c. Daily fallback rotation for Global CS Event (if >24h since last Masters rotation)
     if (
       !this.world.activeGlobalEvent ||
       now - this.world.activeGlobalEvent.startedAt >= 24 * 60 * 60 * 1000
@@ -8366,6 +8488,9 @@ export class CSWorldEngine {
       }
     }
 
+    // 3d. AI Career Switching, Coaches Market, Pre-Contracts, Fan Store Upgrades & Human Manager Job Offers
+    this.runCareerCoachPreContractAndStoreTick(now, aiTeams);
+
     // 4. Live AI Multi-Sponsor Signing & Global Office / HQ City Expansion
     if (this.world.cities && Math.random() < 0.42) {
       const candidateAi = pick(aiTeams);
@@ -9016,10 +9141,70 @@ export class CSWorldEngine {
         );
       }
 
-      // Advance player contracts by 1 season
+      // Reset per-season Fan Store revenue counter
+      if (t.fanStore) {
+        t.fanStore.seasonRevenue = 0;
+      }
+
+      // Advance player contracts by 1 season (execute signed Pre-Contracts first!)
       for (const pl of roster) {
         const left = (pl.contractSeasonsLeft ?? 2) - 1;
         if (left <= 0) {
+          if (pl.preContractTeamId && this.world.teams[pl.preContractTeamId] && pl.preContractTeamId !== t.id) {
+            const destTeam = this.world.teams[pl.preContractTeamId];
+            const prevRole = pl.role;
+            pl.teamId = destTeam.id;
+            pl.isStarter = false;
+            pl.listedForTransfer = false;
+            pl.loanAvailable = false;
+            pl.loanedFromTeamId = null;
+            pl.contractSeasonsLeft = 3;
+            if (pl.preContractSalary && pl.preContractSalary > 0) {
+              pl.salary = pl.preContractSalary;
+            }
+            pl.buyoutClause = computeBuyoutClause(pl);
+            pl.preContractTeamId = null;
+            pl.preContractTeamTag = null;
+            pl.preContractSignedAt = undefined;
+            pl.preContractSalary = undefined;
+            pl.preContractSigningBonus = undefined;
+            this.integrateNewSigningIntoSquad(destTeam.id, pl, now);
+            if (!t.isHuman) {
+              this.ensureClubRoleReplacement(t.id, prevRole, now, 0);
+            } else {
+              this.pushTeamNotification(
+                t.id,
+                {
+                  category: 'market',
+                  title: `Pré-contrato concluído: ${pl.nickname} → [${destTeam.tag}]`,
+                  body: `O contrato de ${pl.nickname} encerrou e o atleta se apresentou gratuitamente ao ${destTeam.name}.`,
+                  actionTab: 'market',
+                },
+                now
+              );
+            }
+            if (destTeam.isHuman) {
+              this.pushTeamNotification(
+                destTeam.id,
+                {
+                  category: 'market',
+                  title: `Reforço chegou via Pré-Contrato: ${pl.nickname}!`,
+                  body: `${pl.nickname} (${pl.role} · ${pl.overall} OVR) concluiu o contrato anterior e já integra seu elenco sem custo de transferência.`,
+                  actionTab: 'team',
+                },
+                now
+              );
+            }
+            this.pushNews(
+              'MERCADO',
+              `PRÉ-CONTRATO OFICIALIZADO: ${pl.nickname} (${pl.overall} OVR) deixa ${t.tag} e assume vaga na ${destTeam.tag}!`,
+              `Na virada de temporada, o atleta cumpriu o pré-contrato assinado anteriormente e reforça ${destTeam.name} sem taxa de transferência.`,
+              [destTeam.id, t.id],
+              now
+            );
+            continue;
+          }
+
           if (t.isHuman) {
             // Auto-extend by 1 season with 15% salary bump so human managers never lose a starter overnight, and notify them
             pl.contractSeasonsLeft = 1;
@@ -9030,7 +9215,7 @@ export class CSWorldEngine {
               {
                 category: 'club',
                 title: `Contrato de ${pl.nickname} renovado em emergência`,
-                body: `O vínculo expirou na virada de temporada e foi estendido por 1 temporada (+15% salário). Renove na aba Meu Time para blindar a multa!`,
+                body: `O vínculo expirou na virada de temporada e foi estendido por 1 temporada (+15% salário). Renove na aba Meu Time para evitar pré-contratos rivais!`,
                 actionTab: 'team',
               },
               now
@@ -9055,12 +9240,32 @@ export class CSWorldEngine {
               {
                 category: 'club',
                 title: `Contrato próximo do fim: ${pl.nickname}`,
-                body: `${pl.nickname} entra na última temporada de contrato. Renove agora para aumentar a multa rescisória.`,
+                body: `${pl.nickname} entra na última temporada de contrato e já pode assinar pré-contrato com rivais. Renove agora na aba Meu Time!`,
                 actionTab: 'team',
               },
               now
             );
           }
+        }
+      }
+    }
+
+    // Advance coach contracts by 1 season
+    for (const c of Object.values(this.world.coaches ?? {})) {
+      if (!c.teamId) continue;
+      c.contractSeasonsLeft = Math.max(0, c.contractSeasonsLeft - 1);
+      if (c.contractSeasonsLeft <= 0) {
+        const club = this.world.teams[c.teamId];
+        if (club && club.isHuman) {
+          c.contractSeasonsLeft = 1;
+        } else if (club && Math.random() < 0.72) {
+          c.contractSeasonsLeft = randInt(1, 3);
+        } else if (club) {
+          c.teamId = null;
+          c.contractSeasonsLeft = 2;
+          club.coachId = null;
+          club.coachRating = undefined;
+          club.coachSpecialty = null;
         }
       }
     }
@@ -9268,6 +9473,24 @@ export class CSWorldEngine {
       grandSlam: this.world.grandSlam,
       seasonAwardsHistory: (this.world.seasonAwardsHistory ?? []).slice(0, 6),
       loanMarket,
+      activeWeaponMeta: this.world.activeWeaponMeta ?? null,
+      coaches: Object.values(this.world.coaches ?? {})
+        .sort((a, b) => b.rating - a.rating)
+        .slice(0, 120),
+      preContractPool: allPlayers
+        .filter(
+          (p) =>
+            p.teamId !== null &&
+            !p.isStandIn &&
+            !p.loanedFromTeamId &&
+            (p.contractSeasonsLeft ?? 2) <= 1
+        )
+        .sort((a, b) => b.overall - a.overall)
+        .slice(0, 56),
+      salesRanking: buildSalesRankingRows(Object.values(this.world.teams)),
+      managersTop: Object.values(this.world.managers ?? {})
+        .sort((a, b) => b.reputation - a.reputation || b.level - a.level || b.titlesWon - a.titlesWon)
+        .slice(0, 30),
     };
   }
 
@@ -9319,6 +9542,15 @@ export class CSWorldEngine {
           .slice(0, 24)
       : [];
 
+    const myManagerCareer = myTeam?.managerId
+      ? this.world.managers?.[myTeam.managerId] ?? null
+      : null;
+    const myJobOffers = myManagerCareer
+      ? (this.world.managerJobOffers ?? [])
+          .filter((o) => o.targetManagerId === myManagerCareer.id && o.status === 'pending' && o.expiresAt > now)
+          .slice(0, 6)
+      : [];
+
     return {
       ...base,
       serverTime: now,
@@ -9333,6 +9565,8 @@ export class CSWorldEngine {
       hasActiveDilemma: Boolean(myTeam?.activeDilemma && myTeam.activeDilemma.expiresAt > now),
       activeVetoMatchIds,
       myTransferOffers,
+      myManagerCareer,
+      myJobOffers,
       isAdmin,
       adminLogs: isAdmin ? (this.world.adminLogs ?? []).slice(0, 25) : undefined,
     };
@@ -9342,7 +9576,18 @@ export class CSWorldEngine {
     return this.world.matches[matchId] ?? null;
   }
 
-  public getTeamDetail(teamId: string) {
+  public getHeadToHead(teamAId: string, teamBId: string): HeadToHeadRecord | null {
+    if (!teamAId || !teamBId || teamAId === teamBId) return null;
+    const { key } = canonicalH2HKey(teamAId, teamBId);
+    return this.world.headToHead?.[key] ?? null;
+  }
+
+  public getTeamByOwnerUid(uid: string): Team | null {
+    if (!uid) return null;
+    return Object.values(this.world.teams).find((t) => t.ownerUid === uid) ?? null;
+  }
+
+  public getTeamDetail(teamId: string, viewerTeamId?: string | null) {
     const team = this.world.teams[teamId];
     if (!team) return null;
     const players = Object.values(this.world.players).filter((p) => p.teamId === teamId);
@@ -9357,7 +9602,37 @@ export class CSWorldEngine {
       .filter((m) => m.status !== 'finished')
       .sort((a, b) => a.scheduledAt - b.scheduledAt)
       .slice(0, 10);
-    return { team, players, recentMatches, upcomingMatches };
+    const coach = team.coachId ? this.world.coaches?.[team.coachId] ?? null : null;
+    const managerCareer = team.managerId ? this.world.managers?.[team.managerId] ?? null : null;
+    const h2hVsMyTeam =
+      viewerTeamId && viewerTeamId !== teamId ? this.getHeadToHead(viewerTeamId, teamId) : null;
+    const topRivalH2H = Object.values(this.world.headToHead ?? {})
+      .filter((rec) => rec.teamAId === teamId || rec.teamBId === teamId)
+      .map((rec) => {
+        const isA = rec.teamAId === teamId;
+        const opponentId = isA ? rec.teamBId : rec.teamAId;
+        const opp = this.world.teams[opponentId];
+        return {
+          opponentId,
+          opponentName: opp?.name ?? opponentId,
+          opponentTag: opp?.tag ?? '???',
+          winsFor: isA ? rec.winsA : rec.winsB,
+          winsAgainst: isA ? rec.winsB : rec.winsA,
+          totalMatches: rec.winsA + rec.winsB,
+        };
+      })
+      .sort((a, b) => b.totalMatches - a.totalMatches)
+      .slice(0, 6);
+    return {
+      team,
+      players,
+      recentMatches,
+      upcomingMatches,
+      coach,
+      managerCareer,
+      h2hVsMyTeam,
+      topRivalH2H,
+    };
   }
 
   public registerHumanTeam(params: {
@@ -9431,6 +9706,60 @@ export class CSWorldEngine {
       replacedBot.namingRights = null;
       replacedBot.activeDilemma = generateManagerDilemma(replacedBot, now);
       replacedBot.lastDilemmaAt = now;
+      replacedBot.fanStore = createDefaultFanStore(replacedBot, now);
+      // Create fresh human Manager Career & Coach profile
+      this.world.managers = this.world.managers ?? {};
+      const oldBotMgr = replacedBot.managerId ? this.world.managers[replacedBot.managerId] : null;
+      if (oldBotMgr && !oldBotMgr.isHuman) {
+        oldBotMgr.currentTeamId = null;
+      }
+      const humanCareer = createManagerCareerForTeam(
+        { ...replacedBot, managerId: `mgr_h_${params.ownerUid}` },
+        now,
+        uid
+      );
+      humanCareer.level = 1;
+      humanCareer.xp = 0;
+      humanCareer.reputation = 35;
+      humanCareer.matchesManaged = 0;
+      humanCareer.wins = 0;
+      humanCareer.losses = 0;
+      humanCareer.titlesWon = 0;
+      humanCareer.clubsHistory = [
+        {
+          teamId: replacedBot.id,
+          teamName: replacedBot.name,
+          teamTag: replacedBot.tag,
+          division: replacedBot.division,
+          joinedAt: now,
+          leftAt: null,
+          wins: 0,
+          titles: 0,
+        },
+      ];
+      this.world.managers[humanCareer.id] = humanCareer;
+      replacedBot.managerId = humanCareer.id;
+      replacedBot.managerLevel = humanCareer.level;
+      replacedBot.managerReputation = humanCareer.reputation;
+      replacedBot.managerStyle = humanCareer.styleBonus;
+
+      this.world.coaches = this.world.coaches ?? {};
+      const existingCoach = replacedBot.coachId ? this.world.coaches[replacedBot.coachId] : null;
+      if (existingCoach) {
+        existingCoach.teamId = null;
+      }
+      const starterCoach = generateCoachProfile({
+        id: uid('coach'),
+        teamId: replacedBot.id,
+        divisionHint: 5,
+        existingName: replacedBot.coachName,
+      });
+      this.world.coaches[starterCoach.id] = starterCoach;
+      replacedBot.coachId = starterCoach.id;
+      replacedBot.coachName = starterCoach.name;
+      replacedBot.coachRating = starterCoach.rating;
+      replacedBot.coachSpecialty = starterCoach.specialty;
+
       replacedBot.tactics = {
         ...replacedBot.tactics,
         lastTrainedAt: 0,
@@ -11648,6 +11977,12 @@ export class CSWorldEngine {
       throw new Error(`Saldo insuficiente. Luvas de renovação: $${signingBonus.toLocaleString('pt-BR')}.`);
     }
 
+    if (player.preContractTeamId) {
+      throw new Error(
+        `${player.nickname} já assinou pré-contrato com [${player.preContractTeamTag ?? 'outro clube'}] e não pode mais renovar.`
+      );
+    }
+
     team.cash -= signingBonus;
     player.contractSeasonsLeft = clamp((player.contractSeasonsLeft ?? 1) + cfg.seasonsAdd, 2, 5);
     player.salary = Math.round(player.salary * cfg.salaryMult);
@@ -12893,6 +13228,671 @@ export class CSWorldEngine {
     );
     this.dirty = true;
     return { releasedPlayer };
+  }
+
+  // ===================== V9: MANAGER CAREER, COACHES MARKET, H2H, PRE-CONTRACTS, DAILY META & FAN STORE =====================
+
+  private ensureV9SystemsInitialized(now: number) {
+    this.world.managers = this.world.managers ?? {};
+    this.world.managerJobOffers = this.world.managerJobOffers ?? [];
+    this.world.coaches = this.world.coaches ?? {};
+    this.world.headToHead = this.world.headToHead ?? {};
+
+    // 1. Ensure every team has a ManagerCareerProfile, a CoachProfile, and a ClubFanStoreState
+    for (const team of Object.values(this.world.teams)) {
+      if (!team.managerId || !this.world.managers[team.managerId]) {
+        const career = createManagerCareerForTeam(team, now, uid);
+        this.world.managers[career.id] = career;
+      } else {
+        const c = this.world.managers[team.managerId];
+        team.managerLevel = c.level;
+        team.managerReputation = c.reputation;
+        team.managerStyle = c.styleBonus;
+      }
+
+      if (!team.coachId || !this.world.coaches[team.coachId]) {
+        const coach = generateCoachProfile({
+          id: uid('coach'),
+          teamId: team.id,
+          divisionHint: team.division,
+          existingName: team.coachName,
+        });
+        this.world.coaches[coach.id] = coach;
+        team.coachId = coach.id;
+        team.coachName = coach.name;
+        team.coachRating = coach.rating;
+        team.coachSpecialty = coach.specialty;
+      } else {
+        const coach = this.world.coaches[team.coachId];
+        team.coachName = coach.name;
+        team.coachRating = coach.rating;
+        team.coachSpecialty = coach.specialty;
+      }
+
+      if (!team.fanStore) {
+        team.fanStore = createDefaultFanStore(team, now);
+      }
+    }
+
+    // 2. Keep a lively pool of 24 Free Agent Coaches (including elite 85-95 OVR coaches!)
+    const freeCoaches = Object.values(this.world.coaches).filter((c) => c.teamId === null);
+    for (let i = freeCoaches.length; i < 24; i++) {
+      const divHint = i < 4 ? 1 : i < 10 ? 2 : i < 16 ? 3 : i < 20 ? 4 : 5;
+      const c = generateCoachProfile({
+        id: uid('coach'),
+        teamId: null,
+        divisionHint: divHint,
+        forceElite: i < 4,
+      });
+      this.world.coaches[c.id] = c;
+    }
+
+    // 3. Ensure at least ~22 AI players across the league are in their final contract season (so Pre-Contract Market is immediately active!)
+    const expiringCount = Object.values(this.world.players).filter(
+      (p) => p.teamId !== null && !p.isStandIn && (p.contractSeasonsLeft ?? 2) <= 1
+    ).length;
+    if (expiringCount < 18) {
+      const candidates = Object.values(this.world.players)
+        .filter((p) => p.teamId && !p.isStandIn && !this.world.teams[p.teamId]?.isHuman && (p.contractSeasonsLeft ?? 2) >= 2)
+        .sort(() => Math.random() - 0.5)
+        .slice(0, 22 - expiringCount);
+      for (const pl of candidates) {
+        pl.contractSeasonsLeft = 1;
+        pl.buyoutClause = computeBuyoutClause(pl);
+      }
+    }
+
+    // 4. Initialize Daily CS Weapon Meta Patch
+    if (!this.world.activeWeaponMeta) {
+      this.world.activeWeaponMeta = buildDailyWeaponMetaForDate(now, this.world.seasonNumber);
+    }
+
+    // 5. Backfill Head-to-Head from any finished matches
+    for (const m of Object.values(this.world.matches)) {
+      if (m.status === 'finished') {
+        updateHeadToHeadWithMatch(this.world.headToHead, m);
+      }
+    }
+  }
+
+  private runCareerCoachPreContractAndStoreTick(now: number, aiTeams: Team[]) {
+    this.world.managers = this.world.managers ?? {};
+    this.world.managerJobOffers = this.world.managerJobOffers ?? [];
+    this.world.coaches = this.world.coaches ?? {};
+
+    // A. AI Fan Store Investment: clubs with cash unlock & upgrade products up to Nv. 5!
+    if (aiTeams.length > 0 && Math.random() < 0.72) {
+      const storeActor = pick(aiTeams);
+      storeActor.fanStore = storeActor.fanStore ?? createDefaultFanStore(storeActor, now);
+      const nextProd = FAN_STORE_CATALOG.filter((spec) => {
+        const lvl = storeActor.fanStore!.productLevels[spec.key] ?? 0;
+        if (lvl >= spec.maxLevel) return false;
+        const cost = getFanStoreProductUpgradeCost(spec.key, lvl);
+        return storeActor.cash >= cost + 70_000;
+      }).sort((a, b) => (storeActor.fanStore!.productLevels[a.key] ?? 0) - (storeActor.fanStore!.productLevels[b.key] ?? 0))[0];
+      if (nextProd) {
+        const curLvl = storeActor.fanStore.productLevels[nextProd.key] ?? 0;
+        const cost = getFanStoreProductUpgradeCost(nextProd.key, curLvl);
+        storeActor.cash -= cost;
+        storeActor.fanStore.productLevels[nextProd.key] = curLvl + 1;
+        this.dirty = true;
+      }
+    }
+
+    // B. AI Coach Market: wealthy/ambitious AI clubs hire better Free Agent coaches or poach rival coaches!
+    if (aiTeams.length > 0 && Math.random() < 0.34) {
+      const club = pick(aiTeams.filter((t) => t.cash >= 160_000) ?? aiTeams);
+      if (club) {
+        const currentCoach = club.coachId ? this.world.coaches[club.coachId] : null;
+        const curRating = currentCoach?.rating ?? 60;
+        const targetCoach = Object.values(this.world.coaches)
+          .filter((c) => {
+            if (c.teamId === club.id) return false;
+            if (c.rating < curRating + 4) return false;
+            if (c.teamId && this.world.teams[c.teamId]?.isHuman) return false;
+            const fee = c.teamId ? c.buyoutFee : Math.round(c.salary * 4);
+            return club.cash >= fee + 85_000;
+          })
+          .sort((a, b) => b.rating - a.rating)[0];
+        if (targetCoach) {
+          const fee = targetCoach.teamId ? targetCoach.buyoutFee : Math.round(targetCoach.salary * 4);
+          const prevClub = targetCoach.teamId ? this.world.teams[targetCoach.teamId] : null;
+          club.cash -= fee;
+          if (prevClub) {
+            prevClub.cash += fee;
+            prevClub.coachId = null;
+            prevClub.coachRating = undefined;
+            prevClub.coachSpecialty = null;
+          }
+          if (currentCoach) {
+            currentCoach.teamId = null;
+          }
+          targetCoach.teamId = club.id;
+          targetCoach.contractSeasonsLeft = randInt(2, 3);
+          club.coachId = targetCoach.id;
+          club.coachName = targetCoach.name;
+          club.coachRating = targetCoach.rating;
+          club.coachSpecialty = targetCoach.specialty;
+          if (targetCoach.rating >= 83) {
+            this.pushNews(
+              'MERCADO',
+              `MERCADO DE TÉCNICOS: ${club.name} [${club.tag}] contrata ${targetCoach.name} (${targetCoach.rating} OVR · ${targetCoach.specialty})!`,
+              prevClub
+                ? `${club.tag} pagou $${fee.toLocaleString('pt-BR')} de multa para tirar o técnico da ${prevClub.tag}.`
+                : `O técnico livre assinou contrato para elevar o patamar tático da organização na Divisão ${club.division}.`,
+              [club.id],
+              now
+            );
+          }
+          this.dirty = true;
+        }
+      }
+    }
+
+    // C. AI Manager Career Club Switching: higher-division AI club poaches a rising AI manager from a lower division!
+    if (Math.random() < 0.14) {
+      const upperClub = aiTeams.find(
+        (t) =>
+          t.division <= 3 &&
+          (t.poorTournamentsStreak ?? 0) >= 1 &&
+          (t.managerReputation ?? 50) < 68
+      );
+      if (upperClub) {
+        const risingManager = Object.values(this.world.managers)
+          .filter(
+            (m) =>
+              !m.isHuman &&
+              m.currentTeamId &&
+              m.currentTeamId !== upperClub.id &&
+              (this.world.teams[m.currentTeamId]?.division ?? 5) > upperClub.division &&
+              m.reputation >= (upperClub.managerReputation ?? 50) + 6
+          )
+          .sort((a, b) => b.reputation - a.reputation)[0];
+        if (risingManager && risingManager.currentTeamId) {
+          const oldClub = this.world.teams[risingManager.currentTeamId];
+          const replacedMgr = upperClub.managerId ? this.world.managers[upperClub.managerId] : null;
+          if (oldClub && !oldClub.isHuman) {
+            // Close previous tenure
+            const prevTenure = risingManager.clubsHistory.find((h) => h.teamId === oldClub.id && !h.leftAt);
+            if (prevTenure) prevTenure.leftAt = now;
+
+            // Swap replaced manager into oldClub (or assign free agent manager)
+            if (replacedMgr && !replacedMgr.isHuman) {
+              const oldUpperTenure = replacedMgr.clubsHistory.find((h) => h.teamId === upperClub.id && !h.leftAt);
+              if (oldUpperTenure) oldUpperTenure.leftAt = now;
+              replacedMgr.currentTeamId = oldClub.id;
+              replacedMgr.clubsHistory.push({
+                teamId: oldClub.id,
+                teamName: oldClub.name,
+                teamTag: oldClub.tag,
+                division: oldClub.division,
+                joinedAt: now,
+                leftAt: null,
+                wins: 0,
+                titles: 0,
+              });
+              oldClub.managerId = replacedMgr.id;
+              oldClub.managerName = replacedMgr.name;
+              oldClub.managerLevel = replacedMgr.level;
+              oldClub.managerReputation = replacedMgr.reputation;
+              oldClub.managerStyle = replacedMgr.styleBonus;
+            }
+
+            risingManager.currentTeamId = upperClub.id;
+            risingManager.clubsHistory.push({
+              teamId: upperClub.id,
+              teamName: upperClub.name,
+              teamTag: upperClub.tag,
+              division: upperClub.division,
+              joinedAt: now,
+              leftAt: null,
+              wins: 0,
+              titles: 0,
+            });
+            upperClub.managerId = risingManager.id;
+            upperClub.managerName = risingManager.name;
+            upperClub.managerLevel = risingManager.level;
+            upperClub.managerReputation = risingManager.reputation;
+            upperClub.managerStyle = risingManager.styleBonus;
+            upperClub.poorTournamentsStreak = 0;
+
+            this.pushNews(
+              'MERCADO',
+              `DANÇA DAS CADEIRAS: Manager ${risingManager.name} (Nv.${risingManager.level} · Rep ${risingManager.reputation}) assume a ${upperClub.name}!`,
+              `Após se destacar comandando a ${oldClub.tag}, o manager aceitou o desafio na Divisão ${upperClub.division} (${risingManager.styleBonus}).`,
+              [upperClub.id, oldClub.id],
+              now
+            );
+            this.dirty = true;
+          }
+        }
+      }
+    }
+
+    // D. AI Pre-Contract Signing (players in their final contract season!)
+    if (aiTeams.length > 0 && Math.random() < 0.22) {
+      const hunter = pick(aiTeams.filter((t) => t.cash >= 140_000) ?? aiTeams);
+      if (hunter) {
+        const expiringTarget = Object.values(this.world.players)
+          .filter(
+            (p) =>
+              p.teamId !== null &&
+              p.teamId !== hunter.id &&
+              !p.isStandIn &&
+              !p.loanedFromTeamId &&
+              !p.preContractTeamId &&
+              (p.contractSeasonsLeft ?? 2) <= 1 &&
+              p.overall >= (hunter.division <= 2 ? 78 : 70) &&
+              this.doesTeamNeedPlayerRole(hunter.id, p, 2)
+          )
+          .sort((a, b) => b.overall - a.overall)[0];
+        if (expiringTarget && expiringTarget.teamId) {
+          const signingBonus = Math.max(15_000, Math.round((expiringTarget.marketValue * 0.14) / 1000) * 1000);
+          if (hunter.cash >= signingBonus + 65_000) {
+            const ownerClub = this.world.teams[expiringTarget.teamId];
+            hunter.cash -= signingBonus;
+            expiringTarget.preContractTeamId = hunter.id;
+            expiringTarget.preContractTeamTag = hunter.tag;
+            expiringTarget.preContractSignedAt = now;
+            expiringTarget.preContractSalary = Math.round(expiringTarget.salary * 1.15);
+            expiringTarget.preContractSigningBonus = signingBonus;
+            if (ownerClub?.isHuman) {
+              this.pushTeamNotification(
+                ownerClub.id,
+                {
+                  category: 'market',
+                  title: `Pré-contrato assinado: ${expiringTarget.nickname} → [${hunter.tag}]`,
+                  body: `${hunter.name} assinou pré-contrato com ${expiringTarget.nickname} (última temporada). O jogador sairá grátis na virada da temporada!`,
+                  actionTab: 'market',
+                },
+                now
+              );
+            }
+            this.pushNews(
+              'MERCADO',
+              `PRÉ-CONTRATO: ${hunter.name} acerta chegada gratuita de ${expiringTarget.nickname} (${expiringTarget.overall} OVR) para a próxima temporada!`,
+              `Com apenas 1 temporada restante na ${ownerClub?.tag ?? 'equipe atual'}, o atleta aceitou luvas de $${signingBonus.toLocaleString('pt-BR')} e se apresentará na virada de temporada.`,
+              [hunter.id, expiringTarget.teamId],
+              now
+            );
+            this.dirty = true;
+          }
+        }
+      }
+    }
+
+    // E. Generate periodic Job Offers for Human Managers so they can switch clubs as their Career grows!
+    const allTeamsList = Object.values(this.world.teams);
+    for (const hTeam of allTeamsList) {
+      if (!hTeam.isHuman || !hTeam.managerId) continue;
+      const career = this.world.managers[hTeam.managerId];
+      if (!career) continue;
+      if (Math.random() < 0.25) {
+        const offer = maybeGenerateJobOfferForHuman(
+          career,
+          hTeam,
+          allTeamsList,
+          this.world.managerJobOffers,
+          now,
+          uid
+        );
+        if (offer) {
+          this.world.managerJobOffers.unshift(offer);
+          this.world.managerJobOffers = this.world.managerJobOffers.slice(0, 60);
+          this.pushTeamNotification(
+            hTeam.id,
+            {
+              category: 'club',
+              title: `Proposta de Carreira: ${offer.fromTeamName} [${offer.fromTeamTag}]`,
+              body: `Convite para assumir clube da Divisão ${offer.fromDivision} (#${offer.fromVrsRank} VRS · Bônus $${offer.signingBonus.toLocaleString('pt-BR')}). Veja na aba Carreira!`,
+              actionTab: 'team',
+            },
+            now
+          );
+          this.dirty = true;
+        }
+      }
+    }
+
+    // F. Replenish Free Agent Coaches if pool drops below 16
+    const freeCount = Object.values(this.world.coaches).filter((c) => c.teamId === null).length;
+    if (freeCount < 16) {
+      const c = generateCoachProfile({
+        id: uid('coach'),
+        teamId: null,
+        divisionHint: randInt(1, 5),
+        forceElite: Math.random() < 0.25,
+      });
+      this.world.coaches[c.id] = c;
+      this.dirty = true;
+    }
+  }
+
+  public setManagerStyle(ownerUid: string, styleBonus: ManagerStyleBonus) {
+    const team = this.getHumanTeam(ownerUid);
+    this.world.managers = this.world.managers ?? {};
+    let career = team.managerId ? this.world.managers[team.managerId] : null;
+    if (!career) {
+      career = createManagerCareerForTeam(team, Date.now(), uid);
+      this.world.managers[career.id] = career;
+    }
+    career.styleBonus = styleBonus;
+    team.managerStyle = styleBonus;
+    this.saveNow();
+    return { career, team };
+  }
+
+  public requestManagerJobOffers(ownerUid: string) {
+    const now = Date.now();
+    const team = this.getHumanTeam(ownerUid);
+    this.world.managers = this.world.managers ?? {};
+    this.world.managerJobOffers = this.world.managerJobOffers ?? [];
+    let career = team.managerId ? this.world.managers[team.managerId] : null;
+    if (!career) {
+      career = createManagerCareerForTeam(team, now, uid);
+      this.world.managers[career.id] = career;
+    }
+    const allTeams = Object.values(this.world.teams);
+    const created: ManagerJobOffer[] = [];
+    for (let i = 0; i < 2; i++) {
+      const offer = maybeGenerateJobOfferForHuman(
+        career,
+        team,
+        allTeams,
+        this.world.managerJobOffers,
+        now,
+        uid
+      );
+      if (offer) {
+        this.world.managerJobOffers.unshift(offer);
+        created.push(offer);
+      }
+    }
+    this.world.managerJobOffers = this.world.managerJobOffers.slice(0, 60);
+    this.saveNow();
+    const activeOffers = this.world.managerJobOffers.filter(
+      (o) => o.targetManagerId === career!.id && o.status === 'pending' && o.expiresAt > now
+    );
+    return { offers: activeOffers, newlyCreated: created.length };
+  }
+
+  public respondManagerJobOffer(
+    ownerUid: string,
+    offerId: string,
+    action: 'accept' | 'reject'
+  ) {
+    const now = Date.now();
+    const currentTeam = this.getHumanTeam(ownerUid);
+    this.world.managers = this.world.managers ?? {};
+    this.world.managerJobOffers = this.world.managerJobOffers ?? [];
+    const career = currentTeam.managerId ? this.world.managers[currentTeam.managerId] : null;
+    if (!career) {
+      throw new Error('Perfil de carreira de manager não encontrado.');
+    }
+    const offer = this.world.managerJobOffers.find(
+      (o) => o.id === offerId && o.targetManagerId === career.id
+    );
+    if (!offer || offer.status !== 'pending' || offer.expiresAt <= now) {
+      throw new Error('Proposta de emprego não encontrada ou expirada.');
+    }
+
+    if (action === 'reject') {
+      offer.status = 'rejected';
+      this.saveNow();
+      return { action: 'rejected', team: currentTeam, career };
+    }
+
+    const newTeam = this.world.teams[offer.fromTeamId];
+    if (!newTeam || newTeam.isHuman) {
+      offer.status = 'expired';
+      this.saveNow();
+      throw new Error('Este clube já foi assumido por outro manager humano.');
+    }
+
+    // Close tenure at currentTeam & hand currentTeam back to an AI manager
+    const curTenure = career.clubsHistory.find((h) => h.teamId === currentTeam.id && !h.leftAt);
+    if (curTenure) curTenure.leftAt = now;
+
+    const displacedAiMgr = newTeam.managerId ? this.world.managers[newTeam.managerId] : null;
+    currentTeam.isHuman = false;
+    currentTeam.ownerUid = null;
+    if (displacedAiMgr && !displacedAiMgr.isHuman) {
+      const oldNewTenure = displacedAiMgr.clubsHistory.find((h) => h.teamId === newTeam.id && !h.leftAt);
+      if (oldNewTenure) oldNewTenure.leftAt = now;
+      displacedAiMgr.currentTeamId = currentTeam.id;
+      displacedAiMgr.clubsHistory.push({
+        teamId: currentTeam.id,
+        teamName: currentTeam.name,
+        teamTag: currentTeam.tag,
+        division: currentTeam.division,
+        joinedAt: now,
+        leftAt: null,
+        wins: 0,
+        titles: 0,
+      });
+      currentTeam.managerId = displacedAiMgr.id;
+      currentTeam.managerName = displacedAiMgr.name;
+      currentTeam.managerLevel = displacedAiMgr.level;
+      currentTeam.managerReputation = displacedAiMgr.reputation;
+      currentTeam.managerStyle = displacedAiMgr.styleBonus;
+    } else {
+      const replacementAi = createManagerCareerForTeam(
+        { ...currentTeam, isHuman: false, ownerUid: null, managerId: undefined, managerName: `Dir. ${currentTeam.tag}` },
+        now,
+        uid
+      );
+      this.world.managers[replacementAi.id] = replacementAi;
+      currentTeam.managerId = replacementAi.id;
+      currentTeam.managerName = replacementAi.name;
+      currentTeam.managerLevel = replacementAi.level;
+      currentTeam.managerReputation = replacementAi.reputation;
+      currentTeam.managerStyle = replacementAi.styleBonus;
+    }
+
+    // Transfer human manager to newTeam!
+    newTeam.isHuman = true;
+    newTeam.ownerUid = ownerUid;
+    newTeam.managerId = career.id;
+    newTeam.managerName = career.name;
+    newTeam.managerLevel = career.level;
+    newTeam.managerReputation = career.reputation;
+    newTeam.managerStyle = career.styleBonus;
+    newTeam.cash += offer.signingBonus;
+    newTeam.lastSeenOnlineAt = now;
+
+    career.currentTeamId = newTeam.id;
+    career.clubsHistory.push({
+      teamId: newTeam.id,
+      teamName: newTeam.name,
+      teamTag: newTeam.tag,
+      division: newTeam.division,
+      joinedAt: now,
+      leftAt: null,
+      wins: 0,
+      titles: 0,
+    });
+    grantManagerCareerXp(career, newTeam, { xpGain: 120, repDelta: 3 });
+
+    offer.status = 'accepted';
+    for (const other of this.world.managerJobOffers) {
+      if (other.targetManagerId === career.id && other.status === 'pending') {
+        other.status = 'expired';
+      }
+    }
+
+    this.pushNews(
+      'MERCADO',
+      `TROCA DE CLUBE: Manager ${career.name} (Nv.${career.level}) deixa ${currentTeam.tag} e assume a ${newTeam.name}!`,
+      `O manager humano aceitou proposta oficial para comandar a organização na Divisão ${newTeam.division} com aporte inicial de +$${offer.signingBonus.toLocaleString('pt-BR')} em caixa.`,
+      [newTeam.id, currentTeam.id],
+      now
+    );
+    this.saveNow();
+    return { action: 'accepted', team: newTeam, career, signingBonus: offer.signingBonus };
+  }
+
+  public hireCoach(ownerUid: string, coachId: string) {
+    const now = Date.now();
+    const team = this.getHumanTeam(ownerUid);
+    this.world.coaches = this.world.coaches ?? {};
+    const coach = this.world.coaches[coachId];
+    if (!coach) throw new Error('Técnico não encontrado no mercado.');
+    if (coach.teamId === team.id) throw new Error('Este técnico já comanda sua equipe.');
+    if (coach.teamId && this.world.teams[coach.teamId]?.isHuman) {
+      throw new Error('Não é possível pagar multa direta em técnico de outro manager humano.');
+    }
+
+    const cost = coach.teamId ? coach.buyoutFee : Math.round(coach.salary * 4);
+    if (team.cash < cost) {
+      throw new Error(`Saldo insuficiente. Custo de contratação: $${cost.toLocaleString('pt-BR')}.`);
+    }
+
+    const prevClub = coach.teamId ? this.world.teams[coach.teamId] : null;
+    const oldCoach = team.coachId ? this.world.coaches[team.coachId] : null;
+
+    team.cash -= cost;
+    if (prevClub) {
+      prevClub.cash += cost;
+      prevClub.coachId = null;
+      prevClub.coachRating = undefined;
+      prevClub.coachSpecialty = null;
+    }
+    if (oldCoach) {
+      oldCoach.teamId = null;
+    }
+
+    coach.teamId = team.id;
+    coach.contractSeasonsLeft = 3;
+    team.coachId = coach.id;
+    team.coachName = coach.name;
+    team.coachRating = coach.rating;
+    team.coachSpecialty = coach.specialty;
+    team.coachChangesCount = (team.coachChangesCount ?? 0) + 1;
+
+    this.recordDailyMissionProgress(team.id, 'club_action', 1, now);
+    this.pushNews(
+      'MERCADO',
+      `NOVO TÉCNICO: ${team.name} [${team.tag}] contrata ${coach.name} (${coach.rating} OVR · ${coach.specialty})!`,
+      prevClub
+        ? `A organização pagou $${cost.toLocaleString('pt-BR')} de multa à ${prevClub.tag} pelo novo comandante técnico.`
+        : `Contratado livre no mercado por $${cost.toLocaleString('pt-BR')} em luvas para liderar a comissão técnica.`,
+      [team.id],
+      now
+    );
+    this.saveNow();
+    return { team, coach, cost };
+  }
+
+  public fireCoach(ownerUid: string) {
+    const team = this.getHumanTeam(ownerUid);
+    this.world.coaches = this.world.coaches ?? {};
+    const coach = team.coachId ? this.world.coaches[team.coachId] : null;
+    if (!coach) throw new Error('Sua equipe não possui técnico contratado no momento.');
+    coach.teamId = null;
+    team.coachId = null;
+    team.coachName = 'Sem Técnico';
+    team.coachRating = undefined;
+    team.coachSpecialty = null;
+    this.saveNow();
+    return { team, firedCoach: coach };
+  }
+
+  public signPreContract(ownerUid: string, playerId: string) {
+    const now = Date.now();
+    const buyer = this.getHumanTeam(ownerUid);
+    const player = this.world.players[playerId];
+    if (!player || !player.teamId) {
+      throw new Error('Jogador elegível não encontrado.');
+    }
+    if (player.teamId === buyer.id) {
+      throw new Error('Este jogador já pertence ao seu clube.');
+    }
+    if (player.isStandIn || player.loanedFromTeamId) {
+      throw new Error('Jogadores emprestados ou stand-ins não são elegíveis para pré-contrato.');
+    }
+    if ((player.contractSeasonsLeft ?? 2) > 1) {
+      throw new Error('Pré-contrato só pode ser assinado quando falta 1 temporada ou menos no vínculo atual.');
+    }
+    if (player.preContractTeamId) {
+      throw new Error(
+        `${player.nickname} já assinou pré-contrato com [${player.preContractTeamTag ?? 'outro clube'}].`
+      );
+    }
+
+    const signingBonus = Math.max(15_000, Math.round((player.marketValue * 0.14) / 1000) * 1000);
+    if (buyer.cash < signingBonus) {
+      throw new Error(`Saldo insuficiente para luvas do pré-contrato ($${signingBonus.toLocaleString('pt-BR')}).`);
+    }
+
+    const seller = this.world.teams[player.teamId];
+    buyer.cash -= signingBonus;
+    player.preContractTeamId = buyer.id;
+    player.preContractTeamTag = buyer.tag;
+    player.preContractSignedAt = now;
+    player.preContractSalary = Math.round(player.salary * 1.12);
+    player.preContractSigningBonus = signingBonus;
+
+    if (seller?.isHuman) {
+      this.pushTeamNotification(
+        seller.id,
+        {
+          category: 'market',
+          title: `Alerta: ${player.nickname} assinou pré-contrato com [${buyer.tag}]`,
+          body: `${buyer.name} fechou pré-contrato com ${player.nickname}. Ele sairá gratuitamente na virada de temporada!`,
+          actionTab: 'market',
+        },
+        now
+      );
+    }
+
+    this.recordDailyMissionProgress(buyer.id, 'club_action', 1, now);
+    this.pushNews(
+      'MERCADO',
+      `PRÉ-CONTRATO ASSINADO: ${buyer.name} [${buyer.tag}] garante ${player.nickname} (${player.role} · ${player.overall} OVR) para a próxima temporada!`,
+      `O clube pagou apenas $${signingBonus.toLocaleString('pt-BR')} em luvas (sem taxa de transferência) pelo atleta em último ano de contrato na ${seller?.tag ?? 'equipe atual'}.`,
+      [buyer.id, player.teamId],
+      now
+    );
+    this.saveNow();
+    return { team: buyer, player, signingBonus };
+  }
+
+  public upgradeFanStoreProduct(ownerUid: string, productKey: FanStoreProductKey) {
+    const now = Date.now();
+    const team = this.getHumanTeam(ownerUid);
+    const spec = FAN_STORE_CATALOG.find((s) => s.key === productKey);
+    if (!spec) throw new Error('Produto da Loja da Torcida inválido.');
+    team.fanStore = team.fanStore ?? createDefaultFanStore(team, now);
+
+    const curLvl = team.fanStore.productLevels[productKey] ?? 0;
+    if (curLvl >= spec.maxLevel) {
+      throw new Error(`${spec.name} já atingiu o nível máximo (Nv.${spec.maxLevel}).`);
+    }
+    const cost = getFanStoreProductUpgradeCost(productKey, curLvl);
+    if (team.cash < cost) {
+      throw new Error(`Saldo insuficiente. Custo: $${cost.toLocaleString('pt-BR')}.`);
+    }
+
+    team.cash -= cost;
+    team.fanStore.productLevels[productKey] = curLvl + 1;
+    if (productKey === 'socio_torcedor') {
+      team.fanStore.socioMembers += randInt(35, 90);
+    }
+    this.recordDailyMissionProgress(team.id, 'club_action', 1, now);
+    this.saveNow();
+    return { team, fanStore: team.fanStore, productKey, newLevel: curLvl + 1, cost };
+  }
+
+  public setFanStorePriceTier(ownerUid: string, priceTier: FanStorePriceTier) {
+    const now = Date.now();
+    const team = this.getHumanTeam(ownerUid);
+    if (!['acessivel', 'padrao', 'premium'].includes(priceTier)) {
+      throw new Error('Faixa de preço inválida.');
+    }
+    team.fanStore = team.fanStore ?? createDefaultFanStore(team, now);
+    team.fanStore.priceTier = priceTier;
+    this.saveNow();
+    return { team, fanStore: team.fanStore };
   }
 }
 

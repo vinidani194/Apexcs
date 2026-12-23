@@ -1,8 +1,8 @@
 import React, { useEffect, useState } from 'react';
-import { Match, PlayerMatchStat, PreMatchStance, Team } from '../types/game.ts';
+import { HeadToHeadRecord, Match, PlayerMatchStat, PreMatchStance, Team } from '../types/game.ts';
 import { TeamLogo } from './TeamLogo.tsx';
 import { authFetch } from '../lib/firebase.ts';
-import { X, Crosshair, DollarSign, Shield, Flame, Clock, PauseCircle } from 'lucide-react';
+import { X, Crosshair, DollarSign, Shield, Flame, Clock, PauseCircle, Swords } from 'lucide-react';
 
 const LIVE_STANCES: PreMatchStance[] = [
   'Padrão',
@@ -31,6 +31,7 @@ export const MatchDetailModal: React.FC<MatchDetailModalProps> = ({
   onClose,
 }) => {
   const [match, setMatch] = useState<Match | null>(null);
+  const [h2h, setH2h] = useState<HeadToHeadRecord | null>(null);
   const [loading, setLoading] = useState(true);
   const [nowMs, setNowMs] = useState(Date.now());
   const [timeoutStance, setTimeoutStance] = useState<PreMatchStance | ''>('');
@@ -44,7 +45,10 @@ export const MatchDetailModal: React.FC<MatchDetailModalProps> = ({
         const res = await fetch(`/api/matches/${matchId}`);
         if (res.ok) {
           const data = await res.json();
-          if (active) setMatch(data.match);
+          if (active) {
+            setMatch(data.match);
+            if ('h2h' in data) setH2h(data.h2h ?? null);
+          }
         }
       } catch (err) {
         console.error('Match detail fetch failed:', err);
@@ -541,6 +545,102 @@ export const MatchDetailModal: React.FC<MatchDetailModalProps> = ({
                   )}
                 </div>
               </div>
+
+              {/* Head-to-Head (H2H) Historical Record */}
+              {(() => {
+                const h2hTotal = h2h ? h2h.winsA + h2h.winsB : 0;
+                return (
+                  <div className="bg-[#0B0E14] border border-slate-800 rounded-lg p-4 space-y-3">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex items-center gap-2 text-xs font-semibold text-white">
+                        <Swords className="w-4 h-4 text-amber-400 shrink-0" />
+                        <span>
+                          Histórico de Confronto Direto (H2H) · {teamA.tag} vs {teamB.tag}
+                        </span>
+                      </div>
+                      {h2h && h2hTotal > 0 ? (
+                        <span className="text-[11px] font-mono text-slate-400 tabular-nums">
+                          {h2hTotal} {h2hTotal === 1 ? 'duelo oficial' : 'duelos oficiais'}
+                          {h2h.currentStreakTeamId && h2h.currentStreakCount > 1 && (
+                            <>
+                              {' '}· Sequência:{' '}
+                              <strong className="text-amber-400">
+                                {teamsMap[h2h.currentStreakTeamId]?.tag ?? '---'} ({h2h.currentStreakCount}V)
+                              </strong>
+                            </>
+                          )}
+                        </span>
+                      ) : (
+                        <span className="text-[11px] font-mono text-slate-500">
+                          Primeiro encontro oficial entre os clubes
+                        </span>
+                      )}
+                    </div>
+
+                    {h2h && h2hTotal > 0 && (() => {
+                      const isTeamACanonA = h2h.teamAId === teamA.id;
+                      const winsA = isTeamACanonA ? h2h.winsA : h2h.winsB;
+                      const winsB = isTeamACanonA ? h2h.winsB : h2h.winsA;
+                      const mapsA = isTeamACanonA ? h2h.mapsWonA : h2h.mapsWonB;
+                      const mapsB = isTeamACanonA ? h2h.mapsWonB : h2h.mapsWonA;
+                      const roundsA = isTeamACanonA ? h2h.roundsWonA : h2h.roundsWonB;
+                      const roundsB = isTeamACanonA ? h2h.roundsWonB : h2h.roundsWonA;
+                      const total = Math.max(1, winsA + winsB);
+                      const pctA = Math.round((winsA / total) * 100);
+                      return (
+                        <>
+                          <div className="grid grid-cols-3 gap-3 text-center bg-[#121722] border border-slate-800 rounded p-3 font-mono tabular-nums">
+                            <div>
+                              <div className="text-[10px] text-slate-400">{teamA.name}</div>
+                              <div className="text-xl font-display font-bold text-amber-400">{winsA}V</div>
+                              <div className="text-[10px] text-slate-500">{mapsA} mapas · {roundsA} rounds</div>
+                            </div>
+                            <div className="flex flex-col justify-center">
+                              <div className="text-[10px] text-slate-500 uppercase">Domínio H2H</div>
+                              <div className="h-2 bg-slate-800 rounded overflow-hidden flex my-1.5">
+                                <div className="bg-amber-400" style={{ width: `${pctA}%` }} />
+                                <div className="bg-sky-400 flex-1" />
+                              </div>
+                              <div className="text-[11px] text-slate-300">{pctA}% — {100 - pctA}%</div>
+                            </div>
+                            <div>
+                              <div className="text-[10px] text-slate-400">{teamB.name}</div>
+                              <div className="text-xl font-display font-bold text-sky-400">{winsB}V</div>
+                              <div className="text-[10px] text-slate-500">{mapsB} mapas · {roundsB} rounds</div>
+                            </div>
+                          </div>
+
+                          {h2h.recentMatches.length > 0 && (
+                            <div className="divide-y divide-slate-800/60 border border-slate-800 rounded overflow-hidden">
+                              {h2h.recentMatches.slice(0, 5).map((item) => {
+                                const winnerTag = item.winnerId ? teamsMap[item.winnerId]?.tag ?? '---' : '---';
+                                const scoreForA = isTeamACanonA ? item.scoreA : item.scoreB;
+                                const scoreForB = isTeamACanonA ? item.scoreB : item.scoreA;
+                                return (
+                                  <div
+                                    key={item.matchId}
+                                    className="px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-[11px] font-mono bg-[#121722]/60"
+                                  >
+                                    <span className="text-slate-300 font-sans truncate">
+                                      {item.tournamentName} ({item.format})
+                                    </span>
+                                    <div className="flex items-center gap-3 tabular-nums shrink-0">
+                                      <span className="text-white font-semibold">
+                                        {teamA.tag} {scoreForA} - {scoreForB} {teamB.tag}
+                                      </span>
+                                      <span className="text-emerald-400">Venceu: {winnerTag}</span>
+                                    </div>
+                                  </div>
+                                );
+                              })}
+                            </div>
+                          )}
+                        </>
+                      );
+                    })()}
+                  </div>
+                );
+              })()}
             </>
           )}
         </div>

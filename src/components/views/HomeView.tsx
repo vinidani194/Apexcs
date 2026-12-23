@@ -413,6 +413,34 @@ export const HomeView: React.FC<HomeViewProps> = ({
           </div>
         )}
 
+        {/* Daily CS Weapon Balance Patch (rotates at 00:00 BRT) */}
+        {world.activeWeaponMeta && (
+          <div className="px-4 sm:px-5 py-2.5 border-b border-slate-800/80 bg-[#0D111A] flex flex-wrap items-center justify-between gap-3">
+            <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs">
+              <span className="font-mono font-bold text-sky-400 whitespace-nowrap">
+                META DIÁRIO {world.activeWeaponMeta.patchVersion}
+              </span>
+              <span className="font-semibold text-white">{world.activeWeaponMeta.title}</span>
+              <span className="text-slate-600 hidden sm:inline">·</span>
+              <span className="text-emerald-400 font-mono text-[11px]">
+                ▲ {world.activeWeaponMeta.buffedNote}
+              </span>
+              <span className="text-slate-600 hidden md:inline">·</span>
+              <span className="text-rose-400/90 font-mono text-[11px] hidden md:inline">
+                ▼ {world.activeWeaponMeta.nerfedNote}
+              </span>
+            </div>
+            <div className="text-[11px] font-mono text-slate-400 tabular-nums whitespace-nowrap shrink-0">
+              {(() => {
+                const diffMs = Math.max(0, world.activeWeaponMeta.nextPatchAt - now);
+                const hrs = Math.floor(diffMs / 3600000);
+                const mins = Math.floor((diffMs % 3600000) / 60000);
+                return `Próximo patch em ${String(hrs).padStart(2, '0')}h${String(mins).padStart(2, '0')}m`;
+              })()}
+            </div>
+          </div>
+        )}
+
         {/* 3-Column Official BRT Schedule Strip: Daily Cycle + Masters, Fixed RMR, Fixed Major */}
         <div className="grid grid-cols-1 lg:grid-cols-3 divide-y lg:divide-y-0 lg:divide-x divide-slate-800">
           <div className="px-4 sm:px-5 py-4 space-y-1">

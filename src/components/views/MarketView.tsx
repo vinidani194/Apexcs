@@ -1,6 +1,8 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import {
   AGENT_PROFILE_META,
+  COACH_SPECIALTY_META,
+  CoachProfile,
   PERIPHERAL_CATALOG,
   PLAYER_PERKS_CATALOG,
   Player,
@@ -13,7 +15,7 @@ import {
 import { authFetch } from '../../lib/firebase.ts';
 import { useI18n } from '../../lib/i18n.tsx';
 import { PlayerModal } from '../PlayerModal.tsx';
-import { Search, Gavel, Lock, Clock, Handshake, Flame, Check, X, RefreshCw } from 'lucide-react';
+import { Search, Gavel, Lock, Clock, Handshake, Flame, Check, X, RefreshCw, FileSignature, GraduationCap } from 'lucide-react';
 
 interface MarketViewProps {
   world: WorldSnapshot;
@@ -35,7 +37,7 @@ export const MarketView: React.FC<MarketViewProps> = ({
   onRefresh,
 }) => {
   const { t } = useI18n();
-  const [tab, setTab] = useState<'free' | 'listed' | 'loans' | 'auctions' | 'inquiries'>('free');
+  const [tab, setTab] = useState<'free' | 'listed' | 'loans' | 'precontract' | 'coaches' | 'auctions' | 'inquiries'>('free');
   const [roleFilter, setRoleFilter] = useState<'ALL' | PlayerRole>('ALL');
   const [search, setSearch] = useState('');
   const [selected, setSelected] = useState<Player | null>(null);
@@ -87,6 +89,8 @@ export const MarketView: React.FC<MarketViewProps> = ({
   const auctions: PlayerAuction[] = world.auctions ?? [];
   const activeAuctionsCount = auctions.filter((a) => a.status === 'active').length;
   const loanPool: Player[] = world.loanMarket ?? [];
+  const preContractPool: Player[] = world.preContractPool ?? [];
+  const coachMarket: CoachProfile[] = world.coaches ?? [];
   const myOffers: TransferOffer[] = world.myTransferOffers ?? [];
   const incomingOffers = myOffers.filter((o) => world.myTeamId && o.toTeamId === world.myTeamId);
   const outgoingOffers = myOffers.filter((o) => world.myTeamId && o.fromTeamId === world.myTeamId);
@@ -94,7 +98,14 @@ export const MarketView: React.FC<MarketViewProps> = ({
     incomingOffers.filter((o) => o.status === 'pending' && o.expiresAt > nowMs).length +
     outgoingOffers.filter((o) => o.status === 'countered' && o.expiresAt > nowMs).length;
 
-  const pool = tab === 'free' ? world.freeAgents : tab === 'loans' ? loanPool : world.transferListed;
+  const pool =
+    tab === 'free'
+      ? world.freeAgents
+      : tab === 'loans'
+      ? loanPool
+      : tab === 'precontract'
+      ? preContractPool
+      : world.transferListed;
   const filtered = pool.filter((p) => {
     const matchRole = roleFilter === 'ALL' || p.role === roleFilter;
     const q = search.trim().toLowerCase();
@@ -255,6 +266,56 @@ export const MarketView: React.FC<MarketViewProps> = ({
     }
   };
 
+  const handleSignPreContract = async (playerId: string) => {
+    setFeedback(null);
+    setBusyId(`pre_${playerId}`);
+    try {
+      const res = await authFetch('/api/market/pre-contract', {
+        method: 'POST',
+        body: JSON.stringify({ playerId }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Erro ao assinar pré-contrato.');
+      setFeedback({
+        type: 'ok',
+        text: `Pré-contrato assinado com ${data.player.nickname}! Luvas pagas ($${Number(data.signingBonus).toLocaleString('pt-BR')}) — chegará de graça na virada da temporada.`,
+      });
+      onRefresh();
+    } catch (err: unknown) {
+      setFeedback({
+        type: 'err',
+        text: err instanceof Error ? err.message : 'Erro no pré-contrato.',
+      });
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const handleHireCoach = async (coachId: string) => {
+    setFeedback(null);
+    setBusyId(`coach_${coachId}`);
+    try {
+      const res = await authFetch('/api/coaches/hire', {
+        method: 'POST',
+        body: JSON.stringify({ coachId }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Erro ao contratar técnico.');
+      setFeedback({
+        type: 'ok',
+        text: `Técnico "${data.coach.name}" (${data.coach.rating} OVR · ${data.coach.specialty}) contratado! Investimento: $${Number(data.cost).toLocaleString('pt-BR')}.`,
+      });
+      onRefresh();
+    } catch (err: unknown) {
+      setFeedback({
+        type: 'err',
+        text: err instanceof Error ? err.message : 'Erro na contratação do técnico.',
+      });
+    } finally {
+      setBusyId(null);
+    }
+  };
+
   const myNeedsStandIn = Boolean(
     world.myTeamId &&
       !world.myPlayers.some((p) => p.isStandIn) &&
@@ -305,6 +366,28 @@ export const MarketView: React.FC<MarketViewProps> = ({
             }`}
           >
             Empréstimos ({loanPool.length})
+          </button>
+          <button
+            onClick={() => setTab('precontract')}
+            className={`px-3.5 py-1.5 text-xs font-semibold rounded transition-colors whitespace-nowrap shrink-0 flex items-center gap-1.5 cursor-pointer ${
+              tab === 'precontract'
+                ? 'bg-sky-400 text-slate-950'
+                : 'text-slate-400 hover:text-white'
+            }`}
+          >
+            <FileSignature className="w-3.5 h-3.5" />
+            Pré-Contratos ({preContractPool.length})
+          </button>
+          <button
+            onClick={() => setTab('coaches')}
+            className={`px-3.5 py-1.5 text-xs font-semibold rounded transition-colors whitespace-nowrap shrink-0 flex items-center gap-1.5 cursor-pointer ${
+              tab === 'coaches'
+                ? 'bg-amber-500 text-slate-950'
+                : 'text-slate-400 hover:text-white'
+            }`}
+          >
+            <GraduationCap className="w-3.5 h-3.5" />
+            Técnicos ({coachMarket.filter((c) => !c.teamId).length} livres)
           </button>
           <button
             onClick={() => setTab('auctions')}
@@ -376,7 +459,116 @@ export const MarketView: React.FC<MarketViewProps> = ({
         </div>
       )}
 
-      {tab === 'auctions' ? (
+      {tab === 'coaches' ? (
+        <div className="space-y-4">
+          <div className="bg-[#121722] border border-slate-800 rounded-lg px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-xs text-slate-300">
+            <span>
+              <strong className="text-white">Mercado de Head Coaches:</strong> técnicos com especialidades táticas (CT, TR, Anti-Strat, Motivador, Desenvolvimento) aplicam bônus reais em cada round oficial. Você pode contratar agentes livres ou pagar a multa de um técnico empregado.
+            </span>
+            <input
+              type="text"
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              placeholder="Buscar técnico ou especialidade..."
+              className="bg-[#0B0E14] border border-slate-800 rounded px-3 py-1.5 text-xs text-white focus:outline-none focus:border-amber-500"
+            />
+          </div>
+
+          <div className="bg-[#121722] border border-slate-800 rounded-lg overflow-hidden">
+            <div className="overflow-x-auto">
+              <table className="w-full text-left border-collapse">
+                <thead>
+                  <tr className="border-b border-slate-800 bg-[#0F141D] text-[11px] font-mono text-slate-400">
+                    <th className="py-2.5 px-4">Técnico</th>
+                    <th className="py-2.5 px-3">Especialidade</th>
+                    <th className="py-2.5 px-3">Clube Atual</th>
+                    <th className="py-2.5 px-2 text-right">OVR</th>
+                    <th className="py-2.5 px-2 text-right">TÁT</th>
+                    <th className="py-2.5 px-2 text-right">MOT</th>
+                    <th className="py-2.5 px-2 text-right">SCO</th>
+                    <th className="py-2.5 px-3 text-right">Salário/T</th>
+                    <th className="py-2.5 px-4 text-right">Custo / Ação</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-800/70 text-xs font-mono">
+                  {coachMarket
+                    .filter((c) => {
+                      const q = search.trim().toLowerCase();
+                      if (!q) return true;
+                      return (
+                        c.name.toLowerCase().includes(q) ||
+                        c.specialty.toLowerCase().includes(q) ||
+                        c.nationality.toLowerCase().includes(q)
+                      );
+                    })
+                    .sort((a, b) => Number(!b.teamId) - Number(!a.teamId) || b.rating - a.rating)
+                    .slice(0, 60)
+                    .map((coach) => {
+                      const curTeam = coach.teamId ? teamsMap[coach.teamId] : null;
+                      const isMine = Boolean(world.myTeamId && coach.teamId === world.myTeamId);
+                      const cost = coach.teamId ? coach.buyoutFee : Math.round(coach.salary * 1.2);
+                      const specMeta = COACH_SPECIALTY_META[coach.specialty];
+                      return (
+                        <tr key={coach.id} className="hover:bg-slate-800/20">
+                          <td className="py-2.5 px-4 font-sans">
+                            <div className="font-semibold text-white">
+                              {coach.name}
+                            </div>
+                            <div className="text-[11px] font-mono text-slate-500">
+                              {coach.nationality} · {coach.age}a · {coach.titlesWon} títulos
+                            </div>
+                          </td>
+                          <td className="py-2.5 px-3">
+                            <div className="text-amber-300 font-semibold">{coach.specialty}</div>
+                            <div className="text-[10px] text-slate-500 font-sans truncate max-w-[200px]">
+                              {specMeta?.effectSummary}
+                            </div>
+                          </td>
+                          <td className="py-2.5 px-3 font-sans text-slate-300">
+                            {curTeam ? (
+                              <span>
+                                [{curTeam.tag}] {curTeam.name}
+                              </span>
+                            ) : (
+                              <span className="text-emerald-400 font-mono font-semibold">Agente Livre</span>
+                            )}
+                          </td>
+                          <td className="py-2.5 px-2 text-right font-bold text-amber-400 tabular-nums">{coach.rating}</td>
+                          <td className="py-2.5 px-2 text-right text-slate-300 tabular-nums">{coach.tacticalSkill}</td>
+                          <td className="py-2.5 px-2 text-right text-slate-300 tabular-nums">{coach.motivationSkill}</td>
+                          <td className="py-2.5 px-2 text-right text-slate-300 tabular-nums">{coach.scoutingSkill}</td>
+                          <td className="py-2.5 px-3 text-right text-slate-400 tabular-nums">
+                            ${coach.salary.toLocaleString('pt-BR')}
+                          </td>
+                          <td className="py-2.5 px-4 text-right tabular-nums">
+                            {isMine ? (
+                              <span className="text-emerald-400 font-semibold">SEU TÉCNICO</span>
+                            ) : world.myTeamId ? (
+                              <button
+                                type="button"
+                                disabled={busyId === `coach_${coach.id}`}
+                                onClick={() => handleHireCoach(coach.id)}
+                                className="px-2.5 py-1 bg-amber-500 hover:bg-amber-400 disabled:opacity-40 text-slate-950 text-[11px] font-semibold rounded whitespace-nowrap cursor-pointer"
+                              >
+                                {busyId === `coach_${coach.id}`
+                                  ? '...'
+                                  : coach.teamId
+                                  ? `Multa $${cost.toLocaleString('pt-BR')}`
+                                  : `Contratar $${cost.toLocaleString('pt-BR')}`}
+                              </button>
+                            ) : (
+                              <span className="text-slate-500">${cost.toLocaleString('pt-BR')}</span>
+                            )}
+                          </td>
+                        </tr>
+                      );
+                    })}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      ) : tab === 'auctions' ? (
         <div className="space-y-4">
           <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
             {auctions.map((auc) => {
@@ -1056,6 +1248,33 @@ export const MarketView: React.FC<MarketViewProps> = ({
                                 </button>
                               )}
                             </div>
+                          ) : tab === 'precontract' ? (
+                            <div className="flex items-center justify-end gap-2">
+                              {p.preContractTeamId ? (
+                                <span className="text-[11px] text-amber-400 font-semibold">
+                                  Acertado → [{p.preContractTeamTag ?? 'CLUBE'}]
+                                </span>
+                              ) : (
+                                <>
+                                  <span className="text-sky-300">
+                                    Luvas ${Math.max(15_000, Math.round(p.marketValue * 0.22)).toLocaleString('pt-BR')}
+                                  </span>
+                                  {world.myTeamId && p.teamId !== world.myTeamId && (
+                                    <button
+                                      type="button"
+                                      disabled={busyId === `pre_${p.id}`}
+                                      onClick={(e) => {
+                                        e.stopPropagation();
+                                        handleSignPreContract(p.id);
+                                      }}
+                                      className="px-2.5 py-1 bg-sky-500 hover:bg-sky-400 disabled:opacity-40 text-slate-950 text-[11px] font-semibold rounded cursor-pointer whitespace-nowrap"
+                                    >
+                                      {busyId === `pre_${p.id}` ? '...' : 'Pré-Contrato ($0 passe)'}
+                                    </button>
+                                  )}
+                                </>
+                              )}
+                            </div>
                           ) : (
                             `$${price.toLocaleString('pt-BR')}`
                           )}
@@ -1077,6 +1296,8 @@ export const MarketView: React.FC<MarketViewProps> = ({
           canBuy={Boolean(
             tab !== 'auctions' &&
               tab !== 'loans' &&
+              tab !== 'precontract' &&
+              tab !== 'coaches' &&
               tab !== 'inquiries' &&
               world.myTeamId &&
               selected.teamId !== world.myTeamId &&

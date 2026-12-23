@@ -343,6 +343,11 @@ export interface Player {
   isStandIn?: boolean; // Temporary emergency stand-in
   standInExpiresAt?: number | null; // Timestamp when stand-in departs
   agent?: PlayerAgent;
+  preContractTeamId?: string | null;
+  preContractTeamTag?: string | null;
+  preContractSignedAt?: number;
+  preContractSalary?: number;
+  preContractSigningBonus?: number;
   careerStats: {
     mapsPlayed: number;
     kills: number;
@@ -812,6 +817,420 @@ export interface Team {
   lastTournamentReview?: TournamentPostStudy | null;
   duos?: BombsiteDuo[];
   ambassadors?: TeamAmbassador[];
+  managerId?: string;
+  managerLevel?: number;
+  managerReputation?: number;
+  managerStyle?: ManagerStyleBonus;
+  coachId?: string | null;
+  coachRating?: number;
+  coachSpecialty?: CoachSpecialty | null;
+  fanStore?: ClubFanStoreState;
+}
+
+export type ManagerStyleBonus =
+  | 'Tático'
+  | 'Gestor Financeiro'
+  | 'Formador de Base'
+  | 'Caçador de Títulos'
+  | 'Estrategista LAN';
+
+export const MANAGER_STYLE_META: Record<
+  ManagerStyleBonus,
+  { label: string; summary: string }
+> = {
+  Tático: {
+    label: 'Mente Tática',
+    summary: '+1.2% poder tático geral em todas as partidas oficiais.',
+  },
+  'Gestor Financeiro': {
+    label: 'Gestor Financeiro',
+    summary: '+12% receita na Loja da Torcida e economia de 8% em custos operacionais.',
+  },
+  'Formador de Base': {
+    label: 'Formador de Base',
+    summary: '+20% velocidade de evolução de atributos e descoberta de promessas.',
+  },
+  'Caçador de Títulos': {
+    label: 'Caçador de Títulos',
+    summary: '+1.6% poder extra em Playoffs, Semifinais e Finais.',
+  },
+  'Estrategista LAN': {
+    label: 'Estrategista de Palco',
+    summary: '+1.8% poder extra em Masters, Copas Regionais, RMR e Major.',
+  },
+};
+
+export interface ManagerClubTenure {
+  teamId: string;
+  teamName: string;
+  teamTag: string;
+  division: number;
+  joinedAt: number;
+  leftAt?: number | null;
+  wins: number;
+  titles: number;
+}
+
+export interface ManagerCareerProfile {
+  id: string;
+  name: string;
+  isHuman: boolean;
+  ownerUid: string | null;
+  currentTeamId: string | null;
+  level: number; // 1..30
+  xp: number;
+  reputation: number; // 10..100
+  styleBonus: ManagerStyleBonus;
+  matchesManaged: number;
+  wins: number;
+  losses: number;
+  titlesWon: number;
+  clubsHistory: ManagerClubTenure[];
+  createdAt: number;
+}
+
+export interface ManagerJobOffer {
+  id: string;
+  targetManagerId: string;
+  fromTeamId: string;
+  fromTeamName: string;
+  fromTeamTag: string;
+  fromRegion: string;
+  fromDivision: number;
+  fromCash: number;
+  fromVrsRank: number;
+  signingBonus: number;
+  reason: string;
+  createdAt: number;
+  expiresAt: number;
+  status: 'pending' | 'accepted' | 'rejected' | 'expired';
+}
+
+export type CoachSpecialty =
+  | 'Tático'
+  | 'Motivador'
+  | 'Especialista CT'
+  | 'Especialista TR'
+  | 'Desenvolvimento'
+  | 'Anti-Strat';
+
+export const COACH_SPECIALTY_META: Record<
+  CoachSpecialty,
+  { label: string; effectSummary: string }
+> = {
+  Tático: {
+    label: 'Tático',
+    effectSummary: 'Eleva o poder tático estrutural da equipe em ambos os lados.',
+  },
+  Motivador: {
+    label: 'Motivador',
+    effectSummary: 'Segura a moral em derrotas seguidas e melhora desempenho em Overtime.',
+  },
+  'Especialista CT': {
+    label: 'Especialista CT',
+    effectSummary: 'Bônus extra de leitura defensiva e retakes no lado Contra-Terrorista.',
+  },
+  'Especialista TR': {
+    label: 'Especialista TR',
+    effectSummary: 'Bônus extra de execuções, entrada em bombsite e domínio de mapa no TR.',
+  },
+  Desenvolvimento: {
+    label: 'Desenvolvimento',
+    effectSummary: 'Acelera evolução de jogadores jovens e eficácia de treinos.',
+  },
+  'Anti-Strat': {
+    label: 'Anti-Strat',
+    effectSummary: 'Aumenta leitura sobre o adversário e vantagem em partidas decisivas.',
+  },
+};
+
+export interface CoachProfile {
+  id: string;
+  name: string;
+  nationality: string;
+  age: number;
+  rating: number; // 62..96
+  tacticalSkill: number;
+  motivationSkill: number;
+  scoutingSkill: number;
+  specialty: CoachSpecialty;
+  salary: number; // weekly USD
+  buyoutFee: number;
+  teamId: string | null; // null = Free Agent
+  contractSeasonsLeft: number;
+  titlesWon: number;
+  reputation: number; // 20..99
+}
+
+export interface HeadToHeadMatchItem {
+  matchId: string;
+  tournamentName: string;
+  tournamentTier: TournamentTier;
+  format: 'MD1' | 'MD3';
+  teamAId: string;
+  teamBId: string;
+  scoreA: number;
+  scoreB: number;
+  mapsSummary: string;
+  winnerId: string | null;
+  finishedAt: number;
+}
+
+export interface HeadToHeadRecord {
+  key: string; // canonical `${minId}__${maxId}`
+  teamAId: string;
+  teamBId: string;
+  winsA: number;
+  winsB: number;
+  mapsWonA: number;
+  mapsWonB: number;
+  roundsWonA: number;
+  roundsWonB: number;
+  currentStreakTeamId: string | null;
+  currentStreakCount: number;
+  lastPlayedAt: number;
+  recentMatches: HeadToHeadMatchItem[];
+}
+
+export type DailyWeaponMetaId =
+  | 'awp_dominance'
+  | 'rifle_headshot'
+  | 'utility_execute'
+  | 'smg_rush_eco'
+  | 'pistol_clutch'
+  | 'lurk_silencer'
+  | 'balanced_classic';
+
+export interface DailyWeaponMeta {
+  id: DailyWeaponMetaId;
+  patchVersion: string;
+  title: string;
+  summary: string;
+  buffedNote: string;
+  nerfedNote: string;
+  dateKey: string; // YYYY-MM-DD BRT
+  activatedAt: number;
+  nextPatchAt: number;
+  favoredRoles: PlayerRole[];
+  favoredStyles: TacticalStyle[];
+  attributeFocus: keyof PlayerAttributes;
+  roleBoostPct: number;
+  styleBoostPct: number;
+}
+
+export const DAILY_WEAPON_META_CATALOG: Omit<
+  DailyWeaponMeta,
+  'patchVersion' | 'dateKey' | 'activatedAt' | 'nextPatchAt'
+>[] = [
+  {
+    id: 'awp_dominance',
+    title: 'Meta da AWP Dominante',
+    summary: 'Velocidade de scope e mobilidade com rifles de precisão favorecem pickoffs de longa distância.',
+    buffedNote: 'AWPers (+2.6% impacto) · Estilo Double AWP (+2.2%) · Atributo Reflexo',
+    nerfedNote: 'Entradas apressadas sem flash sofrem maior punição.',
+    favoredRoles: ['AWPer'],
+    favoredStyles: ['Double AWP', 'Default Controlado'],
+    attributeFocus: 'reflex',
+    roleBoostPct: 2.6,
+    styleBoostPct: 2.2,
+  },
+  {
+    id: 'rifle_headshot',
+    title: 'Patch de Rifles & Tap-Aim (AK-47 / M4)',
+    summary: 'Recuperação de recuo aprimorada premia duelos limpos de AK-47 e M4A4 no meio do mapa.',
+    buffedNote: 'Riflers e Entries (+2.2% impacto) · Estilo Equilibrado (+2.0%) · Atributo Mira',
+    nerfedNote: 'Forçados de SMG perdem alcance efetivo.',
+    favoredRoles: ['Rifler', 'Entry'],
+    favoredStyles: ['Equilibrado', 'Default Controlado'],
+    attributeFocus: 'aim',
+    roleBoostPct: 2.2,
+    styleBoostPct: 2.0,
+  },
+  {
+    id: 'utility_execute',
+    title: 'Era dos Utilitários & Execuções',
+    summary: 'Smokes mais densas e dano de HE/Molotov ampliam o impacto de táticas ensaiadas em equipe.',
+    buffedNote: 'IGLs e Riflers (+2.3% impacto) · Execute Rápido & Retake Coordenado (+2.4%) · Utilitários',
+    nerfedNote: 'Jogadas individuais isoladas têm menos espaço.',
+    favoredRoles: ['IGL', 'Rifler'],
+    favoredStyles: ['Execute Rápido', 'Retake Coordenado'],
+    attributeFocus: 'utility',
+    roleBoostPct: 2.3,
+    styleBoostPct: 2.4,
+  },
+  {
+    id: 'smg_rush_eco',
+    title: 'Meta de SMGs, MP9 & Forçados Agressivos',
+    summary: 'Precisão em movimento com MP9/MAC-10 acelera quebras econômicas e entradas explosivas.',
+    buffedNote: 'Entries (+2.5% impacto) · Execute Rápido (+2.3%) · Atributo Reflexo',
+    nerfedNote: 'Setups muito lentos sofrem contra rush em eco/forçado.',
+    favoredRoles: ['Entry'],
+    favoredStyles: ['Execute Rápido'],
+    attributeFocus: 'reflex',
+    roleBoostPct: 2.5,
+    styleBoostPct: 2.3,
+  },
+  {
+    id: 'pistol_clutch',
+    title: 'Meta de Pistols & Clutches Finais',
+    summary: 'Deagle e USP-S com alta precisão no primeiro disparo decidem rounds 1vX e viradas.',
+    buffedNote: 'Lurkers e IGLs (+2.2% impacto) · Retake Coordenado (+2.1%) · Atributo Clutch',
+    nerfedNote: 'Trocas desorganizadas em vantagem numérica punem mais.',
+    favoredRoles: ['Lurker', 'IGL'],
+    favoredStyles: ['Retake Coordenado', 'Equilibrado'],
+    attributeFocus: 'clutch',
+    roleBoostPct: 2.2,
+    styleBoostPct: 2.1,
+  },
+  {
+    id: 'lurk_silencer',
+    title: 'Patch M4A1-S & Rotações Silenciosas',
+    summary: 'Armas silenciadas e controle tardio de mapa valorizam leitura de espaço e flancos.',
+    buffedNote: 'Lurkers e AWPers (+2.3% impacto) · Default Controlado (+2.2%) · Noção de Jogo',
+    nerfedNote: 'Rushes previsíveis caem fácil em crossfires.',
+    favoredRoles: ['Lurker', 'AWPer'],
+    favoredStyles: ['Default Controlado', 'Double AWP'],
+    attributeFocus: 'gameSense',
+    roleBoostPct: 2.3,
+    styleBoostPct: 2.2,
+  },
+];
+
+export type FanStoreProductKey =
+  | 'socio_torcedor'
+  | 'jerseys'
+  | 'caps_hoodies'
+  | 'weapon_skins'
+  | 'match_tickets'
+  | 'collector_box'
+  | 'vip_watchparty';
+
+export type FanStorePriceTier = 'acessivel' | 'padrao' | 'premium';
+
+export interface FanStoreProductSpec {
+  key: FanStoreProductKey;
+  name: string;
+  category: string;
+  unitPrice: number;
+  unlockCost: number;
+  upgradeCostBase: number;
+  maxLevel: number;
+  description: string;
+}
+
+export const FAN_STORE_CATALOG: FanStoreProductSpec[] = [
+  {
+    key: 'socio_torcedor',
+    name: 'Plano Sócio-Torcedor',
+    category: 'Assinatura',
+    unitPrice: 18,
+    unlockCost: 0,
+    upgradeCostBase: 45_000,
+    maxLevel: 5,
+    description: 'Assinatura recorrente da torcida com benefícios exclusivos, gera caixa fixo constante.',
+  },
+  {
+    key: 'jerseys',
+    name: 'Camisas Oficiais (Pro Jersey)',
+    category: 'Vestuário',
+    unitPrice: 65,
+    unlockCost: 0,
+    upgradeCostBase: 55_000,
+    maxLevel: 5,
+    description: 'Camisa oficial personalizável com o escudo e patrocinador do clube.',
+  },
+  {
+    key: 'caps_hoodies',
+    name: 'Bonés & Moletons Streetwear',
+    category: 'Vestuário',
+    unitPrice: 52,
+    unlockCost: 35_000,
+    upgradeCostBase: 48_000,
+    maxLevel: 5,
+    description: 'Linha casual da organização com bonés bordados, moletons e jaquetas.',
+  },
+  {
+    key: 'weapon_skins',
+    name: 'Skins & Adesivos Exclusivos',
+    category: 'Digital',
+    unitPrice: 28,
+    unlockCost: 55_000,
+    upgradeCostBase: 65_000,
+    maxLevel: 5,
+    description: 'Coleção digital do clube disponível o ano inteiro para a comunidade.',
+  },
+  {
+    key: 'match_tickets',
+    name: 'Ingressos para Jogos Importantes',
+    category: 'Bilheteria',
+    unitPrice: 44,
+    unlockCost: 40_000,
+    upgradeCostBase: 60_000,
+    maxLevel: 5,
+    description: 'Bilheteria física e arena para Clássicos, Playoffs, Masters, Regionais, RMR e Major.',
+  },
+  {
+    key: 'collector_box',
+    name: 'Box Colecionador & Mousepad Pro',
+    category: 'Edição Limitada',
+    unitPrice: 95,
+    unlockCost: 75_000,
+    upgradeCostBase: 85_000,
+    maxLevel: 5,
+    description: 'Kit premium com mousepad autografado pelo elenco, chaveiro metálico e poster.',
+  },
+  {
+    key: 'vip_watchparty',
+    name: 'Passaporte Watch Party & Meet VIP',
+    category: 'Experiência',
+    unitPrice: 78,
+    unlockCost: 65_000,
+    upgradeCostBase: 75_000,
+    maxLevel: 5,
+    description: 'Experiência VIP presencial e digital com sessão de autógrafos e bastidores.',
+  },
+];
+
+export interface ClubFanStoreState {
+  productLevels: Record<FanStoreProductKey, number>; // 0 = locked, 1..5 = active level
+  priceTier: FanStorePriceTier;
+  socioMembers: number;
+  totalRevenue: number;
+  seasonRevenue: number;
+  lastDayRevenue: number;
+  unitsSoldTotal: number;
+  revenueByCategory: Record<FanStoreProductKey, number>;
+  revenueByRegion: {
+    AMERICAS: number;
+    EUROPE: number;
+    APAC: number;
+  };
+  lastSettlementAt: number;
+}
+
+export interface FanStoreSalesRankRow {
+  teamId: string;
+  teamName: string;
+  teamTag: string;
+  division: number;
+  region: string;
+  hqCityId?: string;
+  primaryColor: string;
+  secondaryColor: string;
+  emblemStyle: number;
+  isHuman: boolean;
+  fanbase: number;
+  socioMembers: number;
+  totalRevenue: number;
+  seasonRevenue: number;
+  unitsSoldTotal: number;
+  topProductKey: FanStoreProductKey;
+  revenueByCategory: Record<FanStoreProductKey, number>;
+  revenueByRegion: {
+    AMERICAS: number;
+    EUROPE: number;
+    APAC: number;
+  };
 }
 
 export interface TournamentPostStudy {
@@ -1442,6 +1861,13 @@ export interface WorldSnapshot {
   seasonAwardsHistory?: SeasonAwardsEntry[];
   loanMarket?: Player[];
   myTransferOffers?: TransferOffer[];
+  myManagerCareer?: ManagerCareerProfile | null;
+  myJobOffers?: ManagerJobOffer[];
+  managersTop?: ManagerCareerProfile[];
+  coaches?: CoachProfile[];
+  activeWeaponMeta?: DailyWeaponMeta | null;
+  preContractPool?: Player[];
+  salesRanking?: FanStoreSalesRankRow[];
   isAdmin?: boolean;
   adminLogs?: AdminActionLog[];
 }
@@ -1451,4 +1877,15 @@ export interface TeamFullDetail {
   players: Player[];
   recentMatches: Match[];
   upcomingMatches: Match[];
+  coach?: CoachProfile | null;
+  managerCareer?: ManagerCareerProfile | null;
+  h2hVsMyTeam?: HeadToHeadRecord | null;
+  topRivalH2H?: {
+    opponentId: string;
+    opponentName: string;
+    opponentTag: string;
+    winsFor: number;
+    winsAgainst: number;
+    totalMatches: number;
+  }[];
 }

@@ -170,11 +170,20 @@ async function startServer() {
       res.status(404).json({ error: 'Partida não encontrada.' });
       return;
     }
-    res.json({ match });
+    const h2h = worldEngine.getHeadToHead(match.teamAId, match.teamBId);
+    res.json({ match, h2h });
   });
 
-  app.get('/api/teams/:id', (req: Request, res: Response) => {
-    const detail = worldEngine.getTeamDetail(String(req.params.id));
+  app.get('/api/h2h', (req: Request, res: Response) => {
+    const teamA = typeof req.query.teamA === 'string' ? req.query.teamA : '';
+    const teamB = typeof req.query.teamB === 'string' ? req.query.teamB : '';
+    const h2h = worldEngine.getHeadToHead(teamA, teamB);
+    res.json({ h2h });
+  });
+
+  app.get('/api/teams/:id', optionalAuth, (req: AuthRequest, res: Response) => {
+    const viewerTeam = req.user?.uid ? worldEngine.getTeamByOwnerUid(req.user.uid) : null;
+    const detail = worldEngine.getTeamDetail(String(req.params.id), viewerTeam?.id ?? null);
     if (!detail) {
       res.status(404).json({ error: 'Equipe não encontrada.' });
       return;
@@ -1280,6 +1289,113 @@ async function startServer() {
       res.json(result);
     } catch (err: unknown) {
       res.status(400).json({ error: err instanceof Error ? err.message : 'Erro ao responder proposta.' });
+    }
+  });
+
+  // Manager Career (Level, Reputation, Style & Club Switching)
+  app.post('/api/career/style', requireAuth, (req: AuthRequest, res: Response) => {
+    try {
+      const { styleBonus } = req.body ?? {};
+      const allowed = ['Tático', 'Gestor Financeiro', 'Formador de Base', 'Caçador de Títulos', 'Estrategista LAN'];
+      if (typeof styleBonus !== 'string' || !allowed.includes(styleBonus)) {
+        res.status(400).json({ error: 'Estilo de manager inválido.' });
+        return;
+      }
+      const result = worldEngine.setManagerStyle(req.user!.uid, styleBonus as any);
+      res.json(result);
+    } catch (err: unknown) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Erro ao atualizar estilo de carreira.' });
+    }
+  });
+
+  app.post('/api/career/offers/request', requireAuth, (req: AuthRequest, res: Response) => {
+    try {
+      const result = worldEngine.requestManagerJobOffers(req.user!.uid);
+      res.json(result);
+    } catch (err: unknown) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Erro ao buscar propostas de carreira.' });
+    }
+  });
+
+  app.post('/api/career/offers/respond', requireAuth, (req: AuthRequest, res: Response) => {
+    try {
+      const { offerId, action } = req.body ?? {};
+      if (typeof offerId !== 'string' || !offerId || (action !== 'accept' && action !== 'reject')) {
+        res.status(400).json({ error: 'Parâmetros inválidos para responder convite de clube.' });
+        return;
+      }
+      const result = worldEngine.respondManagerJobOffer(req.user!.uid, offerId, action);
+      res.json(result);
+    } catch (err: unknown) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Erro ao processar troca de clube.' });
+    }
+  });
+
+  // Coaches Market
+  app.post('/api/coaches/hire', requireAuth, (req: AuthRequest, res: Response) => {
+    try {
+      const { coachId } = req.body ?? {};
+      if (typeof coachId !== 'string' || !coachId) {
+        res.status(400).json({ error: 'ID do técnico inválido.' });
+        return;
+      }
+      const result = worldEngine.hireCoach(req.user!.uid, coachId);
+      res.json(result);
+    } catch (err: unknown) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Erro ao contratar técnico.' });
+    }
+  });
+
+  app.post('/api/coaches/fire', requireAuth, (req: AuthRequest, res: Response) => {
+    try {
+      const result = worldEngine.fireCoach(req.user!.uid);
+      res.json(result);
+    } catch (err: unknown) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Erro ao demitir técnico.' });
+    }
+  });
+
+  // Pre-Contracts
+  app.post('/api/market/pre-contract', requireAuth, (req: AuthRequest, res: Response) => {
+    try {
+      const { playerId } = req.body ?? {};
+      if (typeof playerId !== 'string' || !playerId) {
+        res.status(400).json({ error: 'ID do jogador inválido.' });
+        return;
+      }
+      const result = worldEngine.signPreContract(req.user!.uid, playerId);
+      res.json(result);
+    } catch (err: unknown) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Erro ao assinar pré-contrato.' });
+    }
+  });
+
+  // Club Fan Store (Sócio-Torcedor, Camisas, Bonés, Skins, Ingressos, Box & VIP)
+  app.post('/api/club/fanstore/upgrade', requireAuth, (req: AuthRequest, res: Response) => {
+    try {
+      const { productKey } = req.body ?? {};
+      if (typeof productKey !== 'string' || !productKey) {
+        res.status(400).json({ error: 'Produto da loja inválido.' });
+        return;
+      }
+      const result = worldEngine.upgradeFanStoreProduct(req.user!.uid, productKey as any);
+      res.json(result);
+    } catch (err: unknown) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Erro ao evoluir produto da loja.' });
+    }
+  });
+
+  app.post('/api/club/fanstore/price', requireAuth, (req: AuthRequest, res: Response) => {
+    try {
+      const { priceTier } = req.body ?? {};
+      if (priceTier !== 'acessivel' && priceTier !== 'padrao' && priceTier !== 'premium') {
+        res.status(400).json({ error: 'Política de preço inválida.' });
+        return;
+      }
+      const result = worldEngine.setFanStorePriceTier(req.user!.uid, priceTier);
+      res.json(result);
+    } catch (err: unknown) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Erro ao ajustar preço da loja.' });
     }
   });
 

@@ -34,6 +34,8 @@ import { TeamLogo } from '../TeamLogo.tsx';
 import { TeamJerseySvg } from '../TeamJerseySvg.tsx';
 import { PlayerModal } from '../PlayerModal.tsx';
 import { ClubFinanceHub } from './ClubFinanceHub.tsx';
+import { ManagerCareerPanel } from './ManagerCareerPanel.tsx';
+import { ClubFanStorePanel } from './ClubFanStorePanel.tsx';
 import {
   Shield,
   Dumbbell,
@@ -97,7 +99,7 @@ export const MyTeamView: React.FC<MyTeamViewProps> = ({
 }) => {
   const { t } = useI18n();
   const myTeam = world.myTeamId ? teamsMap[world.myTeamId] : null;
-  const [subTab, setSubTab] = useState<'roster' | 'tactics' | 'hq' | 'brand' | 'academy' | 'finances' | 'store' | 'history'>('roster');
+  const [subTab, setSubTab] = useState<'roster' | 'tactics' | 'career' | 'fanstore' | 'hq' | 'brand' | 'academy' | 'finances' | 'store' | 'history'>('roster');
   const [selectedPlayerId, setSelectedPlayerId] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [feedback, setFeedback] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
@@ -409,6 +411,8 @@ export const MyTeamView: React.FC<MyTeamViewProps> = ({
             [
               ['roster', t('team.tabRoster')],
               ['tactics', t('team.tabTactics')],
+              ['career', 'Carreira & Técnico'],
+              ['fanstore', 'Loja da Torcida'],
               ['hq', t('team.tabHq')],
               ['brand', 'Torcida & Camisa'],
               ['academy', t('team.tabAcademy')],
@@ -781,6 +785,34 @@ export const MyTeamView: React.FC<MyTeamViewProps> = ({
 
       {subTab === 'tactics' && (
         <div className="space-y-6">
+          {world.activeWeaponMeta && (
+            <div className="bg-[#121722] border border-slate-800 rounded-lg p-4 flex flex-wrap items-center justify-between gap-4">
+              <div className="space-y-1 min-w-0">
+                <div className="flex flex-wrap items-center gap-2 text-xs font-mono">
+                  <span className="text-amber-400 font-bold">
+                    PATCH DIÁRIO {world.activeWeaponMeta.patchVersion}
+                  </span>
+                  <span className="text-slate-600">·</span>
+                  <span className="text-white font-sans font-semibold">
+                    {world.activeWeaponMeta.title}
+                  </span>
+                </div>
+                <div className="text-xs text-slate-300">
+                  {world.activeWeaponMeta.summary}
+                </div>
+                <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px] font-mono pt-0.5">
+                  <span className="text-emerald-400">▲ {world.activeWeaponMeta.buffedNote}</span>
+                  <span className="text-rose-400">▼ {world.activeWeaponMeta.nerfedNote}</span>
+                </div>
+              </div>
+              <div className="text-right font-mono text-[11px] text-slate-400 shrink-0 tabular-nums">
+                <div>Estilos em alta:</div>
+                <div className="text-amber-300 font-semibold">
+                  {world.activeWeaponMeta.favoredStyles.join(' · ')}
+                </div>
+              </div>
+            </div>
+          )}
           {myTeam.lastTournamentReview && (
             <div className="bg-[#121722] border border-slate-800 rounded-lg p-5 space-y-3">
               <div className="flex flex-wrap items-center justify-between gap-3">
@@ -2216,6 +2248,22 @@ export const MyTeamView: React.FC<MyTeamViewProps> = ({
           </div>
         );
       })()}
+
+      {subTab === 'career' && (
+        <ManagerCareerPanel
+          world={world}
+          myTeam={myTeam}
+          teamsMap={teamsMap}
+          onRefresh={onRefresh}
+        />
+      )}
+
+      {subTab === 'fanstore' && (
+        <ClubFanStorePanel
+          myTeam={myTeam}
+          onRefresh={onRefresh}
+        />
+      )}
 
       {selectedPlayer && (
         <PlayerModal
