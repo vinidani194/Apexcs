@@ -474,7 +474,7 @@ export const MyTeamView: React.FC<MyTeamViewProps> = ({
                 <div className="text-[11px] text-slate-400">
                   {autopilotCfg.lastSummary
                     ? `Última ação da IA offline: ${autopilotCfg.lastSummary}`
-                    : 'Nos jogos de divisão os reservas rodam automaticamente para manter ritmo; em finais/Masters entram os 5 mais fortes; offline a IA assume tudo.'}
+                    : 'Offline, seu clube age com 100% da mesma autonomia dos clubes de IA: disputa leilões, mercado, sondagens, base, CT, Staff, Loja, Escritórios e Estádio.'}
                 </div>
               </div>
             </div>
@@ -483,8 +483,8 @@ export const MyTeamView: React.FC<MyTeamViewProps> = ({
                 [
                   ['autoRotateWhenOnline', 'Rodízio Auto (Jogos)'],
                   ['autoLineupAndTactics', 'Escalação & Táticas'],
-                  ['autoTransfers', 'Mercado (Por Função)'],
-                  ['autoUpgradesAndSponsors', 'QG & Patrocínios'],
+                  ['autoTransfers', 'Mercado, Leilões & Base'],
+                  ['autoUpgradesAndSponsors', 'Evoluções, Arena & Patrocínios'],
                 ] as const
               ).map(([field, label]) => (
                 <label key={field} className="inline-flex items-center gap-1.5 cursor-pointer select-none">

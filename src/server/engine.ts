@@ -714,6 +714,7 @@ export class CSWorldEngine {
   private stateFile: string;
   private skipDiskWrite: boolean;
   private messageRateWindow = new Map<string, number[]>();
+  private lastAcademyGemPromotedAt = new Map<string, number>();
 
   constructor(options?: { stateFile?: string; skipDiskWrite?: boolean }) {
     this.stateFile = options?.stateFile ?? STATE_FILE;
@@ -6510,16 +6511,80 @@ export class CSWorldEngine {
     return now - (team.lastSeenOnlineAt ?? 0) >= 90_000;
   }
 
+  private getAutonomousTransferClubs(now: number): Team[] {
+    return Object.values(this.world.teams).filter((t) => {
+      if (!t.isHuman) return true;
+      if (!this.isHumanTeamOffline(t, now)) return false;
+      return this.getEffectiveAutopilotSettings(t).autoTransfers;
+    });
+  }
+
+  private getAutonomousUpgradeClubs(now: number): Team[] {
+    return Object.values(this.world.teams).filter((t) => {
+      if (!t.isHuman) return true;
+      if (!this.isHumanTeamOffline(t, now)) return false;
+      return this.getEffectiveAutopilotSettings(t).autoUpgradesAndSponsors;
+    });
+  }
+
+  private recordOfflineAutopilotAction(
+    team: Team,
+    actionSummary: string,
+    now: number,
+    category: 'market' | 'club' = 'club',
+    actionTab: 'team' | 'market' | 'hq' | 'cities' | 'store' = 'team'
+  ) {
+    if (!team.isHuman) return;
+    const ap = this.getEffectiveAutopilotSettings(team);
+    team.offlineAutopilot = {
+      ...ap,
+      lastRunAt: now,
+      lastSummary: actionSummary,
+    };
+    const resolvedTab: 'team' | 'market' | 'home' =
+      actionTab === 'market' ? 'market' : 'team';
+    this.pushTeamNotification(
+      team.id,
+      {
+        category,
+        title: `Piloto Automático (Offline): ${actionSummary.slice(0, 78)}`,
+        body: actionSummary,
+        actionTab: resolvedTab,
+      },
+      now
+    );
+  }
+
   private doesTeamNeedPlayerRole(teamId: string, candidate: Player, maxPerRole = 2): boolean {
-    const roster = Object.values(this.world.players).filter((p) => p.teamId === teamId);
+    const roster = Object.values(this.world.players).filter((p) => p.teamId === teamId && !p.isStandIn);
     const sameRole = roster.filter((p) => p.role === candidate.role).sort((a, b) => b.overall - a.overall);
-    if (sameRole.length === 0) return true; // Missing role -> high priority!
-    if (sameRole.length >= maxPerRole) {
-      // Never hoard 3+ players of the same role unless candidate is a clear superstar upgrade (+4 OVR over best in role)
-      return candidate.overall >= sameRole[0].overall + 4 && roster.length < MAX_ROSTER_SIZE;
+
+    // If roster is already 10/10, confirm there is at least one permanent weaker player we can release to make room!
+    if (roster.length >= MAX_ROSTER_SIZE) {
+      const canReleaseSameRole = sameRole.some((p) => !p.loanedFromTeamId && p.overall < candidate.overall);
+      const canReleaseBench =
+        sameRole.length === 0 &&
+        roster.some((p) => !p.isStarter && !p.loanedFromTeamId && p.overall < candidate.overall);
+      if (!canReleaseSameRole && !canReleaseBench) return false;
     }
-    // Has 1 player in this role: accept if clear starter upgrade (+2 OVR) or building depth (< 8 players)
-    return candidate.overall >= sameRole[0].overall + 2 || (roster.length < 8 && candidate.overall >= sameRole[0].overall - 4);
+
+    if (sameRole.length === 0) return true; // Missing role -> immediate priority even at 10/10!
+
+    const bestInRole = sameRole[0];
+    // Aggressive upgrade whenever the club's best player in this role is under 85 OVR (even with a 10/10 squad!)
+    // e.g. 80 OVR IGL immediately pursues an 82+, 85+, or 90+ IGL on the market/auction/inquiry!
+    if (bestInRole.overall < 85 && candidate.overall >= bestInRole.overall + 2) {
+      return true;
+    }
+    // Star-level upgrade when best in role is already 85+ OVR (still upgrades even at 10/10!)
+    if (bestInRole.overall >= 85 && candidate.overall >= bestInRole.overall + 3) {
+      return true;
+    }
+    // Building role depth/backup when the squad still has room under MAX_ROSTER_SIZE
+    if (sameRole.length < maxPerRole && roster.length < MAX_ROSTER_SIZE) {
+      return candidate.overall >= bestInRole.overall - 4;
+    }
+    return false;
   }
 
   private integrateNewSigningIntoSquad(
@@ -6534,43 +6599,64 @@ export class CSWorldEngine {
     const team = this.world.teams[teamId];
     let releasedPlayer: Player | null = null;
 
+    const releaseToFreeAgency = (victim: Player, reasonLabel: string) => {
+      victim.teamId = null;
+      victim.isStarter = false;
+      victim.listedForTransfer = false;
+      victim.loanAvailable = false;
+      victim.benchMatchesStreak = 0;
+      victim.marketValue = Math.max(
+        12_000,
+        Math.round((victim.marketValue * 0.9) / 1000) * 1000
+      );
+      victim.askingPrice = victim.marketValue;
+      releasedPlayer = victim;
+      if (team?.isHuman) {
+        this.pushTeamNotification(
+          team.id,
+          {
+            category: 'market',
+            title: `Dispensa ${reasonLabel}: ${victim.nickname}`,
+            body: `Com a chegada de ${signing.nickname} (${signing.role} · ${signing.overall} OVR), ${victim.nickname} (${victim.role} · ${victim.overall} OVR) foi dispensado para o mercado livre.`,
+            actionTab: 'team',
+          },
+          now
+        );
+      }
+    };
+
     // 1) Same-role excess cleanup: if the club ALREADY has 2+ players in signing.role (1 starter + 1+ backup),
-    // automatically dismiss the weakest reserve of THAT EXACT SAME ROLE if signing has a higher OVR!
-    // The dismissed reserve enters Free Agency at a slight market discount, feeding lower-division clubs!
+    // automatically dismiss the weakest permanent player of THAT EXACT SAME ROLE if signing has a higher OVR!
     const existingSameRole = Object.values(this.world.players)
       .filter((p) => p.teamId === teamId && p.id !== signing.id && p.role === signing.role && !p.isStandIn)
       .sort((a, b) => a.overall - b.overall);
 
     if (existingSameRole.length >= 2) {
-      // Prefer releasing a bench player of the exact same role who is permanent (not loaned-in) and weaker than signing
       const weakestBenchSameRole =
         existingSameRole.find((p) => !p.isStarter && !p.loanedFromTeamId && p.overall < signing.overall) ??
         existingSameRole.find((p) => !p.loanedFromTeamId && p.overall < signing.overall);
       if (weakestBenchSameRole) {
-        weakestBenchSameRole.teamId = null;
-        weakestBenchSameRole.isStarter = false;
-        weakestBenchSameRole.listedForTransfer = false;
-        weakestBenchSameRole.loanAvailable = false;
-        weakestBenchSameRole.benchMatchesStreak = 0;
-        weakestBenchSameRole.marketValue = Math.max(
-          12_000,
-          Math.round((weakestBenchSameRole.marketValue * 0.9) / 1000) * 1000
-        );
-        weakestBenchSameRole.askingPrice = weakestBenchSameRole.marketValue;
-        releasedPlayer = weakestBenchSameRole;
-        if (team?.isHuman) {
-          this.pushTeamNotification(
-            team.id,
-            {
-              category: 'market',
-              title: `Dispensa na posição (${signing.role}): ${weakestBenchSameRole.nickname}`,
-              body: `Com a chegada de ${signing.nickname} (${signing.overall} OVR), o reserva de menor OVR da posição (${weakestBenchSameRole.nickname} · ${weakestBenchSameRole.overall} OVR) foi dispensado para o mercado livre.`,
-              actionTab: 'team',
-            },
-            now
-          );
-        }
+        releaseToFreeAgency(weakestBenchSameRole, `na posição (${signing.role})`);
       }
+    }
+
+    // 1b) Hard 10/10 roster cap enforcement: if signing pushed squad over MAX_ROSTER_SIZE,
+    // dismiss the weakest permanent player of the SAME ROLE first, or weakest permanent bench player overall!
+    let fullSquad = Object.values(this.world.players).filter((p) => p.teamId === teamId && !p.isStandIn);
+    while (fullSquad.length > MAX_ROSTER_SIZE) {
+      const others = fullSquad.filter((p) => p.id !== signing.id && !p.loanedFromTeamId);
+      if (others.length === 0) break;
+      const sameRoleOthers = others
+        .filter((p) => p.role === signing.role)
+        .sort((a, b) => Number(a.isStarter) - Number(b.isStarter) || a.overall - b.overall);
+      const benchOthers = others
+        .filter((p) => !p.isStarter)
+        .sort((a, b) => a.overall - b.overall);
+      const anyOthers = [...others].sort((a, b) => a.overall - b.overall);
+      const victim = sameRoleOthers[0] ?? benchOthers[0] ?? anyOthers[0];
+      if (!victim) break;
+      releaseToFreeAgency(victim, victim.role === signing.role ? `na posição (${signing.role})` : 'para vaga no elenco (10/10)');
+      fullSquad = Object.values(this.world.players).filter((p) => p.teamId === teamId && !p.isStandIn);
     }
 
     const roster = Object.values(this.world.players).filter((p) => p.teamId === teamId && p.id !== signing.id);
@@ -6609,7 +6695,7 @@ export class CSWorldEngine {
       }
     }
 
-    if (team && !team.isHuman) {
+    if (team && (!team.isHuman || (this.isHumanTeamOffline(team, now) && this.getEffectiveAutopilotSettings(team).autoLineupAndTactics))) {
       this.autoRotateTeamSquad(teamId, now, false, { isBigStage: true });
     }
     return { releasedPlayer };
@@ -6646,13 +6732,15 @@ export class CSWorldEngine {
       prospect.buyoutClause = computeBuyoutClause(prospect);
       this.world.players[prospect.id] = prospect;
       this.integrateNewSigningIntoSquad(team.id, prospect, now);
+      if (team.isHuman) {
+        this.recordOfflineAutopilotAction(team, `Promoveu ${prospect.nickname} (${prospect.role} · ${prospect.overall} OVR) da Base`, now, 'market', 'team');
+      }
       this.dirty = true;
       return true;
     }
 
-    // B) Market Search Specifically for `role` (Free Agents + Listed Players)
-    const reserveCash = team.isHuman ? 75_000 : 25_000;
-    const spendable = Math.max(0, team.cash - reserveCash);
+    // B) Market Search Specifically for `role` (Free Agents + Listed Players) — no percentage cap!
+    const spendable = Math.max(0, team.cash - 15_000);
     const candidates = Object.values(this.world.players)
       .filter((p) => {
         if (p.role !== role || p.isAcademy || p.isStandIn || p.loanedFromTeamId) return false;
@@ -6680,25 +6768,29 @@ export class CSWorldEngine {
       pickMarket.contractSeasonsLeft = 3;
       pickMarket.buyoutClause = computeBuyoutClause(pickMarket);
       this.integrateNewSigningIntoSquad(team.id, pickMarket, now);
+      if (team.isHuman) {
+        this.recordOfflineAutopilotAction(team, `Repôs ${role} contratando ${pickMarket.nickname} (${pickMarket.overall} OVR · $${price.toLocaleString('pt-BR')})`, now, 'market', 'team');
+      }
       this.dirty = true;
       return true;
     }
 
-    // C) Domino Club-to-Club Inquiry (if urgent starter gap or wealthy club missing role backup)
-    if (dominoDepth < 2 && spendable >= 85_000) {
+    // C) Domino Club-to-Club Inquiry (if urgent starter gap or club missing role backup)
+    if (dominoDepth < 2 && spendable >= 55_000) {
       const dominoDone = this.tryAiClubInquiry(team, role, now, dominoDepth + 1);
       if (dominoDone) return true;
     }
 
     // D) Emergency Academy Graduate if starter role is completely missing (0 in role)
     if (sameRoleCount === 0) {
-      const baseOvr = clamp(63 + (5 - team.division) * 3 + (team.hq?.academyHub ?? 0) * 2, 62, 82);
+      const academyLv = team.hq?.academyHub ?? 0;
+      const baseOvr = clamp(65 + Math.round(academyLv * 2.1), 65, 86);
       const grad = createPlayer({
         baseOvr,
         role,
         teamId: team.id,
         isStarter: true,
-        age: randInt(17, 19),
+        age: randInt(16, 19),
       });
       this.world.players[grad.id] = grad;
       this.integrateNewSigningIntoSquad(team.id, grad, now);
@@ -6708,6 +6800,116 @@ export class CSWorldEngine {
     return false;
   }
 
+  // Fallback Academy Gem Promotion: when market/inquiries didn't yield an upgrade and the club invested heavily in Academy (especially 10/10!),
+  // promote a homegrown jewel from the Academy Pipeline (or graduate an elite 10/10 prospect) into the weakest / under-85 role!
+  private tryPromoteAcademyGemForClub(buyer: Team, now: number): string | null {
+    if (this.getRosterLockStatus(buyer.id, now).locked) return null;
+    const academyLv = buyer.hq?.academyHub ?? 0;
+    if (academyLv < 6) return null;
+
+    const lastProm = this.lastAcademyGemPromotedAt.get(buyer.id) ?? 0;
+    const cooldownMs = academyLv >= 10 ? 8 * 60 * 1000 : 14 * 60 * 1000;
+    if (now - lastProm < cooldownMs) return null;
+
+    const roster = Object.values(this.world.players).filter((p) => p.teamId === buyer.id && !p.isStandIn);
+    const coreRoles: PlayerRole[] = ['IGL', 'AWPer', 'Entry', 'Rifler', 'Lurker'];
+
+    // Identify priority role: missing role first -> weakest starter under 85 OVR -> role with < 2 players
+    const missingRole = coreRoles.find((r) => roster.filter((p) => p.role === r).length === 0);
+    const roleStrengths = coreRoles
+      .map((r) => {
+        const best = roster.filter((p) => p.role === r).sort((a, b) => b.overall - a.overall)[0];
+        return { role: r, bestOvr: best?.overall ?? 0, count: roster.filter((p) => p.role === r).length };
+      })
+      .sort((a, b) => a.bestOvr - b.bestOvr);
+
+    const weakestRoleEntry = roleStrengths[0];
+    const targetRole = missingRole ?? weakestRoleEntry?.role ?? 'Rifler';
+    const currentBestInTarget = weakestRoleEntry?.bestOvr ?? 0;
+
+    // 1) Check existing Academy Pipeline first for any prospect that truly upgrades a role (even at 10/10!)
+    const pipeline = buyer.academyPipeline ?? [];
+    const pipelineMatchIdx = pipeline.findIndex((p) => this.doesTeamNeedPlayerRole(buyer.id, p, 2));
+    if (pipelineMatchIdx !== -1) {
+      const [gem] = pipeline.splice(pipelineMatchIdx, 1);
+      // Boost gem slightly if Academy Hub is 9-10/10 and hasn't matured yet
+      if (academyLv >= 9 && gem.overall < 84) {
+        const boost = academyLv >= 10 ? randInt(3, 6) : randInt(2, 4);
+        gem.overall = clamp(gem.overall + boost, 72, 89);
+        gem.attributes.aim = clamp(gem.attributes.aim + boost, 60, 96);
+        gem.attributes.reflex = clamp(gem.attributes.reflex + boost, 60, 96);
+        gem.attributes.gameSense = clamp(gem.attributes.gameSense + boost, 60, 96);
+        gem.attributes.clutch = clamp(gem.attributes.clutch + boost, 60, 96);
+        gem.attributes.utility = clamp(gem.attributes.utility + boost, 60, 96);
+        gem.isWonderkid = true;
+        gem.potential = 5;
+      }
+      gem.teamId = buyer.id;
+      gem.isAcademy = false;
+      gem.contractSeasonsLeft = 4;
+      gem.buyoutClause = computeBuyoutClause(gem);
+      this.world.players[gem.id] = gem;
+      const { releasedPlayer } = this.integrateNewSigningIntoSquad(buyer.id, gem, now);
+      this.lastAcademyGemPromotedAt.set(buyer.id, now);
+      const summary = `Subiu joia da Base (Nv.${academyLv}/10): ${gem.nickname} (${gem.role} · ${gem.overall} OVR)${releasedPlayer ? ` no lugar de ${releasedPlayer.nickname}` : ''}`;
+      if (buyer.isHuman) {
+        this.recordOfflineAutopilotAction(buyer, summary, now, 'market', 'team');
+      }
+      if (gem.overall >= 80 || academyLv >= 9) {
+        this.pushNews(
+          'MERCADO',
+          `JOIA DA BASE PROMOVIDA: ${buyer.name} sobe ${gem.nickname} (${gem.age} anos · ${gem.role} · ${gem.overall} OVR)!`,
+          `Com Academia Nv.${academyLv}/10 e sem achar opção melhor no mercado, a ${buyer.tag} apostou na base e promoveu uma joia para o elenco principal.`,
+          [buyer.id],
+          now
+        );
+      }
+      this.dirty = true;
+      return summary;
+    }
+
+    // 2) When Academy Hub is elite (Nv. 8–10, especially 10/10!) and a starter is still < 85 OVR (or missing role),
+    // graduate a homegrown Wonderkid prospect scaled to Academy Hub level!
+    if (academyLv >= 8 && (missingRole || currentBestInTarget < 85)) {
+      const minOvr = academyLv >= 10 ? 81 : academyLv === 9 ? 77 : 74;
+      const maxOvr = academyLv >= 10 ? 88 : academyLv === 9 ? 84 : 81;
+      const desiredOvr = clamp(Math.max(minOvr, currentBestInTarget + randInt(2, 4)), minOvr, maxOvr);
+      // Only graduate if it is genuinely an upgrade over current best in role (or missing role)
+      if (!missingRole && desiredOvr < currentBestInTarget + 2) return null;
+
+      const grad = createPlayer({
+        baseOvr: desiredOvr,
+        role: targetRole,
+        teamId: buyer.id,
+        isStarter: true,
+        age: randInt(16, 18),
+      });
+      grad.potential = 5;
+      grad.isWonderkid = academyLv >= 9 || grad.overall >= 82;
+      grad.contractSeasonsLeft = 4;
+      grad.buyoutClause = computeBuyoutClause(grad);
+      this.world.players[grad.id] = grad;
+      const { releasedPlayer } = this.integrateNewSigningIntoSquad(buyer.id, grad, now);
+      this.lastAcademyGemPromotedAt.set(buyer.id, now);
+
+      const summary = `Revelou joia da Base (Nv.${academyLv}/10): ${grad.nickname} (${grad.role} · ${grad.overall} OVR · ${grad.age}a)${releasedPlayer ? ` dispensando ${releasedPlayer.nickname}` : ''}`;
+      if (buyer.isHuman) {
+        this.recordOfflineAutopilotAction(buyer, summary, now, 'market', 'team');
+      }
+      this.pushNews(
+        'MERCADO',
+        `FÁBRICA DE CRAQUES (BASE ${academyLv}/10): ${buyer.name} revela ${grad.nickname} (${grad.age} anos · ${grad.role} · ${grad.overall} OVR)!`,
+        `Sem encontrar reforço superior no mercado, a ${buyer.tag} recorreu à Academia Nv.${academyLv} e subiu a joia diretamente para disputar titularidade.${releasedPlayer ? ` ${releasedPlayer.nickname} (${releasedPlayer.overall} OVR) foi dispensado da posição.` : ''}`,
+        [buyer.id],
+        now
+      );
+      this.dirty = true;
+      return summary;
+    }
+
+    return null;
+  }
+
   private tryAiClubInquiry(
     buyer: Team,
     preferredRole: PlayerRole | null,
@@ -6715,30 +6917,33 @@ export class CSWorldEngine {
     dominoDepth = 0
   ): boolean {
     if (this.getRosterLockStatus(buyer.id, now).locked) return false;
-    const buyerRoster = Object.values(this.world.players).filter((p) => p.teamId === buyer.id);
+    const buyerRoster = Object.values(this.world.players).filter((p) => p.teamId === buyer.id && !p.isStandIn);
     const coreRoles: PlayerRole[] = ['IGL', 'AWPer', 'Entry', 'Rifler', 'Lurker'];
 
-    // Determine target role: preferredRole -> role with <2 players -> weakest starter role
+    // Determine target role: preferredRole -> missing role -> weakest starter < 85 OVR -> thin role (<2) -> weakest starter overall
     let targetRole = preferredRole;
     if (!targetRole) {
+      const missingRole = coreRoles.find((r) => buyerRoster.filter((p) => p.role === r).length === 0);
+      const weakestUnder85 = buyerRoster
+        .filter((p) => p.isStarter && p.overall < 85)
+        .sort((a, b) => a.overall - b.overall)[0];
       const thinRole = coreRoles.find((r) => buyerRoster.filter((p) => p.role === r).length < 2);
-      if (thinRole) {
-        targetRole = thinRole;
-      } else {
-        const weakestStarter = buyerRoster
-          .filter((p) => p.isStarter)
-          .sort((a, b) => a.overall - b.overall)[0];
-        targetRole = weakestStarter?.role ?? pick(coreRoles);
-      }
+      const weakestStarter = buyerRoster
+        .filter((p) => p.isStarter)
+        .sort((a, b) => a.overall - b.overall)[0];
+      targetRole = missingRole ?? weakestUnder85?.role ?? thinRole ?? weakestStarter?.role ?? pick(coreRoles);
     }
 
     const bestInRole = buyerRoster
       .filter((p) => p.role === targetRole)
       .sort((a, b) => b.overall - a.overall)[0];
-    const minNeededOvr = bestInRole ? bestInRole.overall + 2 : clamp(68 + (5 - buyer.division) * 4, 68, 86);
+    const minNeededOvr = bestInRole
+      ? bestInRole.overall + (bestInRole.overall < 85 ? 2 : 3)
+      : 68;
 
-    const budget = Math.floor(buyer.cash * (buyer.division <= 2 ? 0.72 : 0.58));
-    if (budget < 55_000) return false;
+    // NO percentage spending cap! Keep only a minimal $15k operating buffer.
+    const budget = Math.max(0, buyer.cash - 15_000);
+    if (budget < 45_000) return false;
 
     // Look for a target player of `targetRole` on another club (AI or Human!)
     const candidates = Object.values(this.world.players)
@@ -6746,6 +6951,7 @@ export class CSWorldEngine {
         if (p.role !== targetRole || !p.teamId || p.teamId === buyer.id) return false;
         if (p.isAcademy || p.isStandIn || p.loanedFromTeamId) return false;
         if (p.overall < minNeededOvr) return false;
+        if (!this.doesTeamNeedPlayerRole(buyer.id, p, 2)) return false;
         const seller = this.world.teams[p.teamId];
         if (!seller) return false;
         if (this.getRosterLockStatus(seller.id, now).locked) return false;
@@ -6764,7 +6970,7 @@ export class CSWorldEngine {
         return buyout * 0.72 <= budget;
       })
       .sort((a, b) => b.overall - a.overall)
-      .slice(0, 8);
+      .slice(0, 10);
 
     if (candidates.length === 0) return false;
     const target = candidates[0];
@@ -6785,8 +6991,6 @@ export class CSWorldEngine {
       hasBiddingWar,
     });
 
-    if (report.interestScore < 35) return false;
-
     const offerFee = Math.min(
       report.buyoutClause,
       Math.max(
@@ -6796,7 +7000,9 @@ export class CSWorldEngine {
     );
     const agentCommission = Math.round(((offerFee * report.agentCommissionPct) / 100) / 1000) * 1000;
     const totalCost = offerFee + agentCommission;
-    if (totalCost > buyer.cash * 0.8) return false;
+    if (totalCost > budget) return false;
+    // If buyer cannot cover buyout and interest is very low, skip; if buyer covers buyout or interest >= 28, proceed!
+    if (report.interestScore < 28 && offerFee < report.buyoutClause) return false;
 
     // If seller is a HUMAN club -> send a real interactive TransferOffer so the human manager can Accept / Counter / Reject!
     if (seller.isHuman) {
@@ -6839,11 +7045,14 @@ export class CSWorldEngine {
         },
         now
       );
+      if (buyer.isHuman) {
+        this.recordOfflineAutopilotAction(buyer, `Enviou sondagem por ${target.nickname} (${target.role} · ${target.overall} OVR) à ${seller.tag} por $${offerFee.toLocaleString('pt-BR')}`, now, 'market', 'market');
+      }
       this.dirty = true;
       return true;
     }
 
-    // AI-to-AI Club Negotiation respecting Buyout Clause & Agent verdict
+    // Club-to-Club Negotiation respecting Buyout Clause & Agent verdict
     const sellerAccepts = offerFee >= report.buyoutClause || offerFee >= report.estimatedClubAsk * 0.94;
     if (!sellerAccepts) return false;
 
@@ -6855,6 +7064,16 @@ export class CSWorldEngine {
     target.contractSeasonsLeft = 3;
     target.buyoutClause = computeBuyoutClause(target);
     const { releasedPlayer } = this.integrateNewSigningIntoSquad(buyer.id, target, now);
+
+    if (buyer.isHuman) {
+      this.recordOfflineAutopilotAction(
+        buyer,
+        `Contratou via sondagem ${target.nickname} (${target.role} · ${target.overall} OVR) da ${seller.tag} por $${totalCost.toLocaleString('pt-BR')}${releasedPlayer ? ` (dispensou ${releasedPlayer.nickname})` : ''}`,
+        now,
+        'market',
+        'team'
+      );
+    }
 
     // Domino Effect: Seller immediately seeks a replacement for `lostRole`!
     this.ensureClubRoleReplacement(seller.id, lostRole, now, dominoDepth);
@@ -7318,8 +7537,8 @@ export class CSWorldEngine {
             : [];
           const sameRoleOnWinner = roster.filter((p) => p.role === auc.player.role && !p.isStandIn);
           const canAutoMakeRoom =
-            sameRoleOnWinner.length >= 2 &&
-            sameRoleOnWinner.some((p) => !p.loanedFromTeamId && p.overall < auc.player.overall);
+            sameRoleOnWinner.some((p) => !p.loanedFromTeamId && p.overall < auc.player.overall) ||
+            roster.some((p) => !p.isStarter && !p.loanedFromTeamId && !p.isStandIn);
           if (
             winnerTeam &&
             winnerTeam.cash >= auc.currentBid &&
@@ -8087,58 +8306,251 @@ export class CSWorldEngine {
     }
   }
 
+  private runClubMarketAndAcademyUpgrade(
+    buyer: Team,
+    freeAgents: Player[],
+    now: number
+  ): string | null {
+    if (this.getRosterLockStatus(buyer.id, now).locked) return null;
+    const buyerPlayers = Object.values(this.world.players).filter((p) => p.teamId === buyer.id && !p.isStandIn);
+    const spendable = Math.max(0, buyer.cash - 15_000);
+    const coreRoles: PlayerRole[] = ['IGL', 'AWPer', 'Entry', 'Rifler', 'Lurker'];
+
+    // Determine best OVR per role to strongly reward upgrading starters under 85 OVR (especially to 85+!)
+    const bestByRole: Record<string, number> = {};
+    for (const r of coreRoles) {
+      bestByRole[r] =
+        buyerPlayers
+          .filter((p) => p.role === r)
+          .sort((a, b) => b.overall - a.overall)[0]?.overall ?? 0;
+    }
+
+    const priorityWeakRole =
+      buyer.lastTournamentReview &&
+      (buyer.lastTournamentReview.grade === 'Crítico' || buyer.lastTournamentReview.grade === 'Abaixo')
+        ? buyer.lastTournamentReview.weakestRole
+        : null;
+
+    // A. Free Agents + Transfer-Listed Players (works equally for <10 AND 10/10 squads, NO % spending cap, NO division barrier!)
+    if (spendable >= 20_000) {
+      const listedPlayers = Object.values(this.world.players).filter(
+        (p) =>
+          p.listedForTransfer &&
+          p.teamId !== null &&
+          p.teamId !== buyer.id &&
+          !p.loanedFromTeamId &&
+          !p.isStandIn &&
+          !this.getRosterLockStatus(p.teamId, now).locked
+      );
+      const marketPool = [...freeAgents, ...listedPlayers];
+      const target = marketPool
+        .filter((p) => {
+          if (p.teamId === buyer.id || p.isAcademy || p.isStandIn || p.loanedFromTeamId) return false;
+          const price = p.teamId ? p.askingPrice : p.marketValue;
+          if (price > spendable) return false;
+          if (p.teamId) {
+            const sellerCount = Object.values(this.world.players).filter((x) => x.teamId === p.teamId).length;
+            if (sellerCount <= 5) return false;
+          }
+          return this.doesTeamNeedPlayerRole(buyer.id, p, 2);
+        })
+        .sort((a, b) => {
+          const gainA = a.overall - (bestByRole[a.role] ?? 0);
+          const gainB = b.overall - (bestByRole[b.role] ?? 0);
+          const under85BoostA = (bestByRole[a.role] ?? 0) < 85 ? (a.overall >= 85 ? 14 : 8) : 0;
+          const under85BoostB = (bestByRole[b.role] ?? 0) < 85 ? (b.overall >= 85 ? 14 : 8) : 0;
+          const scoreA =
+            a.overall +
+            gainA * 2 +
+            under85BoostA +
+            Number(Boolean(a.isWonderkid)) * 4 +
+            (priorityWeakRole === a.role ? 6 : 0);
+          const scoreB =
+            b.overall +
+            gainB * 2 +
+            under85BoostB +
+            Number(Boolean(b.isWonderkid)) * 4 +
+            (priorityWeakRole === b.role ? 6 : 0);
+          return scoreB - scoreA;
+        })[0];
+
+      if (target) {
+        const price = target.teamId ? target.askingPrice : target.marketValue;
+        const prevTeam = target.teamId ? this.world.teams[target.teamId] : null;
+        buyer.cash -= price;
+        if (prevTeam) {
+          const settlement = this.settleTransferWithSellOnAndAgency(buyer, prevTeam, target, price, false, now);
+          if (prevTeam.isHuman) {
+            const extraNote =
+              settlement.agencyBonus > 0 ? ` (+$${settlement.agencyBonus.toLocaleString('pt-BR')} bônus de Agência)` : '';
+            this.pushTeamNotification(
+              prevTeam.id,
+              {
+                category: 'market',
+                title: `Venda concluída: ${target.nickname} → [${buyer.tag}]`,
+                body: `${buyer.name} comprou seu jogador listado por $${price.toLocaleString('pt-BR')}! Líquido recebido: $${settlement.sellerNet.toLocaleString('pt-BR')}${extraNote}.`,
+                actionTab: 'market',
+              },
+              now
+            );
+          }
+        }
+        target.teamId = buyer.id;
+        target.contractSeasonsLeft = randInt(2, 4);
+        target.buyoutClause = computeBuyoutClause(target);
+        const { releasedPlayer } = this.integrateNewSigningIntoSquad(buyer.id, target, now);
+        if (prevTeam) {
+          this.ensureClubRoleReplacement(prevTeam.id, target.role, now, 0);
+        }
+        const summary = `Contratou ${target.nickname} (${target.role} · ${target.overall} OVR · $${price.toLocaleString('pt-BR')})${releasedPlayer ? ` dispensando ${releasedPlayer.nickname}` : ''}`;
+        if (buyer.isHuman) {
+          this.recordOfflineAutopilotAction(buyer, summary, now, 'market', 'team');
+        }
+        if (price >= 100_000 || target.isWonderkid || target.overall >= 84) {
+          this.pushNews(
+            'MERCADO',
+            `${buyer.name} fecha com ${target.isWonderkid ? 'a joia ' : ''}${target.nickname} (${target.role} · ${target.overall} OVR) por $${price.toLocaleString('pt-BR')}`,
+            `O clube (#${buyer.vrsRank} VRS · Div. ${buyer.division}) reforçou a posição de ${target.role}${releasedPlayer ? ` e dispensou ${releasedPlayer.nickname} (${releasedPlayer.overall} OVR)` : ''}.`,
+            prevTeam ? [buyer.id, prevTeam.id] : [buyer.id],
+            now
+          );
+        }
+        this.dirty = true;
+        return summary;
+      }
+    }
+
+    // B. Club-to-Club Scouting & Inquiries (Sondagens) — ANY club with cash (including Div 3-5 & 10/10 squads upgrading <85 roles!)
+    const missingBackupRole = coreRoles.find((r) => buyerPlayers.filter((p) => p.role === r).length < 2);
+    const weakestUnder85Role = coreRoles
+      .filter((r) => (bestByRole[r] ?? 0) < 85)
+      .sort((a, b) => (bestByRole[a] ?? 0) - (bestByRole[b] ?? 0))[0];
+    if (spendable >= 50_000 && Math.random() < 0.55) {
+      if (this.tryAiClubInquiry(buyer, weakestUnder85Role ?? missingBackupRole ?? null, now, 0)) {
+        return `Sondagem de mercado em ${weakestUnder85Role ?? missingBackupRole ?? 'posição prioritária'}`;
+      }
+    }
+
+    // C. Direct Buyout Clause Activation — ANY club (Div 1-5 or offline human, no % cap!) with enough cash for an upgrade!
+    if (spendable >= 180_000 && Math.random() < 0.28) {
+      const buyoutTargets = Object.values(this.world.players)
+        .filter((p) => {
+          if (!p.teamId || p.teamId === buyer.id || p.loanedFromTeamId || p.isStandIn) return false;
+          const owner = this.world.teams[p.teamId];
+          if (!owner || owner.isHuman) return false;
+          if (this.getRosterLockStatus(owner.id, now).locked) return false;
+          const ownerRoster = Object.values(this.world.players).filter((x) => x.teamId === owner.id);
+          if (ownerRoster.length <= 6) return false;
+          if (!this.doesTeamNeedPlayerRole(buyer.id, p, 2)) return false;
+          const fee = p.buyoutClause ?? computeBuyoutClause(p);
+          return fee <= spendable;
+        })
+        .sort((a, b) => {
+          const under85A = (bestByRole[a.role] ?? 0) < 85 ? 10 : 0;
+          const under85B = (bestByRole[b.role] ?? 0) < 85 ? 10 : 0;
+          return (b.overall + under85B) - (a.overall + under85A);
+        });
+      const gem = buyoutTargets[0];
+      if (gem && gem.teamId) {
+        const seller = this.world.teams[gem.teamId];
+        const fee = gem.buyoutClause ?? computeBuyoutClause(gem);
+        if (seller && buyer.cash >= fee + 15_000) {
+          buyer.cash -= fee;
+          this.settleTransferWithSellOnAndAgency(buyer, seller, gem, fee, true, now);
+          const lostRole = gem.role;
+          gem.teamId = buyer.id;
+          gem.contractSeasonsLeft = 3;
+          gem.buyoutClause = computeBuyoutClause(gem);
+          const { releasedPlayer } = this.integrateNewSigningIntoSquad(buyer.id, gem, now);
+          this.ensureClubRoleReplacement(seller.id, lostRole, now, 0);
+          const summary = `Pagou multa ($${fee.toLocaleString('pt-BR')}) por ${gem.nickname} (${gem.role} · ${gem.overall} OVR) da ${seller.tag}`;
+          if (buyer.isHuman) {
+            this.recordOfflineAutopilotAction(buyer, summary, now, 'market', 'team');
+          }
+          this.pushNews(
+            'MERCADO',
+            `BOMBA! ${buyer.name} (Div. ${buyer.division}) paga multa de $${(fee / 1_000_000).toFixed(2)}M por ${gem.nickname}!`,
+            `[${buyer.tag}] ativou a cláusula rescisória junto à [${seller.tag}] e contratou o ${gem.role} (${gem.overall} OVR${gem.isWonderkid ? ' · JOIA DA BASE' : ''}).${releasedPlayer ? ` ${releasedPlayer.nickname} foi dispensado da posição.` : ''}`,
+            [buyer.id, seller.id],
+            now
+          );
+          this.dirty = true;
+          return summary;
+        }
+      }
+    }
+
+    // D. Fill missing role backup (< 2 in role, if under 10 players)
+    if (buyerPlayers.length < MAX_ROSTER_SIZE && missingBackupRole) {
+      if (this.ensureClubRoleReplacement(buyer.id, missingBackupRole, now, 0)) {
+        return `Repôs reserva de ${missingBackupRole}`;
+      }
+    }
+
+    // E. Fallback to Academy Gem Promotion when market/clubs didn't yield an upgrade (especially when Academy Hub is 10/10!)
+    const academyPromoted = this.tryPromoteAcademyGemForClub(buyer, now);
+    if (academyPromoted) {
+      return academyPromoted;
+    }
+
+    return null;
+  }
+
   private runAutonomousMarketActivity(now: number) {
     const aiTeams = Object.values(this.world.teams).filter((t) => !t.isHuman);
+    const transferClubs = this.getAutonomousTransferClubs(now);
+    const upgradeClubs = this.getAutonomousUpgradeClubs(now);
     const freeAgents = Object.values(this.world.players).filter(
       (p) => p.teamId === null && !p.isAcademy
     );
-    if (aiTeams.length === 0) return;
+    if (aiTeams.length === 0 && transferClubs.length === 0) return;
 
-    const recentlyPromotedAi = aiTeams.filter(
+    const recentlyPromotedClubs = upgradeClubs.filter(
       (t) => t.promotedAt && now - t.promotedAt < 24 * 60 * 60 * 1000
     );
-    const investorBackedAi = aiTeams.filter((t) => Boolean(t.investorBacking));
+    const investorBackedClubs = upgradeClubs.filter((t) => Boolean(t.investorBacking));
 
-    // 1. Competitive Multi-Million AI Bidding Wars on Active Auctions
+    // 1. Equal-Footing Competitive Bidding Wars on Active Auctions (ALL divisions + offline human clubs + 10/10 upgrades!)
     const activeAuctions = (this.world.auctions ?? []).filter(
       (a) => a.status === 'active' && a.endsAt > now
     );
-    if (activeAuctions.length > 0 && Math.random() < 0.82) {
-      // Allow up to 2 rival bids per tick for elite stars so bidding wars escalate into millions
-      const rounds = Math.random() < 0.45 ? 2 : 1;
+    if (activeAuctions.length > 0 && Math.random() < 0.88) {
+      const rounds = Math.random() < 0.55 ? 2 : 1;
       for (let r = 0; r < rounds; r++) {
         const auc = pick(activeAuctions);
         const isSuperstar = auc.player.overall >= 88 || Boolean(auc.player.isWonderkid);
         const maxWillingCap = isSuperstar
-          ? Math.max(3_200_000, Math.round(auc.player.marketValue * 1.95))
-          : Math.max(750_000, Math.round(auc.player.marketValue * 1.65));
+          ? Math.max(3_500_000, Math.round(auc.player.marketValue * 2.05))
+          : Math.max(850_000, Math.round(auc.player.marketValue * 1.75));
         if (auc.minNextBid > maxWillingCap) continue;
 
-        const eligibleBidders = aiTeams.filter((t) => {
+        // Every eligible club (Div 1–5 & offline humans, even at 10/10!) competes head-to-head with NO % cash cap!
+        const eligibleBidders = transferClubs.filter((t) => {
           if (t.id === auc.highestBidderTeamId) return false;
-          const rosterSize = Object.values(this.world.players).filter((p) => p.teamId === t.id).length;
-          if (rosterSize >= MAX_ROSTER_SIZE) return false;
+          if (this.getRosterLockStatus(t.id, now).locked) return false;
           if (!this.doesTeamNeedPlayerRole(t.id, auc.player, 2)) return false;
-          const hasBacking = Boolean(t.investorBacking) || Boolean(t.promotedAt && now - t.promotedAt < 24 * 60 * 60 * 1000);
-          const cashBuffer = hasBacking || t.division <= 2 ? 1.05 : 1.25;
-          return t.cash >= auc.minNextBid * cashBuffer;
+          return t.cash >= auc.minNextBid + 15_000;
         });
 
-        const prioritized = eligibleBidders.filter(
-          (t) => t.division <= 2 || Boolean(t.investorBacking) || recentlyPromotedAi.some((p) => p.id === t.id)
-        );
+        // Slight urgency weight for clubs whose starter in this role is < 85 OVR (regardless of division — Div 5 competes equally with Div 1!)
+        const urgentNeedBidders = eligibleBidders.filter((t) => {
+          const bestInRole = Object.values(this.world.players)
+            .filter((p) => p.teamId === t.id && !p.isStandIn && p.role === auc.player.role)
+            .sort((a, b) => b.overall - a.overall)[0];
+          return !bestInRole || bestInRole.overall < 85;
+        });
         const bidder =
-          prioritized.length > 0 && Math.random() < 0.78
-            ? pick(prioritized)
+          urgentNeedBidders.length > 0 && Math.random() < 0.65
+            ? pick(urgentNeedBidders)
             : eligibleBidders.length > 0
             ? pick(eligibleBidders)
             : undefined;
 
         if (bidder) {
-          const pctBump = isSuperstar ? 0.09 + Math.random() * 0.07 : 0.07 + Math.random() * 0.05;
+          const pctBump = isSuperstar ? 0.08 + Math.random() * 0.07 : 0.06 + Math.random() * 0.05;
           const increment = Math.max(5000, Math.round((auc.currentBid * pctBump) / 1000) * 1000);
           const bidAmount = auc.bidCount === 0 ? auc.minNextBid : Math.max(auc.minNextBid, auc.currentBid + increment);
-          if (bidder.cash >= bidAmount && bidAmount <= maxWillingCap) {
+          if (bidder.cash >= bidAmount + 15_000 && bidAmount <= maxWillingCap) {
             const prevBidderId = auc.highestBidderTeamId;
             auc.currentBid = bidAmount;
             auc.minNextBid = bidAmount + Math.max(5000, Math.round((bidAmount * 0.06) / 1000) * 1000);
@@ -8146,13 +8558,22 @@ export class CSWorldEngine {
             auc.highestBidderTag = bidder.tag;
             auc.bidCount += 1;
             if (auc.endsAt - now < 50000) auc.endsAt += 30000;
+            if (bidder.isHuman) {
+              this.recordOfflineAutopilotAction(
+                bidder,
+                `Deu lance de $${bidAmount.toLocaleString('pt-BR')} no leilão por ${auc.player.nickname} (${auc.player.role} · ${auc.player.overall} OVR)`,
+                now,
+                'market',
+                'market'
+              );
+            }
             if (prevBidderId && prevBidderId !== bidder.id && this.world.teams[prevBidderId]?.isHuman) {
               this.pushTeamNotification(
                 prevBidderId,
                 {
                   category: 'market',
                   title: `Seu lance em ${auc.player.nickname} foi superado!`,
-                  body: `[${bidder.tag}] ${bidder.name} cobriu sua oferta com $${bidAmount.toLocaleString('pt-BR')}. Próximo lance mínimo: $${auc.minNextBid.toLocaleString('pt-BR')}.`,
+                  body: `[${bidder.tag}] ${bidder.name} (Div. ${bidder.division}) cobriu sua oferta com $${bidAmount.toLocaleString('pt-BR')}. Próximo lance mínimo: $${auc.minNextBid.toLocaleString('pt-BR')}.`,
                   actionTab: 'market',
                 },
                 now
@@ -8161,7 +8582,7 @@ export class CSWorldEngine {
             if (bidAmount >= 1_500_000 && auc.bidCount % 4 === 0) {
               this.pushNews(
                 'MERCADO',
-                `DISPUTA MILIONÁRIA: ${bidder.tag} sobe lance por ${auc.player.nickname} para $${(bidAmount / 1_000_000).toFixed(2)}M!`,
+                `DISPUTA MILIONÁRIA: ${bidder.tag} (Div. ${bidder.division}) sobe lance por ${auc.player.nickname} para $${(bidAmount / 1_000_000).toFixed(2)}M!`,
                 `Leilão acirrado já soma ${auc.bidCount} lances pelo ${auc.player.role} (${auc.player.overall} OVR).`,
                 [bidder.id],
                 now
@@ -8239,7 +8660,7 @@ export class CSWorldEngine {
       crisisClub.staff = crisisClub.staff ?? createDefaultStaff(crisisClub.division, false);
       if (crisisClub.staff.coachLevel < STAFF_LEVEL_COSTS.length) {
         const nextCoachCost = STAFF_LEVEL_COSTS[crisisClub.staff.coachLevel] ?? 120_000;
-        if (crisisClub.cash >= nextCoachCost + 40_000) {
+        if (crisisClub.cash >= nextCoachCost + 15_000) {
           crisisClub.cash -= nextCoachCost;
           crisisClub.staff.coachLevel += 1;
         }
@@ -8249,7 +8670,7 @@ export class CSWorldEngine {
         p.morale = clamp(p.morale + 10, 45, 95);
       });
 
-      // Roster shakeup: bench/list weakest starter and try to sign an upgrade from free agents
+      // Roster shakeup: upgrade weakest starter with NO % spending cap!
       let shakeupDetail = '';
       if (!this.getRosterLockStatus(crisisClub.id, now).locked) {
         const starters = clubPlayers.filter((p) => p.isStarter).sort((a, b) => a.overall - b.overall);
@@ -8257,7 +8678,7 @@ export class CSWorldEngine {
         if (weakest) {
           const upgrade = [...freeAgents]
             .sort((a, b) => b.overall - a.overall)
-            .find((fa) => fa.overall >= weakest.overall + 2 && fa.marketValue <= crisisClub.cash * 0.72);
+            .find((fa) => fa.overall >= weakest.overall + 2 && fa.marketValue <= Math.max(0, crisisClub.cash - 15_000));
           if (upgrade) {
             crisisClub.cash -= upgrade.marketValue;
             upgrade.teamId = crisisClub.id;
@@ -8313,59 +8734,62 @@ export class CSWorldEngine {
       }
     }
 
-    // 1e. Automatic Offline Human Manager AI Autopilot (runs automatically whenever a human manager is offline!)
+    // 1e. Guaranteed Direct Cycle for Offline Human Clubs (exact same AI power & zero caps!)
     this.runOfflineHumanAutopilot(now, freeAgents);
 
-    // 2. Continuous AI Tactics & HQ/Staff/Gear Upgrades for ALL clubs with excess cash (not only promoted clubs!)
-    const wealthyAiPool = aiTeams.filter((t) => t.cash >= 120_000);
+    // 2. Continuous Simultaneous Tactics & HQ/Staff/Gear Upgrades for ALL divisions + offline human clubs!
+    const wealthyUpgradePool = upgradeClubs.filter((t) => t.cash >= 60_000);
+    const lowerDivWealthyPool = upgradeClubs.filter((t) => t.division >= 3 && t.cash >= 60_000);
     const upgradeActors: Team[] = [];
-    for (let u = 0; u < 3; u++) {
+    for (let u = 0; u < 4; u++) {
       const candidate =
-        u === 0 && wealthyAiPool.length > 0
-          ? pick(wealthyAiPool)
-          : investorBackedAi.length > 0 && Math.random() < 0.35
-          ? pick(investorBackedAi)
-          : recentlyPromotedAi.length > 0 && Math.random() < 0.35
-          ? pick(recentlyPromotedAi)
-          : pick(aiTeams);
+        u === 0 && lowerDivWealthyPool.length > 0
+          ? pick(lowerDivWealthyPool)
+          : u === 1 && wealthyUpgradePool.length > 0
+          ? pick(wealthyUpgradePool)
+          : investorBackedClubs.length > 0 && Math.random() < 0.3
+          ? pick(investorBackedClubs)
+          : recentlyPromotedClubs.length > 0 && Math.random() < 0.3
+          ? pick(recentlyPromotedClubs)
+          : upgradeClubs.length > 0
+          ? pick(upgradeClubs)
+          : undefined;
       if (candidate && !upgradeActors.some((x) => x.id === candidate.id)) {
         upgradeActors.push(candidate);
       }
     }
 
     for (const actor of upgradeActors) {
-      const isAmbitious =
-        actor.cash >= 250_000 ||
-        Boolean(actor.promotedAt && now - actor.promotedAt < 24 * 60 * 60 * 1000) ||
-        Boolean(actor.investorBacking);
-
-      // Keep every AI roster properly rotated with highest OVR & balanced roles all day
-      this.autoRotateTeamSquad(actor.id, now);
-
-      // Dynamic Pre-Match Strategy rotation
-      if (Math.random() < 0.5) {
-        actor.tactics.preMatchStance = pick(PRE_MATCH_STANCES);
-        actor.tactics.ctFocus = pick(CT_FOCUSES);
-        actor.tactics.trFocus = pick(TR_FOCUSES);
-        const bestMaps = [...OFFICIAL_MAPS].sort(
-          (a, b) => (actor.mapMastery[b] ?? 65) - (actor.mapMastery[a] ?? 65)
-        );
-        actor.tactics.vetoPickPriority = bestMaps[0];
-        actor.tactics.vetoBanPriority = bestMaps[bestMaps.length - 1];
-        this.dirty = true;
+      const actorActions: string[] = [];
+      // Keep every autonomous roster properly rotated with highest OVR & balanced roles all day
+      if (!actor.isHuman || this.getEffectiveAutopilotSettings(actor).autoLineupAndTactics) {
+        this.autoRotateTeamSquad(actor.id, now);
+        if (Math.random() < 0.5) {
+          actor.tactics.preMatchStance = pick(PRE_MATCH_STANCES);
+          actor.tactics.ctFocus = pick(CT_FOCUSES);
+          actor.tactics.trFocus = pick(TR_FOCUSES);
+          const bestMaps = [...OFFICIAL_MAPS].sort(
+            (a, b) => (actor.mapMastery[b] ?? 65) - (actor.mapMastery[a] ?? 65)
+          );
+          actor.tactics.vetoPickPriority = bestMaps[0];
+          actor.tactics.vetoBanPriority = bestMaps[bestMaps.length - 1];
+          this.dirty = true;
+        }
       }
 
-      // Proactive AI HQ Building Upgrades — push buildings all the way to MAX LEVEL whenever cash allows!
-      const hqReserve = isAmbitious ? 55_000 : 70_000;
-      const hqBudgetSteps = actor.cash >= 600_000 ? 2 : 1;
-      if (Math.random() < (isAmbitious ? 0.88 : 0.68)) {
-        const upgradedHq = this.upgradeTeamHqTowardsMax(actor, hqReserve, hqBudgetSteps);
-        if (upgradedHq.length > 0) this.dirty = true;
+      // Proactive HQ Building Upgrades (push all the way to Nv. 10 with minimal $15k buffer!)
+      const hqBudgetSteps = actor.cash >= 500_000 ? 2 : 1;
+      if (Math.random() < 0.85) {
+        const upgradedHq = this.upgradeTeamHqTowardsMax(actor, 15_000, hqBudgetSteps);
+        if (upgradedHq.length > 0) {
+          actorActions.push(...upgradedHq);
+          this.dirty = true;
+        }
       }
 
-      // Proactive AI Staff Upgrade (up to Nv. 10!)
-      if (Math.random() < (isAmbitious ? 0.65 : 0.42)) {
-        actor.staff = actor.staff ?? createDefaultStaff(actor.division, false);
+      // Proactive Staff Upgrade (up to Nv. 10!)
+      if (Math.random() < 0.65) {
+        actor.staff = actor.staff ?? createDefaultStaff(actor.division, actor.isHuman);
         const maxStaffLvl = STAFF_LEVEL_COSTS.length;
         const roles: (keyof TeamStaff)[] = ['coachLevel', 'analystLevel', 'psychologistLevel'];
         const roleKey = roles
@@ -8373,238 +8797,156 @@ export class CSWorldEngine {
           .sort((a, b) => (actor.staff?.[a] ?? 0) - (actor.staff?.[b] ?? 0))[0];
         if (roleKey && actor.staff[roleKey] < maxStaffLvl) {
           const cost = STAFF_LEVEL_COSTS[actor.staff[roleKey]] ?? STAFF_LEVEL_COSTS[maxStaffLvl - 1];
-          if (actor.cash >= cost + 65_000) {
+          if (actor.cash >= cost + 15_000) {
             actor.cash -= cost;
             actor.staff[roleKey] += 1;
+            actorActions.push(`Staff ${roleKey} Nv.${actor.staff[roleKey]}`);
             this.dirty = true;
           }
         }
       }
 
-      // Proactive AI Starter & Rotation Peripheral Upgrades (prioritizes weakest role from post-tournament study!)
-      if (Math.random() < (isAmbitious ? 0.8 : 0.65)) {
-        const gearSteps = actor.cash >= 450_000 ? 2 : 1;
-        const upgradedGear = this.upgradeTeamPeripheralsSmart(actor, 40_000, gearSteps);
-        if (upgradedGear.length > 0) this.dirty = true;
+      // Proactive Starter & Rotation Peripheral Upgrades (simultaneous with everything else!)
+      if (Math.random() < 0.82) {
+        const gearSteps = actor.cash >= 350_000 ? 2 : 1;
+        const upgradedGear = this.upgradeTeamPeripheralsSmart(actor, 15_000, gearSteps);
+        if (upgradedGear.length > 0) {
+          actorActions.push(...upgradedGear);
+          this.dirty = true;
+        }
+      }
+
+      if (actor.isHuman && actorActions.length > 0) {
+        this.recordOfflineAutopilotAction(actor, actorActions.join(' · '), now, 'club', 'hq');
       }
     }
 
-    // 3. Competitive Role-Need AI Transfer Market: Free Agents, Transfer-Listed Players & AI-to-AI Wonderkid Buyouts
-    const buyer =
-      investorBackedAi.length > 0 && Math.random() < 0.35
-        ? pick(investorBackedAi)
-        : recentlyPromotedAi.length > 0 && Math.random() < 0.35
-        ? pick(recentlyPromotedAi)
-        : pick(aiTeams);
-    if (this.getRosterLockStatus(buyer.id, now).locked) return;
-    const buyerPlayers = Object.values(this.world.players).filter((p) => p.teamId === buyer.id);
-    const isBuyerAmbitious =
-      Boolean(buyer.investorBacking) ||
-      buyer.division <= 2 ||
-      Boolean(buyer.promotedAt && now - buyer.promotedAt < 24 * 60 * 60 * 1000);
+    // 3. Equal-Footing Multi-Club Market & Academy Cycle (Div 1–5 + Struggling Clubs + Offline Human Clubs — NO crisis wait, NO 10/10 block!)
+    const lowerDivCashBuyers = transferClubs.filter((t) => t.division >= 3 && t.cash >= 40_000);
+    const upperDivCashBuyers = transferClubs.filter((t) => t.division <= 2 && t.cash >= 40_000);
+    const marketBuyers: Team[] = [];
 
-    // 3a. Target hot Free Agents & Transfer-Listed Stars strictly matching missing roles or real OVR upgrades
-    if (buyerPlayers.length < MAX_ROSTER_SIZE) {
-      const cashRatio = isBuyerAmbitious ? 0.72 : 0.48;
-      const minOvr = isBuyerAmbitious && buyer.division <= 2 ? 75 : 66;
-      const listedPlayers = Object.values(this.world.players).filter(
-        (p) =>
-          p.listedForTransfer &&
-          p.teamId !== null &&
-          p.teamId !== buyer.id &&
-          !p.loanedFromTeamId &&
-          !p.isStandIn &&
-          !this.getRosterLockStatus(p.teamId, now).locked
-      );
-      const marketPool = [...freeAgents, ...listedPlayers];
-      const priorityWeakRole =
-        buyer.lastTournamentReview &&
-        (buyer.lastTournamentReview.grade === 'Crítico' || buyer.lastTournamentReview.grade === 'Abaixo')
-          ? buyer.lastTournamentReview.weakestRole
-          : null;
-      const target = marketPool
-        .filter((p) => {
-          const price = p.teamId ? p.askingPrice : p.marketValue;
-          if (price > buyer.cash * cashRatio) return false;
-          if (p.teamId) {
-            const sellerCount = Object.values(this.world.players).filter((x) => x.teamId === p.teamId).length;
-            if (sellerCount <= 5) return false;
-          }
-          if (!this.doesTeamNeedPlayerRole(buyer.id, p, 2)) return false;
-          return p.overall >= minOvr || Boolean(p.isWonderkid) || (priorityWeakRole !== null && p.role === priorityWeakRole && p.overall >= minOvr - 3);
-        })
-        .sort((a, b) => {
-          const scoreA = Number(Boolean(a.isWonderkid)) * 4 + a.overall + (priorityWeakRole === a.role ? 5 : 0);
-          const scoreB = Number(Boolean(b.isWonderkid)) * 4 + b.overall + (priorityWeakRole === b.role ? 5 : 0);
-          return scoreB - scoreA;
-        })[0];
-
-      if (target) {
-        const price = target.teamId ? target.askingPrice : target.marketValue;
-        const prevTeam = target.teamId ? this.world.teams[target.teamId] : null;
-        buyer.cash -= price;
-        if (prevTeam) {
-          const settlement = this.settleTransferWithSellOnAndAgency(buyer, prevTeam, target, price, false, now);
-          if (prevTeam.isHuman) {
-            const extraNote = settlement.agencyBonus > 0 ? ` (+$${settlement.agencyBonus.toLocaleString('pt-BR')} bônus de Agência)` : '';
-            this.pushTeamNotification(
-              prevTeam.id,
-              {
-                category: 'market',
-                title: `Venda concluída: ${target.nickname} → [${buyer.tag}]`,
-                body: `${buyer.name} comprou seu jogador listado por $${price.toLocaleString('pt-BR')}! Líquido recebido: $${settlement.sellerNet.toLocaleString('pt-BR')}${extraNote}.`,
-                actionTab: 'market',
-              },
-              now
-            );
-          }
-        }
-        target.teamId = buyer.id;
-        target.contractSeasonsLeft = randInt(2, 4);
-        target.buyoutClause = computeBuyoutClause(target);
-        // Immediately promote higher-OVR signing, dismiss weaker same-role reserve if role already full (2+), and reset bench streak!
-        this.integrateNewSigningIntoSquad(buyer.id, target, now);
-        if (prevTeam && !prevTeam.isHuman) {
-          this.ensureClubRoleReplacement(prevTeam.id, target.role, now, 0);
-        }
-        if (price >= 120_000 || target.isWonderkid) {
-          this.pushNews(
-            'MERCADO',
-            `${buyer.name} fecha com ${target.isWonderkid ? 'a joia ' : ''}${target.nickname} (${target.role} · ${target.overall} OVR) por $${price.toLocaleString('pt-BR')}`,
-            `O clube (#${buyer.vrsRank} VRS · Div. ${buyer.division}) reforçou a posição de ${target.role} e ajustou a rotação titular.`,
-            prevTeam ? [buyer.id, prevTeam.id] : [buyer.id],
-            now
-          );
-        }
-        this.dirty = true;
-        return;
+    // Guarantee at least 1 lower-division (Div 3-5) club with cash AND 1 upper-division club AND 1 any-division club each tick!
+    const pickSlots = [
+      lowerDivCashBuyers.length > 0 ? pick(lowerDivCashBuyers) : undefined,
+      upperDivCashBuyers.length > 0 ? pick(upperDivCashBuyers) : undefined,
+      transferClubs.length > 0 ? pick(transferClubs) : undefined,
+    ];
+    for (const b of pickSlots) {
+      if (b && !marketBuyers.some((x) => x.id === b.id)) {
+        marketBuyers.push(b);
       }
+    }
 
-      // 3a-bis. Ensure every AI club maintains at least 1 backup per role (Academy first, then Market)
-      const coreRolesCheck: PlayerRole[] = ['IGL', 'AWPer', 'Entry', 'Rifler', 'Lurker'];
-      const missingBackupRole = coreRolesCheck.find(
-        (r) => buyerPlayers.filter((p) => p.role === r).length < 2
-      );
-      if (missingBackupRole && this.ensureClubRoleReplacement(buyer.id, missingBackupRole, now, 0)) {
-        return;
-      }
-
-      // 3a-ter. Club-to-Club Scouting & Inquiries (Sondagens com Agentes & Efeito Dominó)
-      if (Math.random() < 0.34 && this.tryAiClubInquiry(buyer, missingBackupRole ?? null, now, 0)) {
-        return;
-      }
-
-      // 3b. Rich / Investor-backed AI clubs occasionally activate Buyout Clause on needed roles!
-      if (isBuyerAmbitious && buyer.cash >= 1_500_000 && Math.random() < 0.14) {
-        const buyoutTargets = Object.values(this.world.players)
-          .filter((p) => {
-            if (!p.teamId || p.teamId === buyer.id || p.loanedFromTeamId || p.isStandIn) return false;
-            const owner = this.world.teams[p.teamId];
-            if (!owner || owner.isHuman) return false;
-            const ownerRoster = Object.values(this.world.players).filter((x) => x.teamId === owner.id);
-            if (ownerRoster.length <= 6) return false;
-            if (!this.doesTeamNeedPlayerRole(buyer.id, p, 2)) return false;
-            const fee = p.buyoutClause ?? computeBuyoutClause(p);
-            return (p.isWonderkid || p.overall >= 84) && fee <= buyer.cash * 0.68;
-          })
-          .sort((a, b) => b.overall - a.overall);
-        const gem = buyoutTargets[0];
-        if (gem && gem.teamId) {
-          const seller = this.world.teams[gem.teamId];
-          const fee = gem.buyoutClause ?? computeBuyoutClause(gem);
-          if (seller && buyer.cash >= fee) {
-            buyer.cash -= fee;
-            this.settleTransferWithSellOnAndAgency(buyer, seller, gem, fee, true, now);
-            gem.teamId = buyer.id;
-            gem.contractSeasonsLeft = 3;
-            gem.buyoutClause = computeBuyoutClause(gem);
-            this.integrateNewSigningIntoSquad(buyer.id, gem, now);
-            this.pushNews(
-              'MERCADO',
-              `BOMBA! ${buyer.name} paga multa de $${(fee / 1_000_000).toFixed(2)}M por ${gem.nickname}!`,
-              `[${buyer.tag}] ativou a cláusula rescisória junto à [${seller.tag}] e contratou o ${gem.role} (${gem.overall} OVR${gem.isWonderkid ? ' · JOIA DA BASE' : ''}).`,
-              [buyer.id, seller.id],
-              now
-            );
-            this.dirty = true;
-            return;
-          }
-        }
-      }
-
-      // 3b-bis. If buyer couldn't afford a signing this cycle, invest available cash into Pro Peripherals & HQ buildings!
-      if (buyer.cash >= 95_000) {
-        const gearUp = this.upgradeTeamPeripheralsSmart(buyer, 30_000, 1);
-        const hqUp = gearUp.length === 0 ? this.upgradeTeamHqTowardsMax(buyer, 55_000, 1) : [];
+    for (const buyer of marketBuyers) {
+      const actionDone = this.runClubMarketAndAcademyUpgrade(buyer, freeAgents, now);
+      // Even when a club buys (or doesn't buy) a player, if it still has cash it can ALSO evolve gear/HQ right away!
+      if (!actionDone && buyer.cash >= 45_000 && (!buyer.isHuman || this.getEffectiveAutopilotSettings(buyer).autoUpgradesAndSponsors)) {
+        const gearUp = this.upgradeTeamPeripheralsSmart(buyer, 15_000, 1);
+        const hqUp = this.upgradeTeamHqTowardsMax(buyer, 15_000, 1);
         if (gearUp.length > 0 || hqUp.length > 0) {
+          if (buyer.isHuman) {
+            this.recordOfflineAutopilotAction(buyer, [...hqUp, ...gearUp].join(' · '), now, 'club', 'hq');
+          }
+          this.dirty = true;
+        }
+      }
+
+      // Div 1-2 clubs keep bench prospects available on the Loan Market for Div 3-5 clubs
+      const buyerPlayers = Object.values(this.world.players).filter((p) => p.teamId === buyer.id && !p.isStandIn);
+      if (!buyer.isHuman && buyer.division <= 2 && buyerPlayers.length >= 7) {
+        const loanableBench = buyerPlayers
+          .filter((p) => !p.isStarter && !p.loanAvailable && !p.loanedFromTeamId && p.overall >= 70)
+          .sort((a, b) => a.age - b.age || b.overall - a.overall)[0];
+        if (loanableBench && Math.random() < 0.3) {
+          loanableBench.loanAvailable = true;
+          this.dirty = true;
+        }
+      }
+
+      // Keep bench transfer list healthy without needlessly shrinking AI squads
+      if (!buyer.isHuman) {
+        const bench = buyerPlayers.filter((p) => !p.isStarter && !p.listedForTransfer && !p.loanedFromTeamId);
+        if (bench.length >= 3 && Math.random() < 0.3) {
+          const p = pick(bench);
+          p.listedForTransfer = true;
+          p.askingPrice = Math.round((p.marketValue * 1.1) / 1000) * 1000;
           this.dirty = true;
         }
       }
     }
 
-    // 3c. Div 1-2 AI clubs keep bench prospects available on the Loan Market for Div 3-5 clubs
-    if (buyer.division <= 2 && buyerPlayers.length >= 7) {
-      const loanableBench = buyerPlayers
-        .filter((p) => !p.isStarter && !p.loanAvailable && !p.loanedFromTeamId && !p.isStandIn && p.overall >= 70)
-        .sort((a, b) => a.age - b.age || b.overall - a.overall)[0];
-      if (loanableBench && Math.random() < 0.3) {
-        loanableBench.loanAvailable = true;
-        this.dirty = true;
-      }
-    }
+    // 3d. Fan Store (Nv.10), Coaches Market, Pre-Contracts (ALL autonomous clubs) + AI Career Switching + Human Job Offers
+    this.runCareerCoachPreContractAndStoreTick(now, {
+      aiOnlyTeams: aiTeams,
+      upgradeClubs,
+      transferClubs,
+    });
 
-    // 3d. AI Career Switching, Coaches Market, Pre-Contracts, Fan Store Upgrades & Human Manager Job Offers
-    this.runCareerCoachPreContractAndStoreTick(now, aiTeams);
+    // 3e. V10 Living World: Autonomous Companies, Club Arenas (up to 205k+ seats), Offices (Nv.10) & City Crises (ALL autonomous clubs!)
+    this.runV10EcosystemTick(now, upgradeClubs);
 
-    // 3e. V10 Living World: Autonomous Companies (Presidents investing), Club Arenas (up to 205k+ seats) & City Crises
-    this.runV10EcosystemTick(now, aiTeams);
-
-    // 4. Live AI Multi-Sponsor Signing & Global Office / HQ City Expansion
-    if (this.world.cities && Math.random() < 0.42) {
-      const candidateAi = pick(aiTeams);
-      candidateAi.sponsors = candidateAi.sponsors ?? {};
-      const aiCityState = this.getCityStateOrDefault(candidateAi.hqCityId);
+    // 4. Live Multi-Sponsor Signing & Global International Office Expansion (ALL divisions + offline human clubs!)
+    if (this.world.cities && upgradeClubs.length > 0 && Math.random() < 0.52) {
+      const candidateClub = pick(upgradeClubs);
+      candidateClub.sponsors = candidateClub.sponsors ?? {};
+      const cityState = this.getCityStateOrDefault(candidateClub.hqCityId);
       const offers = buildDynamicSponsorOffersForTeam(
-        candidateAi,
-        aiCityState,
-        this.countClubsInCity(aiCityState.cityId)
+        candidateClub,
+        cityState,
+        this.countClubsInCity(cityState.cityId)
       );
       const emptySlots = (['main', 'peripherals', 'agency', 'local'] as SponsorSlot[]).filter(
-        (sl) => !candidateAi.sponsors?.[sl]
+        (sl) => !candidateClub.sponsors?.[sl]
       );
       if (emptySlots.length > 0) {
         const slot = pick(emptySlots);
         const slotOffers = offers.filter((o) => o.slot === slot);
-        if (slotOffers.length > 0) {
-          const chosen = pick(slotOffers);
-          candidateAi.sponsors[slot] = {
+        const chosen = candidateClub.isHuman
+          ? slotOffers.find((o) => !o.isBet) ?? slotOffers[0]
+          : slotOffers.length > 0
+          ? pick(slotOffers)
+          : undefined;
+        if (chosen) {
+          candidateClub.sponsors[slot] = {
             ...chosen,
             currentValue:
               chosen.objectiveType === 'wins'
-                ? candidateAi.weeklyWins
+                ? candidateClub.weeklyWins
                 : chosen.objectiveType === 'top_vrs'
-                ? candidateAi.vrsRank
-                : candidateAi.weeklyMatchesPlayed,
+                ? candidateClub.vrsRank
+                : candidateClub.weeklyMatchesPlayed,
             completed: false,
             signedAt: now,
           };
-          candidateAi.cash += chosen.signingBonus;
+          const netBonus = candidateClub.isHuman
+            ? this.applyEquityCut(candidateClub, chosen.signingBonus)
+            : chosen.signingBonus;
+          candidateClub.cash += netBonus;
           if (slot === 'main') {
-            candidateAi.activeSponsor = candidateAi.sponsors.main ?? null;
-            if (candidateAi.jersey) candidateAi.jersey.sponsorText = chosen.name.slice(0, 14).toUpperCase();
+            candidateClub.activeSponsor = candidateClub.sponsors.main ?? null;
+            if (candidateClub.jersey) candidateClub.jersey.sponsorText = chosen.name.slice(0, 14).toUpperCase();
+          }
+          if (candidateClub.isHuman) {
+            this.recordOfflineAutopilotAction(
+              candidateClub,
+              `Assinou patrocínio ${chosen.name} (+$${netBonus.toLocaleString('pt-BR')})`,
+              now,
+              'club',
+              'team'
+            );
           }
           this.dirty = true;
         }
       }
     }
 
-    // AI opens International Office when ambitious / wealthy (choosing Blue-Ocean or high-economy cities)
-    if (this.world.cities && Math.random() < 0.12) {
-      const expandingCandidates = aiTeams.filter(
+    // ANY club (Div 1–5 or offline human!) with cash can open International Offices (up to MAX_INTERNATIONAL_OFFICES)!
+    if (this.world.cities && upgradeClubs.length > 0 && Math.random() < 0.2) {
+      const expandingCandidates = upgradeClubs.filter(
         (t) =>
           (t.offices?.length ?? 0) < MAX_INTERNATIONAL_OFFICES &&
-          (t.division <= 3 || Boolean(t.investorBacking)) &&
-          t.cash >= 260_000
+          t.cash >= 160_000
       );
       if (expandingCandidates.length > 0) {
         const expClub = pick(expandingCandidates);
@@ -8618,12 +8960,12 @@ export class CSWorldEngine {
         if (targetCity && this.world.cities[targetCity.id]) {
           const officeCost = getOfficeOpeningCost(targetCity, expClub.offices?.length ?? 0);
           const usePresident =
-            expClub.cash < officeCost * 1.35 &&
+            expClub.cash < officeCost + 25_000 &&
             (expClub.president?.personalWealth ?? 0) >= officeCost &&
             ((expClub.president?.seasonalCap ?? 0) - (expClub.president?.injectedThisSeason ?? 0)) >= officeCost;
           try {
             const funding: ExpansionFundingSource = usePresident ? 'president' : 'cash';
-            if (funding === 'cash' && expClub.cash < officeCost * 1.25) {
+            if (funding === 'cash' && expClub.cash < officeCost + 25_000) {
               // Skip if too tight on cash
             } else {
               const fundingNote = this.applyExpansionFunding(
@@ -8643,9 +8985,18 @@ export class CSWorldEngine {
                 weeklyUpkeep: getOfficeWeeklyUpkeep(targetCity),
               });
               this.world.cities[targetCity.id].hypeIndex = clamp(this.world.cities[targetCity.id].hypeIndex + 3, 30, 100);
+              if (expClub.isHuman) {
+                this.recordOfflineAutopilotAction(
+                  expClub,
+                  `Abriu escritório internacional em ${targetCity.name} ($${officeCost.toLocaleString('pt-BR')})`,
+                  now,
+                  'club',
+                  'cities'
+                );
+              }
               this.pushNews(
                 'MERCADO',
-                `EXPANSÃO GLOBAL: ${expClub.name} abre escritório internacional em ${targetCity.name}!`,
+                `EXPANSÃO GLOBAL: ${expClub.name} (Div. ${expClub.division}) abre escritório internacional em ${targetCity.name}!`,
                 `Financiado via ${fundingNote}, a nova base libera olheiros em ${targetCity.countryCode}, Watch Parties internacionais e reduz fadiga em viagens.`,
                 [expClub.id],
                 now
@@ -8653,24 +9004,9 @@ export class CSWorldEngine {
               this.dirty = true;
             }
           } catch {
-            // Skip silently if AI cannot afford funding
+            // Skip silently if club cannot afford funding
           }
         }
-      }
-    }
-
-    const bench = buyerPlayers.filter((p) => !p.isStarter && !p.listedForTransfer && !p.loanedFromTeamId);
-    if (bench.length >= 3 && Math.random() < 0.35) {
-      const p = pick(bench);
-      p.listedForTransfer = true;
-      p.askingPrice = Math.round((p.marketValue * 1.12) / 1000) * 1000;
-      this.dirty = true;
-    } else if (buyerPlayers.length >= MAX_ROSTER_SIZE && Math.random() < 0.25) {
-      const worst = [...buyerPlayers].filter((p) => !p.isStarter && !p.loanedFromTeamId).sort((a, b) => a.overall - b.overall)[0];
-      if (worst) {
-        worst.teamId = null;
-        worst.listedForTransfer = false;
-        this.dirty = true;
       }
     }
   }
@@ -8681,7 +9017,7 @@ export class CSWorldEngine {
       if (!this.isHumanTeamOffline(team, now)) continue;
       const ap = this.getEffectiveAutopilotSettings(team);
       team.offlineAutopilot = { ...ap };
-      if (ap.lastRunAt && now - ap.lastRunAt < 3 * 60 * 1000) continue;
+      if (ap.lastRunAt && now - ap.lastRunAt < 2 * 60 * 1000) continue;
 
       const actions: string[] = [];
 
@@ -8700,53 +9036,36 @@ export class CSWorldEngine {
         }
       }
 
-      // 2. Role-Need Transfers (preserving safe cash reserve >= $85k, never selling top-2 starters)
+      // 2. Full-Parity Market, Auctions, Club Inquiries, Buyouts & Academy Gems (works at 10/10, NO % cap!)
       if (ap.autoTransfers && !this.getRosterLockStatus(team.id, now).locked) {
-        const roster = Object.values(this.world.players).filter((p) => p.teamId === team.id);
-        const safeReserve = 85_000;
-        const spendable = Math.max(0, team.cash - safeReserve);
-        if (roster.length < MAX_ROSTER_SIZE && spendable >= 30_000) {
-          const listedPool = Object.values(this.world.players).filter(
-            (p) =>
-              p.listedForTransfer &&
-              p.teamId !== null &&
-              p.teamId !== team.id &&
-              !p.loanedFromTeamId &&
-              !p.isStandIn &&
-              !this.getRosterLockStatus(p.teamId, now).locked
-          );
-          const candidate = [...freeAgents, ...listedPool]
-            .filter((p) => {
-              const price = p.teamId ? p.askingPrice : p.marketValue;
-              if (price > spendable) return false;
-              if (p.teamId) {
-                const sellerLen = Object.values(this.world.players).filter((x) => x.teamId === p.teamId).length;
-                if (sellerLen <= 5) return false;
-              }
-              return this.doesTeamNeedPlayerRole(team.id, p, 2);
-            })
-            .sort((a, b) => b.overall - a.overall)[0];
-
-          if (candidate) {
-            const price = candidate.teamId ? candidate.askingPrice : candidate.marketValue;
-            const prevTeam = candidate.teamId ? this.world.teams[candidate.teamId] : null;
-            team.cash -= price;
-            if (prevTeam) {
-              this.settleTransferWithSellOnAndAgency(team, prevTeam, candidate, price, false, now);
-            }
-            candidate.teamId = team.id;
-            candidate.contractSeasonsLeft = 3;
-            candidate.buyoutClause = computeBuyoutClause(candidate);
-            this.integrateNewSigningIntoSquad(team.id, candidate, now);
-            this.autoRotateTeamSquad(team.id, now);
-            actions.push(`Contratou ${candidate.nickname} (${candidate.role} ${candidate.overall} OVR · $${price.toLocaleString('pt-BR')})`);
+        // Check live auctions first if team has cash and needs an upgrade
+        const activeAuctions = (this.world.auctions ?? []).filter((a) => a.status === 'active' && a.endsAt > now);
+        const bidTarget = activeAuctions.find(
+          (a) =>
+            a.highestBidderTeamId !== team.id &&
+            team.cash >= a.minNextBid + 15_000 &&
+            this.doesTeamNeedPlayerRole(team.id, a.player, 2)
+        );
+        if (bidTarget) {
+          const bidAmount = bidTarget.minNextBid;
+          bidTarget.currentBid = bidAmount;
+          bidTarget.minNextBid = bidAmount + Math.max(5000, Math.round((bidAmount * 0.06) / 1000) * 1000);
+          bidTarget.highestBidderTeamId = team.id;
+          bidTarget.highestBidderTag = team.tag;
+          bidTarget.bidCount += 1;
+          if (bidTarget.endsAt - now < 50000) bidTarget.endsAt += 30000;
+          actions.push(`Lance de $${bidAmount.toLocaleString('pt-BR')} em ${bidTarget.player.nickname} (${bidTarget.player.role} ${bidTarget.player.overall} OVR)`);
+          this.dirty = true;
+        } else {
+          const marketResult = this.runClubMarketAndAcademyUpgrade(team, freeAgents, now);
+          if (marketResult) {
+            actions.push(marketResult);
           }
         }
       }
 
-      // 3. Proactive HQ Buildings, Staff, Starter Gear & Empty Sponsor Slots (keeping >= $95k reserve)
+      // 3. Full-Parity Club Evolution: Sponsors, HQ (Nv.10), Staff (Nv.10), Peripherals, Fan Store (Nv.10), Arena (205k+ seats) & Offices (Nv.10)
       if (ap.autoUpgradesAndSponsors) {
-        // Fill empty non-bet sponsor slots automatically
         if (this.world.cities) {
           team.sponsors = team.sponsors ?? {};
           const emptySlots = (['main', 'peripherals', 'agency', 'local'] as SponsorSlot[]).filter(
@@ -8780,35 +9099,100 @@ export class CSWorldEngine {
           }
         }
 
-        // Push HQ buildings all the way toward max level (Nv. 5) when cash allows
-        const hqSteps = team.cash >= 650_000 ? 2 : 1;
-        const upgradedHq = this.upgradeTeamHqTowardsMax(team, 85_000, hqSteps);
+        // HQ Buildings (Nv. 10)
+        const hqSteps = team.cash >= 500_000 ? 2 : 1;
+        const upgradedHq = this.upgradeTeamHqTowardsMax(team, 15_000, hqSteps);
         if (upgradedHq.length > 0) {
-          actions.push(`Evoluiu CT: ${upgradedHq.join(', ')}`);
-        } else {
-          // Otherwise try Staff upgrade (up to Nv. 10!)
-          team.staff = team.staff ?? createDefaultStaff(team.division, true);
-          const maxStaffLvl = STAFF_LEVEL_COSTS.length;
-          const staffRoles: (keyof TeamStaff)[] = ['coachLevel', 'analystLevel', 'psychologistLevel'];
-          const staffRole = staffRoles.find((rk) => {
-            const lvl = team.staff?.[rk] ?? 0;
-            const cost = STAFF_LEVEL_COSTS[lvl] ?? STAFF_LEVEL_COSTS[maxStaffLvl - 1];
-            return lvl < maxStaffLvl && team.cash >= cost + 100_000;
-          });
-          if (staffRole) {
-            const lvl = team.staff[staffRole] ?? 0;
-            const cost = STAFF_LEVEL_COSTS[lvl] ?? STAFF_LEVEL_COSTS[maxStaffLvl - 1];
-            team.cash -= cost;
-            team.staff[staffRole] = lvl + 1;
-            actions.push(`Evoluiu Staff (${staffRole}) para Nv.${lvl + 1}`);
-          }
+          actions.push(upgradedHq.join(', '));
         }
 
-        // Also equip Pro Peripherals for players (especially when cash isn't enough for a big signing)
-        const gearSteps = team.cash >= 350_000 ? 2 : 1;
-        const upgradedGear = this.upgradeTeamPeripheralsSmart(team, 55_000, gearSteps);
+        // Staff (Nv. 10)
+        team.staff = team.staff ?? createDefaultStaff(team.division, true);
+        const maxStaffLvl = STAFF_LEVEL_COSTS.length;
+        const staffRoles: (keyof TeamStaff)[] = ['coachLevel', 'analystLevel', 'psychologistLevel'];
+        const staffRole = staffRoles
+          .filter((rk) => (team.staff?.[rk] ?? 0) < maxStaffLvl)
+          .sort((a, b) => (team.staff?.[a] ?? 0) - (team.staff?.[b] ?? 0))
+          .find((rk) => {
+            const lvl = team.staff?.[rk] ?? 0;
+            const cost = STAFF_LEVEL_COSTS[lvl] ?? STAFF_LEVEL_COSTS[maxStaffLvl - 1];
+            return team.cash >= cost + 15_000;
+          });
+        if (staffRole) {
+          const lvl = team.staff[staffRole] ?? 0;
+          const cost = STAFF_LEVEL_COSTS[lvl] ?? STAFF_LEVEL_COSTS[maxStaffLvl - 1];
+          team.cash -= cost;
+          team.staff[staffRole] = lvl + 1;
+          actions.push(`Staff (${staffRole}) Nv.${lvl + 1}`);
+        }
+
+        // Fan Store (Nv. 10)
+        team.fanStore = team.fanStore ?? createDefaultFanStore(team, now);
+        const nextProd = FAN_STORE_CATALOG.filter((spec) => {
+          const lvl = team.fanStore!.productLevels[spec.key] ?? 0;
+          if (lvl >= spec.maxLevel) return false;
+          return team.cash >= getFanStoreProductUpgradeCost(spec.key, lvl) + 15_000;
+        }).sort((a, b) => (team.fanStore!.productLevels[a.key] ?? 0) - (team.fanStore!.productLevels[b.key] ?? 0))[0];
+        if (nextProd) {
+          const curLvl = team.fanStore.productLevels[nextProd.key] ?? 0;
+          const cost = getFanStoreProductUpgradeCost(nextProd.key, curLvl);
+          team.cash -= cost;
+          team.fanStore.productLevels[nextProd.key] = curLvl + 1;
+          actions.push(`Loja ${nextProd.name} Nv.${curLvl + 1}`);
+        }
+
+        // Pro Peripherals
+        const gearSteps = team.cash >= 300_000 ? 2 : 1;
+        const upgradedGear = this.upgradeTeamPeripheralsSmart(team, 15_000, gearSteps);
         if (upgradedGear.length > 0) {
-          actions.push(`Periféricos Pro: ${upgradedGear.join(', ')}`);
+          actions.push(`Periféricos: ${upgradedGear.join(', ')}`);
+        }
+
+        // Arena (Rent / Buy / Build / Upgrade towards 205k+ seats)
+        this.ensureV10SystemsInitialized(now);
+        if (!team.arena) {
+          const freeListing = (this.world.arenaListings ?? []).find(
+            (l) => !l.ownerTeamId && (l.cityId === team.hqCityId || true)
+          );
+          const scratchCost = getArenaBuildFromScratchCost(1);
+          if (freeListing && team.cash >= freeListing.buyPrice + 25_000) {
+            team.cash -= freeListing.buyPrice;
+            freeListing.ownerTeamId = team.id;
+            team.arena = createArenaFromListing(freeListing, 'owned', uid('arena'), now);
+            actions.push(`Comprou Estádio ${freeListing.name} (${team.arena.capacity.toLocaleString('pt-BR')} lugares)`);
+          } else if (team.cash >= scratchCost + 25_000) {
+            team.cash -= scratchCost;
+            team.arena = createOwnedArenaFromScratch({
+              id: uid('arena'),
+              name: `${team.name} Stadium`,
+              cityId: team.hqCityId || 'sao_paulo',
+              seatingLevel: 1,
+              now,
+            });
+            actions.push(`Construiu ${team.arena.name}`);
+          } else if (freeListing && team.cash >= freeListing.rentPerSeason + 25_000) {
+            team.cash -= freeListing.rentPerSeason;
+            if (!freeListing.renterTeamIds.includes(team.id)) freeListing.renterTeamIds.push(team.id);
+            team.arena = createArenaFromListing(freeListing, 'rented', uid('arena'), now);
+            actions.push(`Alugou ${freeListing.name}`);
+          }
+        } else if (team.arena.mode === 'owned') {
+          const mods: ArenaModuleKey[] = ['seating', 'stage', 'vip', 'merchMall', 'acoustics'];
+          const targetMod = mods
+            .filter((k) => {
+              const spec = ARENA_MODULES_CATALOG.find((s) => s.key === k)!;
+              return this.getArenaModLevel(team.arena!, k) < spec.maxLevel;
+            })
+            .sort((a, b) => this.getArenaModLevel(team.arena!, a) - this.getArenaModLevel(team.arena!, b))[0];
+          if (targetMod) {
+            const curLv = this.getArenaModLevel(team.arena, targetMod);
+            const cost = getArenaModuleUpgradeCost(targetMod, curLv);
+            if (team.cash >= cost + 25_000) {
+              team.cash -= cost;
+              this.setArenaModLevel(team.arena, targetMod, curLv + 1);
+              actions.push(`Evoluiu Estádio (${targetMod} Nv.${curLv + 1})`);
+            }
+          }
         }
       }
 
@@ -13555,33 +13939,44 @@ export class CSWorldEngine {
     }
   }
 
-  private runCareerCoachPreContractAndStoreTick(now: number, aiTeams: Team[]) {
+  private runCareerCoachPreContractAndStoreTick(
+    now: number,
+    pools: { aiOnlyTeams: Team[]; upgradeClubs: Team[]; transferClubs: Team[] }
+  ) {
+    const { aiOnlyTeams, upgradeClubs, transferClubs } = pools;
     this.world.managers = this.world.managers ?? {};
     this.world.managerJobOffers = this.world.managerJobOffers ?? [];
     this.world.coaches = this.world.coaches ?? {};
 
-    // A. AI Fan Store Investment: clubs with cash unlock & upgrade products up to Nv. 5!
-    if (aiTeams.length > 0 && Math.random() < 0.72) {
-      const storeActor = pick(aiTeams);
-      storeActor.fanStore = storeActor.fanStore ?? createDefaultFanStore(storeActor, now);
-      const nextProd = FAN_STORE_CATALOG.filter((spec) => {
-        const lvl = storeActor.fanStore!.productLevels[spec.key] ?? 0;
-        if (lvl >= spec.maxLevel) return false;
-        const cost = getFanStoreProductUpgradeCost(spec.key, lvl);
-        return storeActor.cash >= cost + 70_000;
-      }).sort((a, b) => (storeActor.fanStore!.productLevels[a.key] ?? 0) - (storeActor.fanStore!.productLevels[b.key] ?? 0))[0];
-      if (nextProd) {
-        const curLvl = storeActor.fanStore.productLevels[nextProd.key] ?? 0;
-        const cost = getFanStoreProductUpgradeCost(nextProd.key, curLvl);
-        storeActor.cash -= cost;
-        storeActor.fanStore.productLevels[nextProd.key] = curLvl + 1;
-        this.dirty = true;
+    // A. Fan Store Investment (ALL divisions + offline human clubs): unlock & upgrade products up to Nv. 10!
+    if (upgradeClubs.length > 0 && Math.random() < 0.8) {
+      const storeCount = Math.min(2, upgradeClubs.length);
+      for (let s = 0; s < storeCount; s++) {
+        const storeActor = pick(upgradeClubs);
+        storeActor.fanStore = storeActor.fanStore ?? createDefaultFanStore(storeActor, now);
+        const nextProd = FAN_STORE_CATALOG.filter((spec) => {
+          const lvl = storeActor.fanStore!.productLevels[spec.key] ?? 0;
+          if (lvl >= spec.maxLevel) return false;
+          const cost = getFanStoreProductUpgradeCost(spec.key, lvl);
+          return storeActor.cash >= cost + 15_000;
+        }).sort((a, b) => (storeActor.fanStore!.productLevels[a.key] ?? 0) - (storeActor.fanStore!.productLevels[b.key] ?? 0))[0];
+        if (nextProd) {
+          const curLvl = storeActor.fanStore.productLevels[nextProd.key] ?? 0;
+          const cost = getFanStoreProductUpgradeCost(nextProd.key, curLvl);
+          storeActor.cash -= cost;
+          storeActor.fanStore.productLevels[nextProd.key] = curLvl + 1;
+          if (storeActor.isHuman) {
+            this.recordOfflineAutopilotAction(storeActor, `Evoluiu Loja (${nextProd.name} Nv.${curLvl + 1})`, now, 'club', 'store');
+          }
+          this.dirty = true;
+        }
       }
     }
 
-    // B. AI Coach Market: wealthy/ambitious AI clubs hire better Free Agent coaches or poach rival coaches!
-    if (aiTeams.length > 0 && Math.random() < 0.34) {
-      const club = pick(aiTeams.filter((t) => t.cash >= 160_000) ?? aiTeams);
+    // B. Coach Market (ALL divisions + offline human clubs): hire better Free Agent coaches or poach rival AI coaches!
+    if (upgradeClubs.length > 0 && Math.random() < 0.42) {
+      const coachPool = upgradeClubs.filter((t) => t.cash >= 60_000);
+      const club = coachPool.length > 0 ? pick(coachPool) : undefined;
       if (club) {
         const currentCoach = club.coachId ? this.world.coaches[club.coachId] : null;
         const curRating = currentCoach?.rating ?? 60;
@@ -13591,7 +13986,7 @@ export class CSWorldEngine {
             if (c.rating < curRating + 4) return false;
             if (c.teamId && this.world.teams[c.teamId]?.isHuman) return false;
             const fee = c.teamId ? c.buyoutFee : Math.round(c.salary * 4);
-            return club.cash >= fee + 85_000;
+            return club.cash >= fee + 20_000;
           })
           .sort((a, b) => b.rating - a.rating)[0];
         if (targetCoach) {
@@ -13613,6 +14008,9 @@ export class CSWorldEngine {
           club.coachName = targetCoach.name;
           club.coachRating = targetCoach.rating;
           club.coachSpecialty = targetCoach.specialty;
+          if (club.isHuman) {
+            this.recordOfflineAutopilotAction(club, `Contratou técnico ${targetCoach.name} (${targetCoach.rating} OVR · $${fee.toLocaleString('pt-BR')})`, now, 'club', 'team');
+          }
           if (targetCoach.rating >= 83) {
             this.pushNews(
               'MERCADO',
@@ -13629,9 +14027,9 @@ export class CSWorldEngine {
       }
     }
 
-    // C. AI Manager Career Club Switching: higher-division AI club poaches a rising AI manager from a lower division!
+    // C. AI Manager Career Club Switching (strictly AI-only so human manager accounts are never replaced!)
     if (Math.random() < 0.14) {
-      const upperClub = aiTeams.find(
+      const upperClub = aiOnlyTeams.find(
         (t) =>
           t.division <= 3 &&
           (t.poorTournamentsStreak ?? 0) >= 1 &&
@@ -13709,9 +14107,10 @@ export class CSWorldEngine {
       }
     }
 
-    // D. AI Pre-Contract Signing (players in their final contract season!)
-    if (aiTeams.length > 0 && Math.random() < 0.22) {
-      const hunter = pick(aiTeams.filter((t) => t.cash >= 140_000) ?? aiTeams);
+    // D. Equal-Footing Pre-Contract Signing (ALL divisions + offline human clubs, NO % cap or division OVR barrier!)
+    if (transferClubs.length > 0 && Math.random() < 0.3) {
+      const hunterPool = transferClubs.filter((t) => t.cash >= 35_000);
+      const hunter = hunterPool.length > 0 ? pick(hunterPool) : undefined;
       if (hunter) {
         const expiringTarget = Object.values(this.world.players)
           .filter(
@@ -13722,13 +14121,12 @@ export class CSWorldEngine {
               !p.loanedFromTeamId &&
               !p.preContractTeamId &&
               (p.contractSeasonsLeft ?? 2) <= 1 &&
-              p.overall >= (hunter.division <= 2 ? 78 : 70) &&
               this.doesTeamNeedPlayerRole(hunter.id, p, 2)
           )
           .sort((a, b) => b.overall - a.overall)[0];
         if (expiringTarget && expiringTarget.teamId) {
           const signingBonus = Math.max(15_000, Math.round((expiringTarget.marketValue * 0.14) / 1000) * 1000);
-          if (hunter.cash >= signingBonus + 65_000) {
+          if (hunter.cash >= signingBonus + 15_000) {
             const ownerClub = this.world.teams[expiringTarget.teamId];
             hunter.cash -= signingBonus;
             expiringTarget.preContractTeamId = hunter.id;
@@ -13736,6 +14134,9 @@ export class CSWorldEngine {
             expiringTarget.preContractSignedAt = now;
             expiringTarget.preContractSalary = Math.round(expiringTarget.salary * 1.15);
             expiringTarget.preContractSigningBonus = signingBonus;
+            if (hunter.isHuman) {
+              this.recordOfflineAutopilotAction(hunter, `Assinou pré-contrato com ${expiringTarget.nickname} (${expiringTarget.role} · ${expiringTarget.overall} OVR · luvas $${signingBonus.toLocaleString('pt-BR')})`, now, 'market', 'market');
+            }
             if (ownerClub?.isHuman) {
               this.pushTeamNotification(
                 ownerClub.id,
@@ -13750,7 +14151,7 @@ export class CSWorldEngine {
             }
             this.pushNews(
               'MERCADO',
-              `PRÉ-CONTRATO: ${hunter.name} acerta chegada gratuita de ${expiringTarget.nickname} (${expiringTarget.overall} OVR) para a próxima temporada!`,
+              `PRÉ-CONTRATO: ${hunter.name} (Div. ${hunter.division}) acerta chegada gratuita de ${expiringTarget.nickname} (${expiringTarget.overall} OVR) para a próxima temporada!`,
               `Com apenas 1 temporada restante na ${ownerClub?.tag ?? 'equipe atual'}, o atleta aceitou luvas de $${signingBonus.toLocaleString('pt-BR')} e se apresentará na virada de temporada.`,
               [hunter.id, expiringTarget.teamId],
               now
@@ -14242,7 +14643,7 @@ export class CSWorldEngine {
     arena.weeklyUpkeep = computeArenaWeeklyUpkeep(arena);
   }
 
-  private runV10EcosystemTick(now: number, aiTeams: Team[]) {
+  private runV10EcosystemTick(now: number, autonomousClubs: Team[]) {
     this.ensureV10SystemsInitialized(now);
 
     // A. Autonomous Companies: Presidents evaluate cash & invest in clubs, Arena Naming Rights, City Relief, or Level Upgrades!
@@ -14259,64 +14660,100 @@ export class CSWorldEngine {
       }
     }
 
-    // B. AI Club Arena Adoption & Upgrades (including pushing rich Div 1–2 clubs past 100,000+ seats!)
-    if (aiTeams.length > 0 && Math.random() < 0.52) {
-      const club = pick(aiTeams);
-      if (!club.arena) {
-        const freeListing = (this.world.arenaListings ?? []).find(
-          (l) => !l.ownerTeamId && (l.cityId === club.hqCityId || club.division <= 2)
-        );
-        const scratchCost = getArenaBuildFromScratchCost(1);
-        if (freeListing && club.cash >= freeListing.buyPrice + 160_000) {
-          club.cash -= freeListing.buyPrice;
-          freeListing.ownerTeamId = club.id;
-          club.arena = createArenaFromListing(freeListing, 'owned', uid('arena'), now);
-          this.pushNews(
-            'MERCADO',
-            `ESTÁDIO ADQUIRIDO: ${club.name} compra ${freeListing.name} (${club.arena.capacity.toLocaleString('pt-BR')} lugares)!`,
-            `O clube investiu $${freeListing.buyPrice.toLocaleString('pt-BR')} para ter casa própria e lucrar com bilheteria de grandes torneios.`,
-            [club.id],
-            now
-          );
-          this.dirty = true;
-        } else if (club.cash >= scratchCost + 120_000) {
-          club.cash -= scratchCost;
-          club.arena = createOwnedArenaFromScratch({
-            id: uid('arena'),
-            name: `${club.name} Stadium`,
-            cityId: club.hqCityId || 'sao_paulo',
-            seatingLevel: 1,
-            now,
-          });
-          this.dirty = true;
-        } else if (freeListing && club.cash >= freeListing.rentPerSeason * 2) {
-          club.cash -= freeListing.rentPerSeason;
-          if (!freeListing.renterTeamIds.includes(club.id)) freeListing.renterTeamIds.push(club.id);
-          club.arena = createArenaFromListing(freeListing, 'rented', uid('arena'), now);
-          this.dirty = true;
+    // B. Club Arena Adoption & Upgrades for ALL divisions + offline human clubs (pushing past 100,000–205,000+ seats!)
+    if (autonomousClubs.length > 0 && Math.random() < 0.65) {
+      const arenaActorsCount = Math.min(2, autonomousClubs.length);
+      for (let aIdx = 0; aIdx < arenaActorsCount; aIdx++) {
+        const club = pick(autonomousClubs);
+        if (!club.arena) {
+          const freeListing =
+            (this.world.arenaListings ?? []).find((l) => !l.ownerTeamId && l.cityId === club.hqCityId) ??
+            (this.world.arenaListings ?? []).find((l) => !l.ownerTeamId);
+          const scratchCost = getArenaBuildFromScratchCost(1);
+          if (freeListing && club.cash >= freeListing.buyPrice + 25_000) {
+            club.cash -= freeListing.buyPrice;
+            freeListing.ownerTeamId = club.id;
+            club.arena = createArenaFromListing(freeListing, 'owned', uid('arena'), now);
+            if (club.isHuman) {
+              this.recordOfflineAutopilotAction(club, `Comprou estádio ${freeListing.name} (${club.arena.capacity.toLocaleString('pt-BR')} lugares)`, now, 'club', 'hq');
+            }
+            this.pushNews(
+              'MERCADO',
+              `ESTÁDIO ADQUIRIDO: ${club.name} compra ${freeListing.name} (${club.arena.capacity.toLocaleString('pt-BR')} lugares)!`,
+              `O clube investiu $${freeListing.buyPrice.toLocaleString('pt-BR')} para ter casa própria e lucrar com bilheteria de grandes torneios.`,
+              [club.id],
+              now
+            );
+            this.dirty = true;
+          } else if (club.cash >= scratchCost + 25_000) {
+            club.cash -= scratchCost;
+            club.arena = createOwnedArenaFromScratch({
+              id: uid('arena'),
+              name: `${club.name} Stadium`,
+              cityId: club.hqCityId || 'sao_paulo',
+              seatingLevel: 1,
+              now,
+            });
+            if (club.isHuman) {
+              this.recordOfflineAutopilotAction(club, `Construiu estádio próprio ${club.arena.name}`, now, 'club', 'hq');
+            }
+            this.dirty = true;
+          } else if (freeListing && club.cash >= freeListing.rentPerSeason + 25_000) {
+            club.cash -= freeListing.rentPerSeason;
+            if (!freeListing.renterTeamIds.includes(club.id)) freeListing.renterTeamIds.push(club.id);
+            club.arena = createArenaFromListing(freeListing, 'rented', uid('arena'), now);
+            if (club.isHuman) {
+              this.recordOfflineAutopilotAction(club, `Alugou arena ${freeListing.name}`, now, 'club', 'hq');
+            }
+            this.dirty = true;
+          }
+        } else if (club.arena.mode === 'owned') {
+          const mods: ArenaModuleKey[] = ['seating', 'stage', 'vip', 'merchMall', 'acoustics'];
+          const targetMod = mods
+            .filter((k) => {
+              const spec = ARENA_MODULES_CATALOG.find((s) => s.key === k)!;
+              return this.getArenaModLevel(club.arena!, k) < spec.maxLevel;
+            })
+            .sort((a, b) => this.getArenaModLevel(club.arena!, a) - this.getArenaModLevel(club.arena!, b))[0];
+          if (targetMod) {
+            const curLv = this.getArenaModLevel(club.arena, targetMod);
+            const cost = getArenaModuleUpgradeCost(targetMod, curLv);
+            if (club.cash >= cost + 25_000) {
+              club.cash -= cost;
+              this.setArenaModLevel(club.arena, targetMod, curLv + 1);
+              if (club.isHuman) {
+                this.recordOfflineAutopilotAction(club, `Evoluiu estádio (${targetMod} Nv.${curLv + 1} · ${club.arena.capacity.toLocaleString('pt-BR')} lugares)`, now, 'club', 'hq');
+              }
+              if (targetMod === 'seating' && club.arena.capacity >= 100_000 && getArenaSeatCapacity(curLv) < 100_000) {
+                this.pushNews(
+                  'TEMPORADA',
+                  `MEGAESTÁDIO 100K+: ${club.name} expande ${club.arena.name} para ${club.arena.capacity.toLocaleString('pt-BR')} lugares!`,
+                  `A nova ampliação coloca a casa da ${club.tag} entre os maiores palcos de esports do planeta.`,
+                  [club.id],
+                  now
+                );
+              }
+              this.dirty = true;
+            }
+          }
         }
-      } else if (club.arena.mode === 'owned') {
-        const mods: ArenaModuleKey[] = ['seating', 'stage', 'vip', 'merchMall', 'acoustics'];
-        const targetMod = mods
-          .filter((k) => {
-            const spec = ARENA_MODULES_CATALOG.find((s) => s.key === k)!;
-            return this.getArenaModLevel(club.arena!, k) < spec.maxLevel;
-          })
-          .sort((a, b) => this.getArenaModLevel(club.arena!, a) - this.getArenaModLevel(club.arena!, b))[0];
-        if (targetMod) {
-          const curLv = this.getArenaModLevel(club.arena, targetMod);
-          const cost = getArenaModuleUpgradeCost(targetMod, curLv);
-          if (club.cash >= cost + 110_000) {
-            club.cash -= cost;
-            this.setArenaModLevel(club.arena, targetMod, curLv + 1);
-            if (targetMod === 'seating' && club.arena.capacity >= 100_000 && getArenaSeatCapacity(curLv) < 100_000) {
-              this.pushNews(
-                'TEMPORADA',
-                `MEGAESTÁDIO 100K+: ${club.name} expande ${club.arena.name} para ${club.arena.capacity.toLocaleString('pt-BR')} lugares!`,
-                `A nova ampliação coloca a casa da ${club.tag} entre os maiores palcos de esports do planeta.`,
-                [club.id],
-                now
-              );
+      }
+    }
+
+    // C. International Office Upgrades (Nv. 1 -> 10 with cash for ALL divisions + offline human clubs!)
+    if (autonomousClubs.length > 0 && Math.random() < 0.48) {
+      const offClubs = autonomousClubs.filter((t) => (t.offices?.length ?? 0) > 0);
+      const offClub = offClubs.length > 0 ? pick(offClubs) : null;
+      if (offClub && offClub.offices && offClub.offices.length > 0) {
+        const off = offClub.offices.find((o) => (o.level ?? 1) < 10);
+        if (off) {
+          const curLv = off.level ?? 1;
+          const cost = Math.round(75_000 * Math.pow(1.68, curLv - 1));
+          if (offClub.cash >= cost + 25_000) {
+            offClub.cash -= cost;
+            off.level = curLv + 1;
+            if (offClub.isHuman) {
+              this.recordOfflineAutopilotAction(offClub, `Evoluiu escritório (${off.cityId}) para Nv.${curLv + 1}`, now, 'club', 'cities');
             }
             this.dirty = true;
           }
@@ -14324,25 +14761,7 @@ export class CSWorldEngine {
       }
     }
 
-    // C. AI International Office Upgrades (Nv. 1 -> 10 with cash!)
-    if (aiTeams.length > 0 && Math.random() < 0.34) {
-      const offClubs = aiTeams.filter((t) => (t.offices?.length ?? 0) > 0);
-      const offClub = offClubs.length > 0 ? pick(offClubs) : null;
-      if (offClub && offClub.offices && offClub.offices.length > 0) {
-        const off = offClub.offices.find((o) => (o.level ?? 1) < 10);
-        if (off) {
-          const curLv = off.level ?? 1;
-          const cost = Math.round(75_000 * Math.pow(1.68, curLv - 1));
-          if (offClub.cash >= cost + 120_000) {
-            offClub.cash -= cost;
-            off.level = curLv + 1;
-            this.dirty = true;
-          }
-        }
-      }
-    }
-
-    // D. Dynamic City Economic Crises & AI Club Relief Programs
+    // D. Dynamic City Economic Crises & Club Relief Programs (AI + offline human clubs!)
     const citiesList = Object.values(this.world.cities ?? {});
     if (citiesList.length > 0) {
       const activeCrises = citiesList.filter(
@@ -14372,31 +14791,35 @@ export class CSWorldEngine {
         }
       }
 
-      // Rich AI clubs headquartered in a crisis city can invest in local relief to help recover the city
-      if (activeCrises.length > 0 && Math.random() < 0.25) {
+      // Clubs headquartered in a crisis city can invest in local relief to help recover the city
+      if (activeCrises.length > 0 && Math.random() < 0.28) {
         const crisisCity = pick(activeCrises);
-        const localRichAi = aiTeams.find(
+        const localRichClub = autonomousClubs.find(
           (t) =>
             (t.hqCityId === crisisCity.cityId || (t.offices ?? []).some((o) => o.cityId === crisisCity.cityId)) &&
-            t.cash >= 260_000
+            t.cash >= 180_000
         );
-        if (localRichAi) {
-          const amount = localRichAi.cash >= 550_000 ? 150_000 : 80_000;
-          localRichAi.cash -= amount;
+        if (localRichClub) {
+          const amount = localRichClub.cash >= 500_000 ? 150_000 : 80_000;
+          localRichClub.cash -= amount;
           const res = applyCityReliefInvestment(
             crisisCity,
-            { id: localRichAi.id, name: localRichAi.name, type: 'team' },
+            { id: localRichClub.id, name: localRichClub.name, type: 'team' },
             amount,
             now
           );
-          localRichAi.fanbase = (localRichAi.fanbase ?? 3000) + res.fanbaseBonus;
+          localRichClub.fanbase = (localRichClub.fanbase ?? 3000) + res.fanbaseBonus;
+          if (localRichClub.isHuman) {
+            const spec = CITIES_BY_ID[crisisCity.cityId];
+            this.recordOfflineAutopilotAction(localRichClub, `Investiu $${amount.toLocaleString('pt-BR')} em fomento econômico em ${spec?.name ?? crisisCity.cityId}`, now, 'club', 'cities');
+          }
           if (res.recovered) {
             const spec = CITIES_BY_ID[crisisCity.cityId];
             this.pushNews(
               'TEMPORADA',
-              `RECUPERAÇÃO ECONÔMICA: ${localRichAi.name} ajuda ${spec?.name ?? crisisCity.cityId} a superar a crise!`,
+              `RECUPERAÇÃO ECONÔMICA: ${localRichClub.name} ajuda ${spec?.name ?? crisisCity.cityId} a superar a crise!`,
               `Após aporte de $${amount.toLocaleString('pt-BR')} em fomento local, os custos operacionais voltaram ao normal na cidade.`,
-              [localRichAi.id],
+              [localRichClub.id],
               now
             );
           }

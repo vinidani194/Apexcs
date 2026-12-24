@@ -479,17 +479,20 @@ export function evaluatePlayerInquiry(params: {
   const agent = player.agent ?? createPlayerAgent(player.id, player.age, player.overall);
   const buyoutClause = player.buyoutClause ?? Math.round(player.marketValue * 1.75);
 
-  let score = 50;
+  let score = 54;
   const divDiff = seller.division - buyer.division; // positive = buyer is in a HIGHER division
-  score += divDiff * 12;
+  score += Math.max(-14, Math.min(18, divDiff * 6));
   const vrsDiff = buyer.vrsPoints - seller.vrsPoints;
-  score += Math.max(-18, Math.min(20, Math.round(vrsDiff / 35)));
+  score += Math.max(-10, Math.min(14, Math.round(vrsDiff / 50)));
+  // Financial ambition equalizes playing field: any club (even Div 3-5) with cash to pay the fee/buyout attracts players!
+  if (buyer.cash >= buyoutClause) score += 18;
+  else if (buyer.cash >= player.marketValue * 1.15) score += 10;
 
   // Playing time & morale factor
   if (!player.isStarter) score += 14;
   if ((player.benchMatchesStreak ?? 0) >= 4) score += 10;
   if (player.morale <= 55) score += 12;
-  else if (player.morale >= 88) score -= 8;
+  else if (player.morale >= 88) score -= 6;
 
   // Agent profile impact!
   let agentDelta = 0;
