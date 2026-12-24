@@ -12,17 +12,24 @@ import { realtimeHub } from './src/server/realtime.ts';
 import { SPONSOR_CATALOG } from './src/server/names.ts';
 import { AMBASSADOR_CATALOG } from './src/server/mechanics.ts';
 import {
+  ArenaModuleKey,
   CLUB_STORE_CATALOG,
   ClubStoreItemId,
+  CoachSpecialty,
+  CompanyPresidentStyle,
   CSMap,
   DailyMissionMetric,
   ExpansionFundingSource,
   GEAR_CRATE_CATALOG,
   GearCrateSpec,
+  GlobalCircuitEventId,
   HQ_BUILDINGS_CATALOG,
   HQBuildingKey,
   JerseyPattern,
+  ManagerStyleBonus,
   OFFICIAL_MAPS,
+  PlayerPerkId,
+  PlayerPersonality,
   PlayerRole,
   PreMatchStance,
   SponsorSlot,
@@ -943,10 +950,19 @@ async function startServer() {
         vrsPoints,
         division,
         chemistry,
+        fanbase,
         healRoster,
         maxHq,
         maxStaff,
         maxGear,
+        maxFanStore,
+        maxArena,
+        clearLoans,
+        clearDilemma,
+        renameName,
+        renameTag,
+        renameManager,
+        releaseToAi,
         setAllMapMastery,
       } = req.body ?? {};
       if (!teamId || typeof teamId !== 'string') {
@@ -959,10 +975,19 @@ async function startServer() {
         vrsPoints: vrsPoints !== undefined ? Number(vrsPoints) : undefined,
         division: division !== undefined ? Number(division) : undefined,
         chemistry: chemistry !== undefined ? Number(chemistry) : undefined,
+        fanbase: fanbase !== undefined ? Number(fanbase) : undefined,
         healRoster: Boolean(healRoster),
         maxHq: Boolean(maxHq),
         maxStaff: Boolean(maxStaff),
         maxGear: Boolean(maxGear),
+        maxFanStore: Boolean(maxFanStore),
+        maxArena: Boolean(maxArena),
+        clearLoans: Boolean(clearLoans),
+        clearDilemma: Boolean(clearDilemma),
+        renameName: typeof renameName === 'string' ? renameName : undefined,
+        renameTag: typeof renameTag === 'string' ? renameTag : undefined,
+        renameManager: typeof renameManager === 'string' ? renameManager : undefined,
+        releaseToAi: Boolean(releaseToAi),
         setAllMapMastery: setAllMapMastery !== undefined ? Number(setAllMapMastery) : undefined,
       });
       res.json(result);
@@ -973,7 +998,24 @@ async function startServer() {
 
   app.post('/api/admin/player/update', requireAuth, requireAdmin, (req: AuthRequest, res: Response) => {
     try {
-      const { playerId, boostAllBy, heal, assignToTeamId, attributes } = req.body ?? {};
+      const {
+        playerId,
+        boostAllBy,
+        heal,
+        assignToTeamId,
+        attributes,
+        nickname,
+        realName,
+        role,
+        age,
+        potential,
+        perks,
+        personality,
+        contractSeasonsLeft,
+        buyoutClause,
+        clearPreContract,
+        forcePreContractTeamId,
+      } = req.body ?? {};
       if (!playerId || typeof playerId !== 'string') {
         res.status(400).json({ error: 'Jogador inválido.' });
         return;
@@ -990,6 +1032,20 @@ async function startServer() {
             ? null
             : String(assignToTeamId),
         attributes: typeof attributes === 'object' && attributes !== null ? attributes : undefined,
+        nickname: typeof nickname === 'string' ? nickname : undefined,
+        realName: typeof realName === 'string' ? realName : undefined,
+        role: typeof role === 'string' ? (role as PlayerRole) : undefined,
+        age: age !== undefined ? Number(age) : undefined,
+        potential: potential !== undefined ? Number(potential) : undefined,
+        perks: Array.isArray(perks) ? (perks as PlayerPerkId[]) : undefined,
+        personality: typeof personality === 'string' ? (personality as PlayerPersonality) : undefined,
+        contractSeasonsLeft: contractSeasonsLeft !== undefined ? Number(contractSeasonsLeft) : undefined,
+        buyoutClause: buyoutClause !== undefined ? Number(buyoutClause) : undefined,
+        clearPreContract: Boolean(clearPreContract),
+        forcePreContractTeamId:
+          typeof forcePreContractTeamId === 'string' && forcePreContractTeamId.trim()
+            ? forcePreContractTeamId.trim()
+            : undefined,
       });
       res.json({ player });
     } catch (err: unknown) {
@@ -1023,8 +1079,10 @@ async function startServer() {
         tier !== 'Brawl' &&
         tier !== 'Showdown' &&
         tier !== 'Premier' &&
+        tier !== 'Regional' &&
         tier !== 'Masters' &&
-        tier !== 'RMR'
+        tier !== 'RMR' &&
+        tier !== 'Major'
       ) {
         res.status(400).json({ error: 'Tier de campeonato inválido.' });
         return;
@@ -1396,6 +1454,415 @@ async function startServer() {
       res.json(result);
     } catch (err: unknown) {
       res.status(400).json({ error: err instanceof Error ? err.message : 'Erro ao ajustar preço da loja.' });
+    }
+  });
+
+  // ===================== V10 CLUB ROUTES: ARENAS, OFFICE UPGRADES & CITY RELIEF =====================
+
+  app.post('/api/club/arena/rent', requireAuth, (req: AuthRequest, res: Response) => {
+    try {
+      const { listingId } = req.body ?? {};
+      if (typeof listingId !== 'string' || !listingId.trim()) {
+        res.status(400).json({ error: 'Arena inválida.' });
+        return;
+      }
+      const result = worldEngine.rentArena(req.user!.uid, listingId.trim());
+      res.json(result);
+    } catch (err: unknown) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Erro ao alugar arena.' });
+    }
+  });
+
+  app.post('/api/club/arena/buy', requireAuth, (req: AuthRequest, res: Response) => {
+    try {
+      const { listingId } = req.body ?? {};
+      if (typeof listingId !== 'string' || !listingId.trim()) {
+        res.status(400).json({ error: 'Arena inválida.' });
+        return;
+      }
+      const result = worldEngine.buyArenaListing(req.user!.uid, listingId.trim());
+      res.json(result);
+    } catch (err: unknown) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Erro ao comprar arena.' });
+    }
+  });
+
+  app.post('/api/club/arena/build', requireAuth, (req: AuthRequest, res: Response) => {
+    try {
+      const { name, cityId } = req.body ?? {};
+      if (typeof name !== 'string' || name.trim().length < 3) {
+        res.status(400).json({ error: 'Informe um nome válido para o estádio.' });
+        return;
+      }
+      const result = worldEngine.buildArenaFromScratch(
+        req.user!.uid,
+        name.trim(),
+        typeof cityId === 'string' ? cityId.trim() : undefined
+      );
+      res.json(result);
+    } catch (err: unknown) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Erro ao construir estádio.' });
+    }
+  });
+
+  app.post('/api/club/arena/upgrade', requireAuth, (req: AuthRequest, res: Response) => {
+    try {
+      const { moduleKey } = req.body ?? {};
+      const validKeys: ArenaModuleKey[] = ['seating', 'stage', 'vip', 'merchMall', 'acoustics'];
+      if (typeof moduleKey !== 'string' || !validKeys.includes(moduleKey as ArenaModuleKey)) {
+        res.status(400).json({ error: 'Módulo de arena inválido.' });
+        return;
+      }
+      const result = worldEngine.upgradeArenaModule(req.user!.uid, moduleKey as ArenaModuleKey);
+      res.json(result);
+    } catch (err: unknown) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Erro ao evoluir módulo da arena.' });
+    }
+  });
+
+  app.post('/api/club/arena/toggle-rental', requireAuth, (req: AuthRequest, res: Response) => {
+    try {
+      const result = worldEngine.toggleArenaRental(req.user!.uid);
+      res.json(result);
+    } catch (err: unknown) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Erro ao alterar disponibilidade de aluguel.' });
+    }
+  });
+
+  app.post('/api/club/office/upgrade', requireAuth, (req: AuthRequest, res: Response) => {
+    try {
+      const { cityId } = req.body ?? {};
+      if (typeof cityId !== 'string' || !cityId.trim()) {
+        res.status(400).json({ error: 'Cidade do escritório inválida.' });
+        return;
+      }
+      const result = worldEngine.upgradeInternationalOffice(req.user!.uid, cityId.trim());
+      res.json(result);
+    } catch (err: unknown) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Erro ao evoluir escritório internacional.' });
+    }
+  });
+
+  app.post('/api/city/relief', requireAuth, (req: AuthRequest, res: Response) => {
+    try {
+      const { cityId, amount } = req.body ?? {};
+      if (typeof cityId !== 'string' || !cityId.trim() || !Number.isFinite(Number(amount))) {
+        res.status(400).json({ error: 'Cidade ou valor de fomento inválido.' });
+        return;
+      }
+      const result = worldEngine.investCityRelief(req.user!.uid, cityId.trim(), Number(amount));
+      res.json(result);
+    } catch (err: unknown) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Erro ao investir em fomento local.' });
+    }
+  });
+
+  // ===================== V10 SUPER ADMIN ROUTES =====================
+
+  app.get('/api/admin/backup/export', requireAuth, requireAdmin, (req: AuthRequest, res: Response) => {
+    try {
+      const payload = worldEngine.adminExportWorldBackup(req.user!.email || 'admin');
+      res.setHeader('Content-Type', 'application/json');
+      res.setHeader(
+        'Content-Disposition',
+        `attachment; filename="apexcs-world-backup-s${payload.seasonNumber}-${Date.now()}.json"`
+      );
+      res.send(JSON.stringify(payload));
+    } catch (err: unknown) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Erro ao exportar backup.' });
+    }
+  });
+
+  app.post(
+    '/api/admin/backup/restore',
+    express.json({ limit: '25mb' }),
+    requireAuth,
+    requireAdmin,
+    (req: AuthRequest, res: Response) => {
+      try {
+        const result = worldEngine.adminRestoreWorldBackup(req.user!.email || 'admin', req.body);
+        res.json(result);
+      } catch (err: unknown) {
+        res.status(400).json({ error: err instanceof Error ? err.message : 'Erro ao restaurar backup.' });
+      }
+    }
+  );
+
+  app.post('/api/admin/world/config', requireAuth, requireAdmin, (req: AuthRequest, res: Response) => {
+    try {
+      const { roundDurationMs, manualRosterLock, solidarityAdd } = req.body ?? {};
+      const result = worldEngine.adminSetWorldConfig(req.user!.email || 'admin', {
+        roundDurationMs: roundDurationMs !== undefined ? Number(roundDurationMs) : undefined,
+        manualRosterLock:
+          manualRosterLock === undefined
+            ? undefined
+            : manualRosterLock === null
+            ? null
+            : Boolean(manualRosterLock),
+        solidarityAdd: solidarityAdd !== undefined ? Number(solidarityAdd) : undefined,
+      });
+      res.json(result);
+    } catch (err: unknown) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Erro ao atualizar configuração global.' });
+    }
+  });
+
+  app.post('/api/admin/meta/set', requireAuth, requireAdmin, (req: AuthRequest, res: Response) => {
+    try {
+      const { metaId } = req.body ?? {};
+      if (typeof metaId !== 'string' || !metaId.trim()) {
+        res.status(400).json({ error: 'Meta de armas inválido.' });
+        return;
+      }
+      const result = worldEngine.adminSetDailyWeaponMeta(req.user!.email || 'admin', metaId.trim());
+      res.json(result);
+    } catch (err: unknown) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Erro ao trocar meta de armas.' });
+    }
+  });
+
+  app.post('/api/admin/event/set', requireAuth, requireAdmin, (req: AuthRequest, res: Response) => {
+    try {
+      const { eventId } = req.body ?? {};
+      const result = worldEngine.adminSetGlobalEvent(
+        req.user!.email || 'admin',
+        typeof eventId === 'string' && eventId.trim() ? (eventId.trim() as GlobalCircuitEventId) : null
+      );
+      res.json(result);
+    } catch (err: unknown) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Erro ao definir evento global.' });
+    }
+  });
+
+  app.post('/api/admin/city/crisis', requireAuth, requireAdmin, (req: AuthRequest, res: Response) => {
+    try {
+      const { cityId, action, severity, reason, economyIndex, hypeIndex } = req.body ?? {};
+      if (
+        typeof cityId !== 'string' ||
+        !cityId.trim() ||
+        (action !== 'trigger' && action !== 'resolve' && action !== 'boom')
+      ) {
+        res.status(400).json({ error: 'Cidade ou ação econômica inválida.' });
+        return;
+      }
+      const result = worldEngine.adminManageCityCrisis(req.user!.email || 'admin', {
+        cityId: cityId.trim(),
+        action,
+        severity: severity !== undefined ? Number(severity) : undefined,
+        reason: typeof reason === 'string' ? reason : undefined,
+        economyIndex: economyIndex !== undefined ? Number(economyIndex) : undefined,
+        hypeIndex: hypeIndex !== undefined ? Number(hypeIndex) : undefined,
+      });
+      res.json(result);
+    } catch (err: unknown) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Erro ao gerenciar economia da cidade.' });
+    }
+  });
+
+  app.post('/api/admin/manager/update', requireAuth, requireAdmin, (req: AuthRequest, res: Response) => {
+    try {
+      const { teamId, level, reputation, xpAdd, styleBonus, sendOfferFromTeamId } = req.body ?? {};
+      if (typeof teamId !== 'string' || !teamId.trim()) {
+        res.status(400).json({ error: 'Clube inválido.' });
+        return;
+      }
+      const result = worldEngine.adminUpdateManagerCareer(req.user!.email || 'admin', {
+        teamId: teamId.trim(),
+        level: level !== undefined ? Number(level) : undefined,
+        reputation: reputation !== undefined ? Number(reputation) : undefined,
+        xpAdd: xpAdd !== undefined ? Number(xpAdd) : undefined,
+        styleBonus: typeof styleBonus === 'string' && styleBonus ? (styleBonus as ManagerStyleBonus) : undefined,
+        sendOfferFromTeamId:
+          typeof sendOfferFromTeamId === 'string' && sendOfferFromTeamId.trim()
+            ? sendOfferFromTeamId.trim()
+            : undefined,
+      });
+      res.json(result);
+    } catch (err: unknown) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Erro ao atualizar carreira de manager.' });
+    }
+  });
+
+  app.post('/api/admin/coach/manage', requireAuth, requireAdmin, (req: AuthRequest, res: Response) => {
+    try {
+      const { action, teamId, coachId, name, nationality, rating, specialty } = req.body ?? {};
+      if (action !== 'create_and_assign' && action !== 'assign' && action !== 'release') {
+        res.status(400).json({ error: 'Ação inválida para técnico.' });
+        return;
+      }
+      const result = worldEngine.adminManageCoach(req.user!.email || 'admin', {
+        action,
+        teamId: typeof teamId === 'string' && teamId.trim() ? teamId.trim() : undefined,
+        coachId: typeof coachId === 'string' && coachId.trim() ? coachId.trim() : undefined,
+        name: typeof name === 'string' ? name : undefined,
+        nationality: typeof nationality === 'string' ? nationality : undefined,
+        rating: rating !== undefined ? Number(rating) : undefined,
+        specialty: typeof specialty === 'string' && specialty ? (specialty as CoachSpecialty) : undefined,
+      });
+      res.json(result);
+    } catch (err: unknown) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Erro ao gerenciar técnico.' });
+    }
+  });
+
+  app.get('/api/admin/player/random-identity', requireAuth, requireAdmin, (req: AuthRequest, res: Response) => {
+    const nat = typeof req.query.nationality === 'string' ? req.query.nationality : undefined;
+    res.json(worldEngine.adminGenerateRandomPlayerIdentity(nat));
+  });
+
+  app.post('/api/admin/player/create', requireAuth, requireAdmin, (req: AuthRequest, res: Response) => {
+    try {
+      const {
+        nickname,
+        realName,
+        nationality,
+        role,
+        age,
+        potential,
+        attributes,
+        baseOvr,
+        perks,
+        personality,
+        destination,
+        teamId,
+        auctionStartBid,
+        auctionDurationMinutes,
+      } = req.body ?? {};
+      if (destination !== 'free_agent' && destination !== 'team' && destination !== 'auction') {
+        res.status(400).json({ error: 'Destino inválido (free_agent, team ou auction).' });
+        return;
+      }
+      const result = worldEngine.adminCreateCustomPlayer(req.user!.email || 'admin', {
+        nickname: typeof nickname === 'string' ? nickname : undefined,
+        realName: typeof realName === 'string' ? realName : undefined,
+        nationality: typeof nationality === 'string' ? nationality : undefined,
+        role: (typeof role === 'string' ? role : 'AWPer') as PlayerRole,
+        age: age !== undefined ? Number(age) : undefined,
+        potential: potential !== undefined ? Number(potential) : undefined,
+        attributes: typeof attributes === 'object' && attributes !== null ? attributes : undefined,
+        baseOvr: baseOvr !== undefined ? Number(baseOvr) : undefined,
+        perks: Array.isArray(perks) ? (perks as PlayerPerkId[]) : undefined,
+        personality: typeof personality === 'string' && personality ? (personality as PlayerPersonality) : undefined,
+        destination,
+        teamId: typeof teamId === 'string' && teamId.trim() ? teamId.trim() : undefined,
+        auctionStartBid: auctionStartBid !== undefined ? Number(auctionStartBid) : undefined,
+        auctionDurationMinutes: auctionDurationMinutes !== undefined ? Number(auctionDurationMinutes) : undefined,
+      });
+      res.json(result);
+    } catch (err: unknown) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Erro ao criar jogador customizado.' });
+    }
+  });
+
+  app.post('/api/admin/auction/spawn-pack90', requireAuth, requireAdmin, (req: AuthRequest, res: Response) => {
+    try {
+      const result = worldEngine.adminSpawnPack90Auctions(req.user!.email || 'admin');
+      res.json(result);
+    } catch (err: unknown) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Erro ao lançar leilão 90+.' });
+    }
+  });
+
+  app.post('/api/admin/showmatch/create', requireAuth, requireAdmin, (req: AuthRequest, res: Response) => {
+    try {
+      const { teamAId, teamBId, format, isLanStage, mapName, label } = req.body ?? {};
+      if (typeof teamAId !== 'string' || typeof teamBId !== 'string' || !teamAId || !teamBId) {
+        res.status(400).json({ error: 'Selecione dois clubes para o Showmatch.' });
+        return;
+      }
+      const result = worldEngine.adminCreateShowmatch(req.user!.email || 'admin', {
+        teamAId,
+        teamBId,
+        format: format === 'MD3' ? 'MD3' : 'MD1',
+        isLanStage: Boolean(isLanStage),
+        mapName: typeof mapName === 'string' ? (mapName as CSMap) : undefined,
+        label: typeof label === 'string' ? label : undefined,
+      });
+      res.json(result);
+    } catch (err: unknown) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Erro ao criar Showmatch.' });
+    }
+  });
+
+  app.post('/api/admin/tournament/cancel', requireAuth, requireAdmin, (req: AuthRequest, res: Response) => {
+    try {
+      const { tournamentId } = req.body ?? {};
+      if (typeof tournamentId !== 'string' || !tournamentId.trim()) {
+        res.status(400).json({ error: 'Torneio inválido.' });
+        return;
+      }
+      const result = worldEngine.adminCancelTournament(req.user!.email || 'admin', tournamentId.trim());
+      res.json(result);
+    } catch (err: unknown) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Erro ao cancelar torneio.' });
+    }
+  });
+
+  app.post('/api/admin/match/wo', requireAuth, requireAdmin, (req: AuthRequest, res: Response) => {
+    try {
+      const { matchId, winnerTeamId } = req.body ?? {};
+      if (typeof matchId !== 'string' || typeof winnerTeamId !== 'string' || !matchId || !winnerTeamId) {
+        res.status(400).json({ error: 'Informe a partida e o clube vencedor do W.O.' });
+        return;
+      }
+      const result = worldEngine.adminAwardMatchWO(req.user!.email || 'admin', matchId, winnerTeamId);
+      res.json(result);
+    } catch (err: unknown) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Erro ao declarar W.O.' });
+    }
+  });
+
+  app.post('/api/admin/fanstore/boom', requireAuth, requireAdmin, (req: AuthRequest, res: Response) => {
+    try {
+      const result = worldEngine.adminTriggerGlobalSalesBoom(req.user!.email || 'admin');
+      res.json(result);
+    } catch (err: unknown) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Erro ao disparar boom de vendas.' });
+    }
+  });
+
+  app.post('/api/admin/company/create', requireAuth, requireAdmin, (req: AuthRequest, res: Response) => {
+    try {
+      const { name, tag, sector, hqCityId, officeCityIds, presidentName, presidentStyle, cash, level, accentColor } =
+        req.body ?? {};
+      if (typeof name !== 'string' || typeof tag !== 'string' || typeof hqCityId !== 'string') {
+        res.status(400).json({ error: 'Preencha nome, sigla e cidade-sede da empresa.' });
+        return;
+      }
+      const result = worldEngine.adminCreateCompany(req.user!.email || 'admin', {
+        name,
+        tag,
+        sector: typeof sector === 'string' ? sector : 'Esports & Holding Global',
+        hqCityId,
+        officeCityIds: Array.isArray(officeCityIds) ? officeCityIds.map(String) : [],
+        presidentName: typeof presidentName === 'string' ? presidentName : 'Presidente Executivo',
+        presidentStyle: (typeof presidentStyle === 'string' ? presidentStyle : 'Agressivo') as CompanyPresidentStyle,
+        cash: Number(cash) || 1_500_000,
+        level: level !== undefined ? Number(level) : 2,
+        accentColor: typeof accentColor === 'string' ? accentColor : '#10b981',
+      });
+      res.json(result);
+    } catch (err: unknown) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Erro ao criar empresa.' });
+    }
+  });
+
+  app.post('/api/admin/company/manage', requireAuth, requireAdmin, (req: AuthRequest, res: Response) => {
+    try {
+      const { companyId, cashDelta, upgradeLevel, triggerRound } = req.body ?? {};
+      if (typeof companyId !== 'string' || !companyId.trim()) {
+        res.status(400).json({ error: 'Empresa inválida.' });
+        return;
+      }
+      const result = worldEngine.adminManageCompany(req.user!.email || 'admin', {
+        companyId: companyId.trim(),
+        cashDelta: cashDelta !== undefined ? Number(cashDelta) : undefined,
+        upgradeLevel: Boolean(upgradeLevel),
+        triggerRound: Boolean(triggerRound),
+      });
+      res.json(result);
+    } catch (err: unknown) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Erro ao gerenciar empresa.' });
     }
   });
 

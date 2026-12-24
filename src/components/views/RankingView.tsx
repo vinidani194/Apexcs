@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
+  COMPANY_PRESIDENT_STYLE_META,
   COACH_SPECIALTY_META,
   CSMap,
   FAN_STORE_CATALOG,
@@ -47,7 +48,7 @@ export const RankingView: React.FC<RankingViewProps> = ({
 }) => {
   const { lang, t } = useI18n();
   const [search, setSearch] = useState('');
-  const [regionTab, setRegionTab] = useState<'GLOBAL' | VrsMacroRegion | 'CITIES' | 'AWARDS' | 'SALES' | 'MANAGERS'>('GLOBAL');
+  const [regionTab, setRegionTab] = useState<'GLOBAL' | VrsMacroRegion | 'CITIES' | 'COMPANIES' | 'AWARDS' | 'SALES' | 'MANAGERS'>('GLOBAL');
   const [divFilter, setDivFilter] = useState<number | 'ALL'>('ALL');
   const [selectedTeamId, setSelectedTeamId] = useState<string | null>(null);
   const [teamDetail, setTeamDetail] = useState<TeamFullDetail | null>(null);
@@ -56,6 +57,8 @@ export const RankingView: React.FC<RankingViewProps> = ({
   const [scrimMap, setScrimMap] = useState<CSMap | 'LIVE_VETO'>('Mirage');
   const [scrimBusy, setScrimBusy] = useState(false);
   const [scrimMsg, setScrimMsg] = useState<string | null>(null);
+  const [reliefBusyId, setReliefBusyId] = useState<string | null>(null);
+  const [reliefMsg, setReliefMsg] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
 
   const myTeam = world.myTeamId ? world.teams.find((team) => team.id === world.myTeamId) : null;
   const snapshotSelectedTeam: Team | null = selectedTeamId
@@ -172,12 +175,18 @@ export const RankingView: React.FC<RankingViewProps> = ({
           : { label: 'Saturado (-12%)', tone: 'text-rose-400' };
       return {
         spec,
+        state,
         countryLabel,
         clubCount,
         economyIndex,
         hype,
         costIndex,
         competition,
+        economicStatus: state?.economicStatus ?? 'estavel',
+        crisisSeverity: state?.crisisSeverity ?? 0,
+        crisisReason: state?.crisisReason ?? null,
+        upkeepCostMultiplier: state?.upkeepCostMultiplier ?? 1,
+        reliefInvestedTotal: state?.reliefInvestedTotal ?? 0,
         score: economyIndex * 1.2 + hype,
       };
     })
@@ -194,11 +203,40 @@ export const RankingView: React.FC<RankingViewProps> = ({
   const activeRegionSpec =
     regionTab !== 'GLOBAL' &&
     regionTab !== 'CITIES' &&
+    regionTab !== 'COMPANIES' &&
     regionTab !== 'AWARDS' &&
     regionTab !== 'SALES' &&
     regionTab !== 'MANAGERS'
       ? getVrsMacroRegionSpec(regionTab)
       : null;
+
+  const handleCityRelief = async (cityId: string, amount: number) => {
+    setReliefBusyId(`${cityId}_${amount}`);
+    setReliefMsg(null);
+    try {
+      const res = await authFetch('/api/city/relief', {
+        method: 'POST',
+        body: JSON.stringify({ cityId, amount }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Erro ao investir em fomento local.');
+      const cName = getCityById(cityId)?.name ?? cityId;
+      setReliefMsg({
+        type: 'ok',
+        text: data.recovered
+          ? `Crise superada em ${cName}! Seu clube ganhou +${Number(data.fanGain ?? 0).toLocaleString('pt-BR')} fãs e reputação!`
+          : `Fomento de $${amount.toLocaleString('pt-BR')} aplicado em ${cName} (-${data.severityReduced ?? 0} pts de severidade · +${Number(data.fanGain ?? 0).toLocaleString('pt-BR')} fãs).`,
+      });
+      onRefresh?.();
+    } catch (err: unknown) {
+      setReliefMsg({
+        type: 'err',
+        text: err instanceof Error ? err.message : 'Erro ao investir em fomento local.',
+      });
+    } finally {
+      setReliefBusyId(null);
+    }
+  };
 
   const handleScrim = async (targetTeamId: string) => {
     setScrimBusy(true);
@@ -373,6 +411,18 @@ export const RankingView: React.FC<RankingViewProps> = ({
           >
             <ShoppingBag className="w-3.5 h-3.5" />
             <span>Vendas & Origem</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setRegionTab('COMPANIES')}
+            className={`px-3 py-1.5 text-xs font-semibold rounded transition-colors whitespace-nowrap shrink-0 inline-flex items-center gap-1.5 cursor-pointer ${
+              regionTab === 'COMPANIES'
+                ? 'bg-cyan-400 text-slate-950'
+                : 'text-slate-400 hover:text-white'
+            }`}
+          >
+            <Building2 className="w-3.5 h-3.5" />
+            <span>Empresas ({(world.companies ?? []).length})</span>
           </button>
           <button
             type="button"
@@ -614,7 +664,12 @@ export const RankingView: React.FC<RankingViewProps> = ({
               </span>
               <span className="font-mono text-[11px] text-slate-400 tabular-nums">
                 Nível Total do QG:{' '}
-                {Object.values(selectedHq).reduce((s, v) => s + v, 0)}/25
+                {Object.values(selectedHq).reduce((s, v) => s + v, 0)}/50
+                {selectedTeam?.arena && (
+                  <span className="text-amber-300 ml-3">
+                    · Estádio: {selectedTeam.arena.name} ({selectedTeam.arena.capacity.toLocaleString('pt-BR')} lugares)
+                  </span>
+                )}
               </span>
             </div>
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2.5">
@@ -631,9 +686,9 @@ export const RankingView: React.FC<RankingViewProps> = ({
                       </span>
                       <span
                         className={`font-mono font-bold tabular-nums shrink-0 ${
-                          lvl >= 5
+                          lvl >= 8
                             ? 'text-amber-400'
-                            : lvl >= 3
+                            : lvl >= 4
                             ? 'text-emerald-400'
                             : lvl >= 1
                             ? 'text-sky-400'
@@ -646,7 +701,7 @@ export const RankingView: React.FC<RankingViewProps> = ({
                     <div className="h-1.5 bg-[#121722] rounded overflow-hidden border border-slate-800/80">
                       <div
                         className={`h-full ${
-                          lvl >= 5 ? 'bg-amber-400' : lvl >= 3 ? 'bg-emerald-500' : 'bg-sky-500'
+                          lvl >= 8 ? 'bg-amber-400' : lvl >= 4 ? 'bg-emerald-500' : 'bg-sky-500'
                         }`}
                         style={{ width: `${(lvl / spec.maxLevel) * 100}%` }}
                       />
@@ -1295,47 +1350,203 @@ export const RankingView: React.FC<RankingViewProps> = ({
             );
           })()}
         </div>
+      ) : regionTab === 'COMPANIES' ? (
+        <div className="space-y-4">
+          <div className="bg-[#121722] border border-slate-800 rounded-lg p-5 flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h2 className="text-xl font-display font-bold text-white flex items-center gap-2">
+                <Building2 className="w-5 h-5 text-cyan-400" />
+                Empresas &amp; Holdings Autônomas do Circuito
+              </h2>
+              <p className="text-xs text-slate-400 mt-0.5">
+                Cada empresa possui cidade-sede, 3–4 escritórios regionais, saldo próprio e um Presidente que decide autonomamente onde investir: patrocínios, Naming Rights de arenas, fomento a cidades em crise e expansão corporativa.
+              </p>
+            </div>
+            <span className="text-xs font-mono text-cyan-400 tabular-nums">
+              {(world.companies ?? []).length} holdings ativas
+            </span>
+          </div>
+
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+            {(world.companies ?? []).map((comp) => {
+              const hqCity = getCityById(comp.hqCityId);
+              const styleMeta = COMPANY_PRESIDENT_STYLE_META[comp.presidentStyle];
+              const accentColor =
+                comp.presidentStyle === 'Agressivo'
+                  ? '#f59e0b'
+                  : comp.presidentStyle === 'Magnata de Arenas'
+                  ? '#06b6d4'
+                  : comp.presidentStyle === 'Caçador de Hype'
+                  ? '#ec4899'
+                  : comp.presidentStyle === 'Formador de Base'
+                  ? '#10b981'
+                  : '#6366f1';
+              const logs = comp.investmentsLog ?? [];
+              return (
+                <div
+                  key={comp.id}
+                  className="bg-[#121722] border border-slate-800 rounded-lg p-5 space-y-4"
+                >
+                  <div className="flex items-start justify-between gap-3 border-b border-slate-800 pb-3">
+                    <div>
+                      <div className="flex items-center gap-2 flex-wrap">
+                        <span
+                          className="w-2.5 h-2.5 rounded-full shrink-0"
+                          style={{ backgroundColor: accentColor }}
+                        />
+                        <h3 className="text-base font-bold text-white">
+                          {comp.name} <span className="font-mono text-slate-400 text-xs">[{comp.tag}]</span>
+                        </h3>
+                        <span className="text-xs font-mono font-bold text-amber-400 tabular-nums">
+                          Nv.{comp.level}/15
+                        </span>
+                      </div>
+                      <div className="text-xs text-slate-400 mt-1">
+                        {comp.sector} · Sede: <span className="text-slate-200">{hqCity?.name ?? comp.hqCityId}</span>
+                      </div>
+                    </div>
+                    <div className="text-right font-mono tabular-nums">
+                      <div className="text-[10px] text-slate-500">SALDO DISPONÍVEL</div>
+                      <div className="text-base font-bold text-emerald-400">
+                        ${comp.cash.toLocaleString('pt-BR')}
+                      </div>
+                      <div className="text-[11px] text-slate-400">
+                        Investido: ${comp.totalInvested.toLocaleString('pt-BR')}
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+                    <div className="bg-[#0B0E14] border border-slate-800 rounded p-3 space-y-1">
+                      <div className="text-[10px] font-mono uppercase text-slate-500">Presidente &amp; Perfil</div>
+                      <div className="font-semibold text-white">{comp.presidentName}</div>
+                      <div className="text-cyan-300 font-mono text-[11px]">{comp.presidentStyle}</div>
+                      <div className="text-[11px] text-slate-400">{styleMeta?.summary}</div>
+                    </div>
+                    <div className="bg-[#0B0E14] border border-slate-800 rounded p-3 space-y-1">
+                      <div className="text-[10px] font-mono uppercase text-slate-500">
+                        Escritórios Regionais ({comp.officeCityIds.length})
+                      </div>
+                      <div className="text-slate-200 font-medium leading-relaxed">
+                        {comp.officeCityIds.length === 0
+                          ? 'Apenas sede principal'
+                          : comp.officeCityIds
+                              .map((cid) => {
+                                const cs = getCityById(cid);
+                                return cs ? `${cs.name} (${cs.countryCode})` : cid;
+                              })
+                              .join(' · ')}
+                      </div>
+                      <div className="text-[11px] text-slate-400 pt-1">
+                        Clubes apoiados: <span className="text-white font-mono">{comp.sponsoredTeamIds.length}</span>
+                        {' · '}Naming Rights:{' '}
+                        <span className="text-cyan-300 font-mono">{(comp.arenaNamingTeamIds ?? []).length}</span>
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className="space-y-1.5">
+                    <div className="text-[11px] font-mono uppercase text-slate-400">
+                      Últimas Decisões do Presidente
+                    </div>
+                    {logs.length === 0 ? (
+                      <div className="text-xs text-slate-500 bg-[#0B0E14] border border-slate-800 rounded p-2.5">
+                        Avaliando oportunidades em clubes, arenas e cidades-sede do circuito...
+                      </div>
+                    ) : (
+                      <div className="space-y-1.5">
+                        {logs.slice(0, 4).map((inv) => (
+                          <div
+                            key={inv.id}
+                            className="bg-[#0B0E14] border border-slate-800 rounded px-3 py-2 flex items-center justify-between gap-2 text-xs"
+                          >
+                            <span className="text-slate-300">
+                              <span className="text-white font-semibold">{inv.targetLabel}</span> — {inv.note}
+                            </span>
+                            <span className="font-mono font-bold text-emerald-400 tabular-nums shrink-0">
+                              ${inv.amount.toLocaleString('pt-BR')}
+                            </span>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </div>
       ) : regionTab === 'CITIES' ? (
         <div className="bg-[#121722] border border-slate-800 rounded-lg overflow-hidden">
           <div className="px-4 py-3 border-b border-slate-800 bg-[#0F141D] flex flex-wrap items-center justify-between gap-2">
             <div className="text-xs font-mono text-slate-300">
-              Ranking Global de Cidades-Sede — Economia, Hype de Torcida e Oportunidades de Mercado
+              Cidades-Sede — Economia Viva, Crises Locais (Custo Extra) &amp; Programas de Fomento
             </div>
-            <div className="text-[11px] font-mono text-slate-500">
-              Clique em uma cidade para filtrar clubes sediados lá
+            <div className="text-[11px] font-mono text-slate-400">
+              Cidades em Recessão/Crise aumentam custos dos clubes lá sediados. Invista em Fomento para recuperar a cidade e ganhar fãs!
             </div>
           </div>
+          {reliefMsg && (
+            <div
+              className={`px-4 py-2.5 text-xs font-medium border-b border-slate-800 ${
+                reliefMsg.type === 'ok'
+                  ? 'bg-emerald-500/10 text-emerald-300'
+                  : 'bg-rose-500/10 text-rose-300'
+              }`}
+            >
+              {reliefMsg.text}
+            </div>
+          )}
           <div className="overflow-x-auto">
             <table className="w-full text-left border-collapse">
               <thead>
                 <tr className="border-b border-slate-800 bg-[#0F141D] text-[11px] font-mono text-slate-400">
                   <th className="py-3 px-4">#</th>
                   <th className="py-3 px-3">Cidade-Sede</th>
+                  <th className="py-3 px-3">Ciclo Econômico</th>
                   <th className="py-3 px-3 text-right">Economia</th>
                   <th className="py-3 px-3">Hype Local</th>
-                  <th className="py-3 px-3 text-right">Custo QG</th>
-                  <th className="py-3 px-3 text-right">Talento Base</th>
+                  <th className="py-3 px-3 text-right">Custo Oper.</th>
                   <th className="py-3 px-3 text-right">Clubes</th>
-                  <th className="py-3 px-4 text-right">Mercado Local</th>
+                  <th className="py-3 px-4 text-right">Fomento Local</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-800/70 text-xs font-mono">
                 {sortedCities.map((row, idx) => {
                   const isMyCity = myTeam?.hqCityId === row.spec.id;
-                  const youthPct = row.spec.youthTalentBonus;
+                  const isInCrisis = row.economicStatus === 'crise' || row.economicStatus === 'recessao';
+                  const statusTone =
+                    row.economicStatus === 'crise'
+                      ? 'text-rose-400 font-bold'
+                      : row.economicStatus === 'recessao'
+                      ? 'text-amber-400 font-bold'
+                      : row.economicStatus === 'boom'
+                      ? 'text-emerald-400 font-bold'
+                      : 'text-slate-300';
+                  const statusLabel =
+                    row.economicStatus === 'crise'
+                      ? `CRISE (${row.crisisSeverity}%)`
+                      : row.economicStatus === 'recessao'
+                      ? `RECESSÃO (${row.crisisSeverity}%)`
+                      : row.economicStatus === 'boom'
+                      ? 'BOOM ECONÔMICO'
+                      : 'ESTÁVEL';
+                  const extraPct = Math.round((row.upkeepCostMultiplier - 1) * 100);
                   return (
                     <tr
                       key={row.spec.id}
-                      onClick={() => {
-                        setSearch(row.spec.name);
-                        setRegionTab('GLOBAL');
-                      }}
-                      className={`cursor-pointer hover:bg-slate-800/30 transition-colors ${
-                        isMyCity ? 'bg-amber-500/10' : ''
+                      className={`hover:bg-slate-800/30 transition-colors ${
+                        isMyCity ? 'bg-amber-500/10' : isInCrisis ? 'bg-rose-500/5' : ''
                       }`}
                     >
                       <td className="py-2.5 px-4 text-slate-400 tabular-nums">#{idx + 1}</td>
-                      <td className="py-2.5 px-3 font-sans">
+                      <td
+                        className="py-2.5 px-3 font-sans cursor-pointer"
+                        onClick={() => {
+                          setSearch(row.spec.name);
+                          setRegionTab('GLOBAL');
+                        }}
+                      >
                         <div className="font-semibold text-white">
                           {row.spec.name}{' '}
                           {isMyCity && (
@@ -1343,13 +1554,28 @@ export const RankingView: React.FC<RankingViewProps> = ({
                           )}
                         </div>
                         <div className="text-[11px] font-mono text-slate-500">
-                          {row.countryLabel} ({row.spec.countryCode}) · {row.spec.description}
+                          {row.countryLabel} ({row.spec.countryCode}) · Talento {row.spec.youthTalentBonus >= 0 ? `+${row.spec.youthTalentBonus}%` : `${row.spec.youthTalentBonus}%`}
+                        </div>
+                        {row.crisisReason && isInCrisis && (
+                          <div className="text-[11px] font-sans text-rose-300/90 mt-0.5 max-w-md">
+                            {row.crisisReason}
+                          </div>
+                        )}
+                      </td>
+                      <td className={`py-2.5 px-3 whitespace-nowrap ${statusTone}`}>
+                        <div>{statusLabel}</div>
+                        <div className="text-[10px] font-normal text-slate-400">
+                          {extraPct > 0
+                            ? `Custos +${extraPct}%`
+                            : extraPct < 0
+                            ? `Custos ${extraPct}%`
+                            : 'Custos normais'}
                         </div>
                       </td>
                       <td className="py-2.5 px-3 text-right font-bold text-emerald-400 tabular-nums">
                         {Math.round(row.economyIndex)}/100
                       </td>
-                      <td className="py-2.5 px-3 min-w-[140px]">
+                      <td className="py-2.5 px-3 min-w-[125px]">
                         <div className="flex items-center gap-2">
                           <div className="flex-1 h-1.5 bg-slate-800 rounded overflow-hidden">
                             <div
@@ -1357,26 +1583,42 @@ export const RankingView: React.FC<RankingViewProps> = ({
                               style={{ width: `${Math.min(100, Math.max(0, row.hype))}%` }}
                             />
                           </div>
-                          <span className="text-amber-400 font-semibold tabular-nums w-8 text-right">
+                          <span className="text-amber-400 font-semibold tabular-nums w-7 text-right">
                             {row.hype}
                           </span>
                         </div>
                       </td>
                       <td className="py-2.5 px-3 text-right text-slate-300 tabular-nums">
-                        {row.costIndex.toFixed(2)}x
-                      </td>
-                      <td
-                        className={`py-2.5 px-3 text-right font-semibold tabular-nums ${
-                          youthPct > 0 ? 'text-sky-400' : 'text-slate-400'
-                        }`}
-                      >
-                        {youthPct >= 0 ? `+${youthPct}%` : `${youthPct}%`}
+                        {(row.costIndex * row.upkeepCostMultiplier).toFixed(2)}x
                       </td>
                       <td className="py-2.5 px-3 text-right text-white font-semibold tabular-nums">
                         {row.clubCount}
                       </td>
-                      <td className={`py-2.5 px-4 text-right font-semibold ${row.competition.tone}`}>
-                        {row.competition.label}
+                      <td className="py-2.5 px-4 text-right whitespace-nowrap">
+                        {myTeam ? (
+                          <div className="inline-flex items-center gap-1.5">
+                            <button
+                              type="button"
+                              disabled={reliefBusyId !== null || myTeam.cash < 50_000}
+                              onClick={() => handleCityRelief(row.spec.id, 50_000)}
+                              className="px-2 py-1 rounded bg-slate-800 hover:bg-emerald-500 hover:text-slate-950 disabled:opacity-40 text-slate-200 text-[11px] font-semibold cursor-pointer"
+                            >
+                              +$50k
+                            </button>
+                            <button
+                              type="button"
+                              disabled={reliefBusyId !== null || myTeam.cash < 150_000}
+                              onClick={() => handleCityRelief(row.spec.id, 150_000)}
+                              className="px-2 py-1 rounded bg-emerald-500/20 hover:bg-emerald-500 hover:text-slate-950 border border-emerald-500/40 disabled:opacity-40 text-emerald-300 text-[11px] font-semibold cursor-pointer"
+                            >
+                              +$150k
+                            </button>
+                          </div>
+                        ) : (
+                          <span className={`font-semibold ${row.competition.tone}`}>
+                            {row.competition.label}
+                          </span>
+                        )}
                       </td>
                     </tr>
                   );

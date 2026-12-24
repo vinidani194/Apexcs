@@ -103,6 +103,17 @@ import {
   ManagerCareerProfile,
   ManagerJobOffer,
   ManagerStyleBonus,
+  ARENA_MODULES_CATALOG,
+  ArenaModuleKey,
+  ClubArenaState,
+  CompanyEntity,
+  CompanyPresidentStyle,
+  DAILY_WEAPON_META_CATALOG,
+  GlobalCircuitEventId,
+  PlayerPerkId,
+  PlayerPersonality,
+  WorldArenaListing,
+  getArenaSeatCapacity,
 } from '../types/game.ts';
 import { realtimeHub } from './realtime.ts';
 import {
@@ -124,6 +135,7 @@ import {
 } from './careerAndEconomy.ts';
 import {
   AMBASSADOR_CATALOG,
+  GLOBAL_EVENT_CATALOG,
   PERSONALITY_META,
   computeSeasonAwards,
   createPlayerAgent,
@@ -135,6 +147,25 @@ import {
   pickNextGlobalEvent,
   updateTeamDuosAfterMatch,
 } from './mechanics.ts';
+import {
+  applyCityReliefInvestment,
+  computeArenaWeeklyUpkeep,
+  createArenaFromListing,
+  createInitialArenaListings,
+  createInitialCompanies,
+  createOwnedArenaFromScratch,
+  ensureCityCrisisDefaults,
+  generateRandomPlayerIdentity,
+  getArenaBuildFromScratchCost,
+  getArenaHomeMatchBonus,
+  getArenaModuleUpgradeCost,
+  getCompanyLevelUpgradeCost,
+  getTeamCityCrisisUpkeepMultiplier,
+  resolveCityCrisis,
+  runAutonomousCompanyTick,
+  settleArenaMatchdayRevenue,
+  triggerCityCrisis,
+} from './worldSystemsV10.ts';
 import {
   INVESTOR_GROUPS,
   MAX_INTERNATIONAL_OFFICES,
@@ -224,6 +255,10 @@ interface PersistentWorld {
   coaches?: Record<string, CoachProfile>;
   headToHead?: Record<string, HeadToHeadRecord>;
   activeWeaponMeta?: DailyWeaponMeta | null;
+  companies?: Record<string, CompanyEntity>;
+  arenaListings?: WorldArenaListing[];
+  manualRosterLock?: boolean | null;
+  roundDurationMs?: number;
 }
 
 const DIVISION_CIRCUIT_CONFIG: Record<
@@ -757,13 +792,14 @@ export class CSWorldEngine {
             this.upgradeWorldToV8(Date.now());
           }
           this.world = parsed;
-          const v9Upgraded = (parsed.version ?? 8) < 9;
-          if (v9Upgraded) {
-            this.world.version = 9;
+          const v10Upgraded = (parsed.version ?? 8) < 10;
+          if (v10Upgraded) {
+            this.world.version = 10;
           }
           this.ensureDivisionCyclesInitialized();
           this.ensureV9SystemsInitialized(Date.now());
-          if (v9Upgraded) {
+          this.ensureV10SystemsInitialized(Date.now());
+          if (v10Upgraded) {
             this.saveSync(this.world);
           }
           return this.world;
@@ -774,8 +810,9 @@ export class CSWorldEngine {
     }
     const fresh = this.bootstrapWorld(Date.now());
     this.world = fresh;
-    this.world.version = 9;
+    this.world.version = 10;
     this.ensureV9SystemsInitialized(Date.now());
+    this.ensureV10SystemsInitialized(Date.now());
     this.saveSync(this.world);
     return this.world;
   }
@@ -2642,11 +2679,12 @@ export class CSWorldEngine {
           ? review.tacticalEdgePct + (review.mapToImprove === mapState.mapName ? 1.0 : 0)
           : 0;
 
-      // Manager Career Level/Reputation/Style + Hired Coach Rating/Specialty + Daily Weapon Meta!
+      // Manager Career Level/Reputation/Style + Hired Coach Rating/Specialty + Daily Weapon Meta + Home Arena Crowd!
       const managerBonus = getManagerMatchBonus(team, match);
       const hiredCoach = team.coachId ? this.world.coaches?.[team.coachId] : null;
       const coachBonus = getCoachMatchBonus(hiredCoach, side, nextRoundNum);
       const weaponMetaBonus = getDailyWeaponMetaBonus(this.world.activeWeaponMeta, team, starters);
+      const arenaHomeBonus = getArenaHomeMatchBonus(team, match);
 
       // Bombsite Duos Chemistry Bonus
       const duoBonus = getTeamActiveDuosBonusPct(team, new Set(starters.map((p) => p.id)));
@@ -2672,6 +2710,7 @@ export class CSWorldEngine {
           managerBonus +
           coachBonus +
           weaponMetaBonus +
+          arenaHomeBonus +
           duoBonus) *
         this.buyMultiplier(buy)
       );
@@ -3169,8 +3208,18 @@ export class CSWorldEngine {
     const netFanStoreW = this.applyEquityCut(winner, fanStoreW.revenue);
     const netFanStoreL = this.applyEquityCut(loser, fanStoreL.revenue);
 
-    winner.cash += matchCash + mediaBonusW + merchW + watchPartyW + ambCashW + netFanStoreW;
-    loser.cash += Math.round(matchCash * 0.25) + mediaBonusL + merchL + watchPartyL + ambCashL + netFanStoreL;
+    // Arena / Stadium Matchday Box Office & VIP Suites (scales up to 205,000+ seats!)
+    const arenaCityW = winner.arena ? this.world.cities?.[winner.arena.cityId] : undefined;
+    const arenaCityL = loser.arena ? this.world.cities?.[loser.arena.cityId] : undefined;
+    const arenaW = settleArenaMatchdayRevenue(winner, match, true, arenaCityW);
+    const arenaL = settleArenaMatchdayRevenue(loser, match, false, arenaCityL);
+    const netArenaW = this.applyEquityCut(winner, arenaW.ticketRevenue);
+    const netArenaL = this.applyEquityCut(loser, arenaL.ticketRevenue);
+    if (arenaW.newFans > 0) winner.fanbase = (winner.fanbase ?? 3000) + arenaW.newFans;
+    if (arenaL.newFans > 0) loser.fanbase = (loser.fanbase ?? 3000) + arenaL.newFans;
+
+    winner.cash += matchCash + mediaBonusW + merchW + watchPartyW + ambCashW + netFanStoreW + netArenaW;
+    loser.cash += Math.round(matchCash * 0.25) + mediaBonusL + merchL + watchPartyL + ambCashL + netFanStoreL + netArenaL;
 
     // Record Head-to-Head (H2H) history for every official match
     this.world.headToHead = this.world.headToHead ?? {};
@@ -6340,11 +6389,12 @@ export class CSWorldEngine {
       }
     }
 
-    // 3. Advance live matches by ROUND_DURATION_MS
+    // 3. Advance live matches by configured round duration
+    const roundMs = this.getRoundDurationMs();
     for (const match of Object.values(this.world.matches)) {
       if (match.status === 'live') {
         const last = match.lastRoundAt ?? match.startedAt ?? now;
-        if (now - last >= ROUND_DURATION_MS) {
+        if (now - last >= roundMs) {
           this.simulateSingleRound(match, now);
           this.dirty = true;
         }
@@ -6968,7 +7018,7 @@ export class CSWorldEngine {
     this.syncMatchPlayerStats(match);
     match.status = 'live';
     match.startedAt = now;
-    match.lastRoundAt = now - ROUND_DURATION_MS + 4000; // First round pops in 4s
+    match.lastRoundAt = now - this.getRoundDurationMs() + 4000; // First round pops in 4s
 
     // Initialize 3 Tactical Timeouts per map for both teams
     for (const m of match.maps) {
@@ -7323,6 +7373,15 @@ export class CSWorldEngine {
   }
 
   private getRosterLockStatus(teamId?: string | null, now = Date.now()): { locked: boolean; reason: string | null } {
+    if (this.world.manualRosterLock === true) {
+      return {
+        locked: true,
+        reason: 'Roster Lock ativado manualmente pela Administração Global.',
+      };
+    }
+    if (this.world.manualRosterLock === false) {
+      return { locked: false, reason: null };
+    }
     if (now >= this.world.seasonEndsAt - 6 * 60 * 60 * 1000) {
       return {
         locked: true,
@@ -8178,9 +8237,12 @@ export class CSWorldEngine {
       crisisClub.tactics.ctFocus = pick(CT_FOCUSES);
       crisisClub.tactics.trFocus = pick(TR_FOCUSES);
       crisisClub.staff = crisisClub.staff ?? createDefaultStaff(crisisClub.division, false);
-      if (crisisClub.staff.coachLevel < 3 && crisisClub.cash >= 160_000) {
-        crisisClub.cash -= 120_000;
-        crisisClub.staff.coachLevel += 1;
+      if (crisisClub.staff.coachLevel < STAFF_LEVEL_COSTS.length) {
+        const nextCoachCost = STAFF_LEVEL_COSTS[crisisClub.staff.coachLevel] ?? 120_000;
+        if (crisisClub.cash >= nextCoachCost + 40_000) {
+          crisisClub.cash -= nextCoachCost;
+          crisisClub.staff.coachLevel += 1;
+        }
       }
       const clubPlayers = Object.values(this.world.players).filter((p) => p.teamId === crisisClub.id);
       clubPlayers.forEach((p) => {
@@ -8301,13 +8363,16 @@ export class CSWorldEngine {
         if (upgradedHq.length > 0) this.dirty = true;
       }
 
-      // Proactive AI Staff Upgrade
-      if (Math.random() < (isAmbitious ? 0.6 : 0.38)) {
+      // Proactive AI Staff Upgrade (up to Nv. 10!)
+      if (Math.random() < (isAmbitious ? 0.65 : 0.42)) {
         actor.staff = actor.staff ?? createDefaultStaff(actor.division, false);
+        const maxStaffLvl = STAFF_LEVEL_COSTS.length;
         const roles: (keyof TeamStaff)[] = ['coachLevel', 'analystLevel', 'psychologistLevel'];
-        const roleKey = roles.find((rk) => (actor.staff?.[rk] ?? 0) < 3) ?? pick(roles);
-        if (actor.staff[roleKey] < 3) {
-          const cost = STAFF_LEVEL_COSTS[actor.staff[roleKey]] ?? STAFF_LEVEL_COSTS[2];
+        const roleKey = roles
+          .filter((rk) => (actor.staff?.[rk] ?? 0) < maxStaffLvl)
+          .sort((a, b) => (actor.staff?.[a] ?? 0) - (actor.staff?.[b] ?? 0))[0];
+        if (roleKey && actor.staff[roleKey] < maxStaffLvl) {
+          const cost = STAFF_LEVEL_COSTS[actor.staff[roleKey]] ?? STAFF_LEVEL_COSTS[maxStaffLvl - 1];
           if (actor.cash >= cost + 65_000) {
             actor.cash -= cost;
             actor.staff[roleKey] += 1;
@@ -8490,6 +8555,9 @@ export class CSWorldEngine {
 
     // 3d. AI Career Switching, Coaches Market, Pre-Contracts, Fan Store Upgrades & Human Manager Job Offers
     this.runCareerCoachPreContractAndStoreTick(now, aiTeams);
+
+    // 3e. V10 Living World: Autonomous Companies (Presidents investing), Club Arenas (up to 205k+ seats) & City Crises
+    this.runV10EcosystemTick(now, aiTeams);
 
     // 4. Live AI Multi-Sponsor Signing & Global Office / HQ City Expansion
     if (this.world.cities && Math.random() < 0.42) {
@@ -8718,17 +8786,18 @@ export class CSWorldEngine {
         if (upgradedHq.length > 0) {
           actions.push(`Evoluiu CT: ${upgradedHq.join(', ')}`);
         } else {
-          // Otherwise try Staff upgrade
+          // Otherwise try Staff upgrade (up to Nv. 10!)
           team.staff = team.staff ?? createDefaultStaff(team.division, true);
+          const maxStaffLvl = STAFF_LEVEL_COSTS.length;
           const staffRoles: (keyof TeamStaff)[] = ['coachLevel', 'analystLevel', 'psychologistLevel'];
           const staffRole = staffRoles.find((rk) => {
             const lvl = team.staff?.[rk] ?? 0;
-            const cost = STAFF_LEVEL_COSTS[lvl] ?? STAFF_LEVEL_COSTS[2];
-            return lvl < 3 && team.cash >= cost + 100_000;
+            const cost = STAFF_LEVEL_COSTS[lvl] ?? STAFF_LEVEL_COSTS[maxStaffLvl - 1];
+            return lvl < maxStaffLvl && team.cash >= cost + 100_000;
           });
           if (staffRole) {
             const lvl = team.staff[staffRole] ?? 0;
-            const cost = STAFF_LEVEL_COSTS[lvl] ?? STAFF_LEVEL_COSTS[2];
+            const cost = STAFF_LEVEL_COSTS[lvl] ?? STAFF_LEVEL_COSTS[maxStaffLvl - 1];
             team.cash -= cost;
             team.staff[staffRole] = lvl + 1;
             actions.push(`Evoluiu Staff (${staffRole}) para Nv.${lvl + 1}`);
@@ -9083,10 +9152,28 @@ export class CSWorldEngine {
         }
       }
 
-      // Deduct weekly wages + HQ/International Office upkeep + Ambassador retainers + active Bank Loan installments
+      // Deduct weekly wages + HQ/International Office upkeep (affected by City Economic Crisis!) + Arena upkeep + Ambassador retainers
+      const crisisInfo = getTeamCityCrisisUpkeepMultiplier(t, citiesMap);
+      const citySensitiveUpkeep = Math.round((fin.hqUpkeep + fin.officesUpkeep) * crisisInfo.multiplier);
+      const arenaUpkeep = t.arena ? Math.round(computeArenaWeeklyUpkeep(t.arena) * crisisInfo.multiplier) : 0;
+      const arenaRentFee = t.arena && t.arena.mode === 'rented' ? t.arena.rentPerSeason ?? 0 : 0;
       const ambRetainers = (t.ambassadors ?? []).reduce((s, a) => s + a.weeklyRetainer, 0);
-      const totalUpkeep = fin.weeklyPayroll + fin.hqUpkeep + fin.officesUpkeep + ambRetainers;
+      const totalUpkeep = fin.weeklyPayroll + citySensitiveUpkeep + arenaUpkeep + arenaRentFee + ambRetainers;
       t.cash = Math.max(10_000, t.cash - totalUpkeep);
+
+      // Arena Naming Rights seasonal payout & passive rent income from other clubs
+      if (t.arena) {
+        if ((t.arena.namingPayoutPerSeason ?? 0) > 0) {
+          const arenaNrPay = this.applyEquityCut(t, t.arena.namingPayoutPerSeason ?? 0);
+          t.cash += arenaNrPay;
+        }
+        if (t.arena.mode === 'owned' && t.arena.openForRental) {
+          const rentalIncome = Math.round(t.arena.capacity * 0.42);
+          const netRent = this.applyEquityCut(t, rentalIncome);
+          t.cash += netRent;
+          t.arena.totalRentalIncome = (t.arena.totalRentalIncome ?? 0) + netRent;
+        }
+      }
 
       if (Array.isArray(t.loans) && t.loans.length > 0) {
         const remainingLoans: ClubLoan[] = [];
@@ -9436,7 +9523,7 @@ export class CSWorldEngine {
       seasonNumber: this.world.seasonNumber,
       seasonStartedAt: this.world.seasonStartedAt,
       seasonEndsAt: this.world.seasonEndsAt,
-      roundDurationMs: ROUND_DURATION_MS,
+      roundDurationMs: this.getRoundDurationMs(),
       circuitCycleNumber: this.world.circuitCycleNumber ?? 1,
       nextCircuitCycleAt: this.world.nextCircuitCycleAt ?? null,
       divisionCycles: this.getPublicDivisionCycles(),
@@ -9491,6 +9578,9 @@ export class CSWorldEngine {
       managersTop: Object.values(this.world.managers ?? {})
         .sort((a, b) => b.reputation - a.reputation || b.level - a.level || b.titlesWon - a.titlesWon)
         .slice(0, 30),
+      companies: Object.values(this.world.companies ?? {}).sort((a, b) => b.cash - a.cash),
+      arenaListings: this.world.arenaListings ?? [],
+      manualRosterLock: this.world.manualRosterLock ?? null,
     };
   }
 
@@ -10389,11 +10479,12 @@ export class CSWorldEngine {
   public hireStaff(ownerUid: string, role: keyof TeamStaff) {
     const team = this.getHumanTeam(ownerUid);
     team.staff = team.staff ?? createDefaultStaff(team.division, true);
+    const maxStaffLvl = STAFF_LEVEL_COSTS.length;
     const currentLevel = team.staff[role] ?? 0;
-    if (currentLevel >= 3) {
-      throw new Error('Este cargo da comissão técnica já está no nível máximo (Nível 3).');
+    if (currentLevel >= maxStaffLvl) {
+      throw new Error(`Este cargo da comissão técnica já está no nível máximo (Nível ${maxStaffLvl}).`);
     }
-    const cost = STAFF_LEVEL_COSTS[currentLevel] ?? STAFF_LEVEL_COSTS[2];
+    const cost = STAFF_LEVEL_COSTS[currentLevel] ?? STAFF_LEVEL_COSTS[maxStaffLvl - 1];
     if (team.cash < cost) {
       throw new Error(`Saldo insuficiente. Contratação custa $${cost.toLocaleString('pt-BR')}.`);
     }
@@ -10830,15 +10921,24 @@ export class CSWorldEngine {
     vrsPoints?: number;
     division?: number;
     chemistry?: number;
+    fanbase?: number;
     healRoster?: boolean;
     maxHq?: boolean;
     maxStaff?: boolean;
     maxGear?: boolean;
+    maxFanStore?: boolean;
+    maxArena?: boolean;
+    clearLoans?: boolean;
+    clearDilemma?: boolean;
+    renameName?: string;
+    renameTag?: string;
+    renameManager?: string;
+    releaseToAi?: boolean;
     setAllMapMastery?: number;
   }) {
     const team = this.world.teams[params.teamId];
     if (!team) throw new Error('Equipe não encontrada.');
-
+    const now = Date.now();
     const changes: string[] = [];
 
     if (params.vrsPoints !== undefined && Number.isFinite(Number(params.vrsPoints))) {
@@ -10854,6 +10954,10 @@ export class CSWorldEngine {
       team.chemistry = clamp(Math.round(Number(params.chemistry)), 0, 100);
       changes.push(`Química=${team.chemistry}%`);
     }
+    if (params.fanbase !== undefined && Number.isFinite(Number(params.fanbase))) {
+      team.fanbase = clamp(Math.round(Number(params.fanbase)), 100, 10_000_000);
+      changes.push(`Torcida=${team.fanbase.toLocaleString('pt-BR')}`);
+    }
     if (params.setAllMapMastery !== undefined && Number.isFinite(Number(params.setAllMapMastery))) {
       const mVal = clamp(Math.round(Number(params.setAllMapMastery)), 50, 99);
       for (const mapName of OFFICIAL_MAPS) {
@@ -10862,12 +10966,72 @@ export class CSWorldEngine {
       changes.push(`MapPool=${mVal}%`);
     }
     if (params.maxHq) {
-      team.hq = { bootcamp: 5, warRoom: 5, bioLab: 5, academyHub: 5, mediaHouse: 5 };
-      changes.push('QG Nv.5');
+      team.hq = { bootcamp: 10, warRoom: 10, bioLab: 10, academyHub: 10, mediaHouse: 10 };
+      changes.push('QG Nv.10');
     }
     if (params.maxStaff) {
-      team.staff = { coachLevel: 3, analystLevel: 3, psychologistLevel: 3 };
-      changes.push('Staff Nv.3');
+      const maxS = STAFF_LEVEL_COSTS.length;
+      team.staff = { coachLevel: maxS, analystLevel: maxS, psychologistLevel: maxS };
+      changes.push(`Staff Nv.${maxS}`);
+    }
+    if (params.maxFanStore) {
+      team.fanStore = team.fanStore ?? createDefaultFanStore(team, now);
+      for (const spec of FAN_STORE_CATALOG) {
+        team.fanStore.productLevels[spec.key] = spec.maxLevel;
+      }
+      changes.push('Loja Nv.10');
+    }
+    if (params.maxArena) {
+      if (!team.arena) {
+        team.arena = createOwnedArenaFromScratch({
+          id: uid('arena'),
+          name: `${team.name} Colosseum`,
+          cityId: team.hqCityId || 'sao_paulo',
+          seatingLevel: 15,
+          now,
+        });
+      }
+      team.arena.mode = 'owned';
+      team.arena.seatingLevel = 15;
+      team.arena.stageLevel = 12;
+      team.arena.vipLevel = 12;
+      team.arena.merchMallLevel = 12;
+      team.arena.acousticsLevel = 12;
+      team.arena.capacity = getArenaSeatCapacity(15);
+      team.arena.weeklyUpkeep = computeArenaWeeklyUpkeep(team.arena);
+      changes.push(`Arena MAX (${team.arena.capacity.toLocaleString('pt-BR')} lugares)`);
+    }
+    if (params.clearLoans) {
+      team.loans = [];
+      changes.push('Dívidas zeradas');
+    }
+    if (params.clearDilemma) {
+      team.activeDilemma = null;
+      changes.push('Dilema limpo');
+    }
+    if (params.renameName && params.renameName.trim().length >= 2) {
+      team.name = params.renameName.trim().slice(0, 34);
+      changes.push(`Nome=${team.name}`);
+    }
+    if (params.renameTag && params.renameTag.trim().length >= 2) {
+      team.tag = params.renameTag.trim().toUpperCase().slice(0, 5);
+      changes.push(`Tag=[${team.tag}]`);
+    }
+    if (params.renameManager && params.renameManager.trim().length >= 2) {
+      team.managerName = params.renameManager.trim().slice(0, 30);
+      if (team.managerId && this.world.managers?.[team.managerId]) {
+        this.world.managers[team.managerId].name = team.managerName;
+      }
+      changes.push(`Manager=${team.managerName}`);
+    }
+    if (params.releaseToAi && team.isHuman) {
+      team.isHuman = false;
+      team.ownerUid = null;
+      if (team.managerId && this.world.managers?.[team.managerId]) {
+        this.world.managers[team.managerId].isHuman = false;
+        this.world.managers[team.managerId].ownerUid = null;
+      }
+      changes.push('Liberado para IA');
     }
 
     const roster = Object.values(this.world.players).filter((p) => p.teamId === team.id);
@@ -10911,11 +11075,56 @@ export class CSWorldEngine {
     heal?: boolean;
     assignToTeamId?: string | null;
     attributes?: Partial<PlayerAttributes>;
+    nickname?: string;
+    realName?: string;
+    role?: PlayerRole;
+    age?: number;
+    potential?: number;
+    perks?: PlayerPerkId[];
+    personality?: PlayerPersonality;
+    contractSeasonsLeft?: number;
+    buyoutClause?: number;
+    clearPreContract?: boolean;
+    forcePreContractTeamId?: string | null;
   }) {
     const pl = this.world.players[params.playerId];
     if (!pl) throw new Error('Jogador não encontrado.');
-
+    const now = Date.now();
     const changes: string[] = [];
+
+    if (params.nickname && params.nickname.trim().length >= 2) {
+      pl.nickname = params.nickname.trim().slice(0, 24);
+      changes.push(`Nick=${pl.nickname}`);
+    }
+    if (params.realName && params.realName.trim().length >= 2) {
+      pl.realName = params.realName.trim().slice(0, 40);
+      changes.push(`Nome=${pl.realName}`);
+    }
+    if (params.role && ROLES.includes(params.role)) {
+      pl.role = params.role;
+      changes.push(`Função=${pl.role}`);
+    }
+    if (params.age !== undefined && Number.isFinite(Number(params.age))) {
+      pl.age = clamp(Math.round(Number(params.age)), 16, 40);
+      changes.push(`Idade=${pl.age}`);
+    }
+    if (params.potential !== undefined && Number.isFinite(Number(params.potential))) {
+      pl.potential = clamp(Math.round(Number(params.potential)), 1, 5);
+      pl.isWonderkid = pl.age <= 20 && pl.potential >= 5;
+      changes.push(`Potencial=${pl.potential}★`);
+    }
+    if (Array.isArray(params.perks)) {
+      pl.perks = params.perks.slice(0, 4);
+      changes.push(`Perks=[${pl.perks.join(',')}]`);
+    }
+    if (params.personality) {
+      pl.personality = params.personality;
+      changes.push(`Personalidade=${pl.personality}`);
+    }
+    if (params.contractSeasonsLeft !== undefined && Number.isFinite(Number(params.contractSeasonsLeft))) {
+      pl.contractSeasonsLeft = clamp(Math.round(Number(params.contractSeasonsLeft)), 1, 6);
+      changes.push(`Contrato=${pl.contractSeasonsLeft} temp.`);
+    }
 
     if (params.boostAllBy !== undefined && Number.isFinite(Number(params.boostAllBy))) {
       const delta = clamp(Math.round(Number(params.boostAllBy)), -20, 25);
@@ -10939,6 +11148,29 @@ export class CSWorldEngine {
     }
 
     refreshPlayerValuation(pl);
+
+    if (params.buyoutClause !== undefined && Number.isFinite(Number(params.buyoutClause))) {
+      pl.buyoutClause = clamp(Math.round(Number(params.buyoutClause)), 10_000, 50_000_000);
+      changes.push(`Multa=$${pl.buyoutClause.toLocaleString('pt-BR')}`);
+    }
+
+    if (params.clearPreContract) {
+      pl.preContractTeamId = null;
+      pl.preContractTeamTag = null;
+      pl.preContractSignedAt = undefined;
+      pl.preContractSalary = undefined;
+      pl.preContractSigningBonus = undefined;
+      changes.push('Pré-contrato cancelado');
+    } else if (params.forcePreContractTeamId) {
+      const dest = this.world.teams[params.forcePreContractTeamId];
+      if (!dest) throw new Error('Clube destino de pré-contrato não encontrado.');
+      pl.contractSeasonsLeft = 1;
+      pl.preContractTeamId = dest.id;
+      pl.preContractTeamTag = dest.tag;
+      pl.preContractSignedAt = now;
+      pl.preContractSalary = Math.round(pl.salary * 1.12);
+      changes.push(`Pré-contrato → [${dest.tag}]`);
+    }
 
     if (params.heal) {
       pl.fatigue = 0;
@@ -11042,7 +11274,7 @@ export class CSWorldEngine {
 
   public adminSpawnTournament(
     adminEmail: string,
-    tier: 'Open' | 'Contender' | 'Brawl' | 'Showdown' | 'Premier' | 'Masters' | 'RMR',
+    tier: 'Open' | 'Contender' | 'Brawl' | 'Showdown' | 'Premier' | 'Regional' | 'Masters' | 'RMR' | 'Major',
     startNow: boolean
   ) {
     const now = Date.now();
@@ -11050,10 +11282,17 @@ export class CSWorldEngine {
 
     if (tier === 'Open' || tier === 'Contender' || tier === 'Brawl' || tier === 'Showdown' || tier === 'Premier') {
       this.spawnDivisionSingleTournament(tier, scheduledAt, startNow);
+    } else if (tier === 'Regional') {
+      this.spawnSeasonRegionalCups(scheduledAt, startNow, now);
     } else if (tier === 'Masters') {
       this.spawnShowdownOrMasters('Masters', scheduledAt, startNow);
     } else if (tier === 'RMR') {
       this.spawnRmrPlayInSwiss(scheduledAt, startNow, now, ' ADM');
+    } else if (tier === 'Major') {
+      const slots = this.computeRegionalMajorAndRmrSlots();
+      const top4FromRmr = slots.rmrIds.slice(0, 4);
+      this.world.majorDirector.scheduledAt = scheduledAt;
+      this.launchMajorAfterRmr(top4FromRmr, now);
     } else {
       throw new Error('Tier de campeonato inválido.');
     }
@@ -11084,7 +11323,7 @@ export class CSWorldEngine {
         this.syncMatchPlayerStats(match);
         match.status = 'live';
         match.startedAt = now;
-        match.lastRoundAt = now - ROUND_DURATION_MS + 3000;
+        match.lastRoundAt = now - this.getRoundDurationMs() + 3000;
         if (match.maps[0]) match.maps[0].status = 'live';
       }
     } else if (action === 'advance_round') {
@@ -11105,8 +11344,9 @@ export class CSWorldEngine {
         if (match.maps[0]) match.maps[0].status = 'live';
       }
       let safety = 0;
+      const stepMs = this.getRoundDurationMs();
       while (match.status === 'live' && safety < 180) {
-        this.simulateSingleRound(match, now + safety * ROUND_DURATION_MS);
+        this.simulateSingleRound(match, now + safety * stepMs);
         safety++;
       }
     } else {
@@ -13893,6 +14133,1320 @@ export class CSWorldEngine {
     team.fanStore.priceTier = priceTier;
     this.saveNow();
     return { team, fanStore: team.fanStore };
+  }
+
+  // ===================== V10: ARENAS (2k -> 205k+ SEATS), COMPANIES, CITY CRISES, OFFICE UPGRADES & SUPER ADMIN =====================
+
+  private getRoundDurationMs(): number {
+    return clamp(Math.round(this.world.roundDurationMs ?? ROUND_DURATION_MS), 3000, 60000);
+  }
+
+  private ensureV10SystemsInitialized(now: number) {
+    // 1. Ensure City Economic Crisis fields exist on all cities
+    if (!this.world.cities) {
+      this.world.cities = createInitialCityStates(now);
+    }
+    for (const c of Object.values(this.world.cities)) {
+      ensureCityCrisisDefaults(c);
+    }
+
+    // Seed 2 mild/moderate city recessions on first V10 boot so the world economy feels immediately alive
+    const citiesList = Object.values(this.world.cities);
+    const hasAnyCrisis = citiesList.some(
+      (c) => c.economicStatus === 'recessao' || c.economicStatus === 'crise'
+    );
+    if (!hasAnyCrisis && citiesList.length >= 6) {
+      const candidates = [...citiesList].sort((a, b) => a.economyIndex - b.economyIndex).slice(0, 2);
+      candidates.forEach((c, idx) => {
+        triggerCityCrisis(
+          c,
+          idx === 0 ? 46 : 32,
+          idx === 0
+            ? 'Inflação de energia e custos de infraestrutura pressionam as organizações locais.'
+            : 'Retração temporária de patrocinadores regionais eleva o custo operacional na cidade.',
+          now
+        );
+      });
+    }
+
+    // 2. Ensure Global Arena Listings exist
+    if (!Array.isArray(this.world.arenaListings) || this.world.arenaListings.length === 0) {
+      this.world.arenaListings = createInitialArenaListings();
+    }
+
+    // 3. Give top AI clubs starter/mid arenas so the global stadium ecosystem is populated immediately
+    const teamsWithArena = Object.values(this.world.teams).filter((t) => Boolean(t.arena)).length;
+    if (teamsWithArena === 0) {
+      const topAi = Object.values(this.world.teams)
+        .filter((t) => !t.isHuman)
+        .sort((a, b) => a.division - b.division || b.vrsPoints - a.vrsPoints);
+      topAi.slice(0, 12).forEach((t, idx) => {
+        const listing = this.world.arenaListings!.find((l) => !l.ownerTeamId && l.cityId === t.hqCityId)
+          ?? this.world.arenaListings!.find((l) => !l.ownerTeamId);
+        if (listing && idx < 6) {
+          listing.ownerTeamId = t.id;
+          t.arena = createArenaFromListing(listing, 'owned', uid('arena'), now);
+        } else if (idx < 12) {
+          const seatLv = t.division === 1 ? 6 : t.division === 2 ? 4 : 2;
+          t.arena = createOwnedArenaFromScratch({
+            id: uid('arena'),
+            name: `${t.name} Arena`,
+            cityId: t.hqCityId || 'sao_paulo',
+            seatingLevel: seatLv,
+            now,
+          });
+        }
+      });
+    }
+
+    // 4. Ensure Autonomous Companies / Holdings exist
+    if (!this.world.companies || Object.keys(this.world.companies).length === 0) {
+      this.world.companies = createInitialCompanies(now);
+    }
+  }
+
+  private getArenaModLevel(arena: ClubArenaState, key: ArenaModuleKey): number {
+    switch (key) {
+      case 'seating':
+        return arena.seatingLevel ?? 1;
+      case 'stage':
+        return arena.stageLevel ?? 1;
+      case 'vip':
+        return arena.vipLevel ?? 1;
+      case 'merchMall':
+        return arena.merchMallLevel ?? 1;
+      case 'acoustics':
+        return arena.acousticsLevel ?? 1;
+    }
+  }
+
+  private setArenaModLevel(arena: ClubArenaState, key: ArenaModuleKey, nextLevel: number): void {
+    switch (key) {
+      case 'seating':
+        arena.seatingLevel = nextLevel;
+        arena.capacity = getArenaSeatCapacity(nextLevel);
+        break;
+      case 'stage':
+        arena.stageLevel = nextLevel;
+        break;
+      case 'vip':
+        arena.vipLevel = nextLevel;
+        break;
+      case 'merchMall':
+        arena.merchMallLevel = nextLevel;
+        break;
+      case 'acoustics':
+        arena.acousticsLevel = nextLevel;
+        break;
+    }
+    arena.weeklyUpkeep = computeArenaWeeklyUpkeep(arena);
+  }
+
+  private runV10EcosystemTick(now: number, aiTeams: Team[]) {
+    this.ensureV10SystemsInitialized(now);
+
+    // A. Autonomous Companies: Presidents evaluate cash & invest in clubs, Arena Naming Rights, City Relief, or Level Upgrades!
+    if (this.world.companies && Object.keys(this.world.companies).length > 0 && Math.random() < 0.62) {
+      const actionsCount = runAutonomousCompanyTick({
+        companies: this.world.companies,
+        teams: this.world.teams,
+        cities: this.world.cities ?? {},
+        now,
+        pushNews: (headline, body, teamIds) => this.pushNews('MERCADO', headline, body, teamIds, now),
+      });
+      if (actionsCount > 0) {
+        this.dirty = true;
+      }
+    }
+
+    // B. AI Club Arena Adoption & Upgrades (including pushing rich Div 1–2 clubs past 100,000+ seats!)
+    if (aiTeams.length > 0 && Math.random() < 0.52) {
+      const club = pick(aiTeams);
+      if (!club.arena) {
+        const freeListing = (this.world.arenaListings ?? []).find(
+          (l) => !l.ownerTeamId && (l.cityId === club.hqCityId || club.division <= 2)
+        );
+        const scratchCost = getArenaBuildFromScratchCost(1);
+        if (freeListing && club.cash >= freeListing.buyPrice + 160_000) {
+          club.cash -= freeListing.buyPrice;
+          freeListing.ownerTeamId = club.id;
+          club.arena = createArenaFromListing(freeListing, 'owned', uid('arena'), now);
+          this.pushNews(
+            'MERCADO',
+            `ESTÁDIO ADQUIRIDO: ${club.name} compra ${freeListing.name} (${club.arena.capacity.toLocaleString('pt-BR')} lugares)!`,
+            `O clube investiu $${freeListing.buyPrice.toLocaleString('pt-BR')} para ter casa própria e lucrar com bilheteria de grandes torneios.`,
+            [club.id],
+            now
+          );
+          this.dirty = true;
+        } else if (club.cash >= scratchCost + 120_000) {
+          club.cash -= scratchCost;
+          club.arena = createOwnedArenaFromScratch({
+            id: uid('arena'),
+            name: `${club.name} Stadium`,
+            cityId: club.hqCityId || 'sao_paulo',
+            seatingLevel: 1,
+            now,
+          });
+          this.dirty = true;
+        } else if (freeListing && club.cash >= freeListing.rentPerSeason * 2) {
+          club.cash -= freeListing.rentPerSeason;
+          if (!freeListing.renterTeamIds.includes(club.id)) freeListing.renterTeamIds.push(club.id);
+          club.arena = createArenaFromListing(freeListing, 'rented', uid('arena'), now);
+          this.dirty = true;
+        }
+      } else if (club.arena.mode === 'owned') {
+        const mods: ArenaModuleKey[] = ['seating', 'stage', 'vip', 'merchMall', 'acoustics'];
+        const targetMod = mods
+          .filter((k) => {
+            const spec = ARENA_MODULES_CATALOG.find((s) => s.key === k)!;
+            return this.getArenaModLevel(club.arena!, k) < spec.maxLevel;
+          })
+          .sort((a, b) => this.getArenaModLevel(club.arena!, a) - this.getArenaModLevel(club.arena!, b))[0];
+        if (targetMod) {
+          const curLv = this.getArenaModLevel(club.arena, targetMod);
+          const cost = getArenaModuleUpgradeCost(targetMod, curLv);
+          if (club.cash >= cost + 110_000) {
+            club.cash -= cost;
+            this.setArenaModLevel(club.arena, targetMod, curLv + 1);
+            if (targetMod === 'seating' && club.arena.capacity >= 100_000 && getArenaSeatCapacity(curLv) < 100_000) {
+              this.pushNews(
+                'TEMPORADA',
+                `MEGAESTÁDIO 100K+: ${club.name} expande ${club.arena.name} para ${club.arena.capacity.toLocaleString('pt-BR')} lugares!`,
+                `A nova ampliação coloca a casa da ${club.tag} entre os maiores palcos de esports do planeta.`,
+                [club.id],
+                now
+              );
+            }
+            this.dirty = true;
+          }
+        }
+      }
+    }
+
+    // C. AI International Office Upgrades (Nv. 1 -> 10 with cash!)
+    if (aiTeams.length > 0 && Math.random() < 0.34) {
+      const offClubs = aiTeams.filter((t) => (t.offices?.length ?? 0) > 0);
+      const offClub = offClubs.length > 0 ? pick(offClubs) : null;
+      if (offClub && offClub.offices && offClub.offices.length > 0) {
+        const off = offClub.offices.find((o) => (o.level ?? 1) < 10);
+        if (off) {
+          const curLv = off.level ?? 1;
+          const cost = Math.round(75_000 * Math.pow(1.68, curLv - 1));
+          if (offClub.cash >= cost + 120_000) {
+            offClub.cash -= cost;
+            off.level = curLv + 1;
+            this.dirty = true;
+          }
+        }
+      }
+    }
+
+    // D. Dynamic City Economic Crises & AI Club Relief Programs
+    const citiesList = Object.values(this.world.cities ?? {});
+    if (citiesList.length > 0) {
+      const activeCrises = citiesList.filter(
+        (c) => c.economicStatus === 'crise' || c.economicStatus === 'recessao'
+      );
+      // Small chance to trigger a new city crisis if fewer than 4 cities are currently struggling
+      if (activeCrises.length < 4 && Math.random() < 0.045) {
+        const healthy = citiesList.filter((c) => c.economicStatus === 'estavel' || c.economicStatus === 'boom');
+        if (healthy.length > 0) {
+          const targetCity = pick(healthy);
+          const reasons = [
+            'Crise energética e aumento de impostos municipais elevam o custo operacional dos clubes locais.',
+            'Queda temporária do mercado corporativo reduz patrocínios locais e encarece aluguéis na região.',
+            'Instabilidade cambial encarece equipamentos, viagens e manutenção das sedes nesta cidade.',
+          ];
+          const sev = randInt(35, 72);
+          triggerCityCrisis(targetCity, sev, pick(reasons), now);
+          const spec = CITIES_BY_ID[targetCity.cityId];
+          this.pushNews(
+            'TEMPORADA',
+            `ALERTA ECONÔMICO: ${spec?.name ?? targetCity.cityId} entra em ${targetCity.economicStatus === 'crise' ? 'CRISE' : 'RECESSÃO'} (Custos +${Math.round(((targetCity.upkeepCostMultiplier ?? 1) - 1) * 100)}%)!`,
+            `${targetCity.crisisReason} Clubes e Empresas podem investir em Fomento Local na aba Cidades para recuperar a economia.`,
+            [],
+            now
+          );
+          this.dirty = true;
+        }
+      }
+
+      // Rich AI clubs headquartered in a crisis city can invest in local relief to help recover the city
+      if (activeCrises.length > 0 && Math.random() < 0.25) {
+        const crisisCity = pick(activeCrises);
+        const localRichAi = aiTeams.find(
+          (t) =>
+            (t.hqCityId === crisisCity.cityId || (t.offices ?? []).some((o) => o.cityId === crisisCity.cityId)) &&
+            t.cash >= 260_000
+        );
+        if (localRichAi) {
+          const amount = localRichAi.cash >= 550_000 ? 150_000 : 80_000;
+          localRichAi.cash -= amount;
+          const res = applyCityReliefInvestment(
+            crisisCity,
+            { id: localRichAi.id, name: localRichAi.name, type: 'team' },
+            amount,
+            now
+          );
+          localRichAi.fanbase = (localRichAi.fanbase ?? 3000) + res.fanbaseBonus;
+          if (res.recovered) {
+            const spec = CITIES_BY_ID[crisisCity.cityId];
+            this.pushNews(
+              'TEMPORADA',
+              `RECUPERAÇÃO ECONÔMICA: ${localRichAi.name} ajuda ${spec?.name ?? crisisCity.cityId} a superar a crise!`,
+              `Após aporte de $${amount.toLocaleString('pt-BR')} em fomento local, os custos operacionais voltaram ao normal na cidade.`,
+              [localRichAi.id],
+              now
+            );
+          }
+          this.dirty = true;
+        }
+      }
+    }
+  }
+
+  // ---- CLUB ARENA / STADIUM PUBLIC ACTIONS ----
+
+  public rentArena(ownerUid: string, listingId: string) {
+    const now = Date.now();
+    this.ensureV10SystemsInitialized(now);
+    const team = this.getHumanTeam(ownerUid);
+    const listing = (this.world.arenaListings ?? []).find((l) => l.id === listingId);
+    if (!listing) throw new Error('Arena não encontrada no catálogo global.');
+    if (team.arena?.mode === 'owned') {
+      throw new Error('Seu clube já é dono de uma arena própria. Evolua seus módulos ou gerencie sua casa atual.');
+    }
+    const deposit = listing.rentPerSeason;
+    if (team.cash < deposit) {
+      throw new Error(`Saldo insuficiente para aluguel da arena ($${deposit.toLocaleString('pt-BR')}).`);
+    }
+    team.cash -= deposit;
+    if (!listing.renterTeamIds.includes(team.id)) listing.renterTeamIds.push(team.id);
+    team.arena = createArenaFromListing(listing, 'rented', uid('arena'), now);
+    this.recordDailyMissionProgress(team.id, 'club_action', 1, now);
+    this.pushNews(
+      'MERCADO',
+      `NOVA CASA: ${team.name} [${team.tag}] assina aluguel da ${listing.name} (${team.arena.capacity.toLocaleString('pt-BR')} lugares)!`,
+      `O clube passa a jogar com mando de campo reforçado e faturar bilheteria nas partidas oficiais.`,
+      [team.id],
+      now
+    );
+    this.saveNow();
+    return { team, arena: team.arena, cost: deposit };
+  }
+
+  public buyArenaListing(ownerUid: string, listingId: string) {
+    const now = Date.now();
+    this.ensureV10SystemsInitialized(now);
+    const team = this.getHumanTeam(ownerUid);
+    const listing = (this.world.arenaListings ?? []).find((l) => l.id === listingId);
+    if (!listing) throw new Error('Arena não encontrada no catálogo global.');
+    if (listing.ownerTeamId && listing.ownerTeamId !== team.id) {
+      const ownerTag = this.world.teams[listing.ownerTeamId]?.tag ?? 'rival';
+      throw new Error(`Esta arena já pertence ao clube [${ownerTag}].`);
+    }
+    if (team.cash < listing.buyPrice) {
+      throw new Error(`Saldo insuficiente. Preço de compra: $${listing.buyPrice.toLocaleString('pt-BR')}.`);
+    }
+    team.cash -= listing.buyPrice;
+    listing.ownerTeamId = team.id;
+    team.arena = createArenaFromListing(listing, 'owned', uid('arena'), now);
+    team.arena.weeklyUpkeep = computeArenaWeeklyUpkeep(team.arena);
+    this.recordDailyMissionProgress(team.id, 'club_action', 1, now);
+    this.pushNews(
+      'MERCADO',
+      `COMPRA DE ESTÁDIO: ${team.name} [${team.tag}] adquire ${listing.name} por $${listing.buyPrice.toLocaleString('pt-BR')}!`,
+      `Agora proprietário definitivo, o clube pode expandir a capacidade além de 100.000 lugares, vender Naming Rights e lucrar com bilheteria VIP.`,
+      [team.id],
+      now
+    );
+    this.saveNow();
+    return { team, arena: team.arena, cost: listing.buyPrice };
+  }
+
+  public buildArenaFromScratch(ownerUid: string, arenaName: string, cityId?: string) {
+    const now = Date.now();
+    this.ensureV10SystemsInitialized(now);
+    const team = this.getHumanTeam(ownerUid);
+    const cleanName = arenaName.trim().slice(0, 42);
+    if (cleanName.length < 3) {
+      throw new Error('Informe um nome válido para o novo estádio (mínimo 3 caracteres).');
+    }
+    const targetCityId = cityId && CITIES_BY_ID[cityId] ? cityId : team.hqCityId || 'sao_paulo';
+    const cost = getArenaBuildFromScratchCost(1);
+    if (team.cash < cost) {
+      throw new Error(`Saldo insuficiente para construir do zero ($${cost.toLocaleString('pt-BR')}).`);
+    }
+    team.cash -= cost;
+    team.arena = createOwnedArenaFromScratch({
+      id: uid('arena'),
+      name: cleanName,
+      cityId: targetCityId,
+      seatingLevel: 1,
+      now,
+    });
+    this.recordDailyMissionProgress(team.id, 'club_action', 1, now);
+    const citySpec = CITIES_BY_ID[targetCityId];
+    this.pushNews(
+      'TEMPORADA',
+      `ESTÁDIO PRÓPRIO INAUGURADO: ${team.name} constrói "${cleanName}" em ${citySpec?.name ?? targetCityId}!`,
+      `Obra inicial de $${cost.toLocaleString('pt-BR')} inaugurada! O clube já pode evoluir arquibancadas até 205.000+ lugares, palco LAN e camarotes VIP.`,
+      [team.id],
+      now
+    );
+    this.saveNow();
+    return { team, arena: team.arena, cost };
+  }
+
+  public upgradeArenaModule(ownerUid: string, moduleKey: ArenaModuleKey) {
+    const now = Date.now();
+    this.ensureV10SystemsInitialized(now);
+    const team = this.getHumanTeam(ownerUid);
+    if (!team.arena) {
+      throw new Error('Seu clube ainda não possui arena. Alugue, compre ou construa uma arena primeiro.');
+    }
+    if (team.arena.mode !== 'owned') {
+      throw new Error('Apenas estádios próprios podem receber obras de expansão. Compre uma arena ou construa a sua do zero!');
+    }
+    const spec = ARENA_MODULES_CATALOG.find((s) => s.key === moduleKey);
+    if (!spec) throw new Error('Módulo de arena inválido.');
+    const curLv = this.getArenaModLevel(team.arena, moduleKey);
+    if (curLv >= spec.maxLevel) {
+      throw new Error(`${spec.name} já está no nível máximo (Nv.${spec.maxLevel}).`);
+    }
+    const cost = getArenaModuleUpgradeCost(moduleKey, curLv);
+    if (team.cash < cost) {
+      throw new Error(`Saldo insuficiente para obra ($${cost.toLocaleString('pt-BR')}).`);
+    }
+    team.cash -= cost;
+    this.setArenaModLevel(team.arena, moduleKey, curLv + 1);
+    this.recordDailyMissionProgress(team.id, 'club_action', 1, now);
+
+    if (moduleKey === 'seating' && team.arena.capacity >= 100_000 && getArenaSeatCapacity(curLv) < 100_000) {
+      this.pushNews(
+        'TEMPORADA',
+        `COLISEU 100K+: ${team.name} amplia ${team.arena.name} para ${team.arena.capacity.toLocaleString('pt-BR')} lugares!`,
+        `Um marco histórico do esports mundial! A arena agora comporta mais de 100 mil torcedores em dias de jogo.`,
+        [team.id],
+        now
+      );
+    }
+    this.saveNow();
+    return { team, arena: team.arena, moduleKey, newLevel: curLv + 1, cost };
+  }
+
+  public toggleArenaRental(ownerUid: string) {
+    const team = this.getHumanTeam(ownerUid);
+    if (!team.arena || team.arena.mode !== 'owned') {
+      throw new Error('Apenas proprietários de arena podem habilitar sublocação para outros clubes.');
+    }
+    team.arena.openForRental = !team.arena.openForRental;
+    this.saveNow();
+    return { team, arena: team.arena };
+  }
+
+  public upgradeInternationalOffice(ownerUid: string, cityId: string) {
+    const now = Date.now();
+    const team = this.getHumanTeam(ownerUid);
+    const office = (team.offices ?? []).find((o) => o.cityId === cityId);
+    if (!office) throw new Error('Escritório internacional não encontrado nesta cidade.');
+    const curLv = office.level ?? 1;
+    if (curLv >= 10) {
+      throw new Error('Este escritório internacional já está no nível máximo (Nv.10).');
+    }
+    const cost = Math.round(75_000 * Math.pow(1.68, curLv - 1));
+    if (team.cash < cost) {
+      throw new Error(`Saldo insuficiente para expandir o escritório ($${cost.toLocaleString('pt-BR')}).`);
+    }
+    team.cash -= cost;
+    office.level = curLv + 1;
+    office.weeklyUpkeep = Math.round(office.weeklyUpkeep * 1.12);
+    const cityState = this.getCityStateOrDefault(cityId);
+    cityState.hypeIndex = clamp(cityState.hypeIndex + 2, 30, 100);
+    cityState.lastUpdatedAt = now;
+    this.recordDailyMissionProgress(team.id, 'club_action', 1, now);
+    this.saveNow();
+    return { team, office, cost };
+  }
+
+  public investCityRelief(ownerUid: string, cityId: string, amount: number) {
+    const now = Date.now();
+    this.ensureV10SystemsInitialized(now);
+    const team = this.getHumanTeam(ownerUid);
+    const city = this.world.cities?.[cityId];
+    if (!city) throw new Error('Cidade não encontrada.');
+    const parsedAmount = Math.round(Number(amount));
+    if (!Number.isFinite(parsedAmount) || parsedAmount < 25_000 || parsedAmount > 5_000_000) {
+      throw new Error('Valor de fomento deve ser entre $25.000 e $5.000.000.');
+    }
+    if (team.cash < parsedAmount) {
+      throw new Error(`Saldo insuficiente. Necessário $${parsedAmount.toLocaleString('pt-BR')}.`);
+    }
+    team.cash -= parsedAmount;
+    const res = applyCityReliefInvestment(
+      city,
+      { id: team.id, name: `${team.name} [${team.tag}]`, type: 'team' },
+      parsedAmount,
+      now
+    );
+    const fanGain = res.fanbaseBonus;
+    team.fanbase = (team.fanbase ?? 3000) + fanGain;
+    if (team.managerId && this.world.managers?.[team.managerId]) {
+      grantManagerCareerXp(this.world.managers[team.managerId], team, {
+        xpGain: Math.min(250, Math.round(parsedAmount / 1500)),
+        repDelta: Math.min(4, Number((parsedAmount / 120_000).toFixed(1))),
+      });
+    }
+    const spec = CITIES_BY_ID[cityId];
+    this.pushNews(
+      'TEMPORADA',
+      res.recovered
+        ? `FOMENTO LOCAL: ${team.name} salva economia de ${spec?.name ?? cityId}!`
+        : `APOIO ECONÔMICO: ${team.name} investe $${parsedAmount.toLocaleString('pt-BR')} em ${spec?.name ?? cityId}`,
+      `Severidade reduzida em -${res.severityReduced} pts · Clube ganha +${fanGain.toLocaleString('pt-BR')} fãs e reputação local.`,
+      [team.id],
+      now
+    );
+    this.recordDailyMissionProgress(team.id, 'club_action', 1, now);
+    this.saveNow();
+    return { team, city, ...res, fanGain };
+  }
+
+  // ===================== SUPER ADMIN V10 ACTIONS =====================
+
+  public adminExportWorldBackup(adminEmail: string) {
+    this.recordAdminLog(adminEmail, 'Backup Mundial', 'Download manual do world-state.json realizado');
+    this.saveNow();
+    return {
+      exportedAt: Date.now(),
+      version: this.world.version,
+      seasonNumber: this.world.seasonNumber,
+      world: this.world,
+    };
+  }
+
+  public adminRestoreWorldBackup(adminEmail: string, rawPayload: unknown) {
+    const now = Date.now();
+    if (!rawPayload || typeof rawPayload !== 'object') {
+      throw new Error('Arquivo de backup JSON inválido.');
+    }
+    const obj = rawPayload as Record<string, unknown>;
+    const candidate = (obj.world && typeof obj.world === 'object' ? obj.world : obj) as Partial<PersistentWorld>;
+    if (
+      !candidate ||
+      typeof candidate !== 'object' ||
+      !candidate.teams ||
+      typeof candidate.teams !== 'object' ||
+      !candidate.players ||
+      typeof candidate.players !== 'object' ||
+      Object.keys(candidate.teams).length < 10
+    ) {
+      throw new Error('Estrutura de backup inválida: faltam clubes (teams) ou atletas (players).');
+    }
+
+    // Automatic pre-restore safety snapshot before overwriting active state
+    try {
+      const safetyPath = path.join(DATA_DIR, 'world-state.pre-restore.bak.json');
+      fs.mkdirSync(DATA_DIR, { recursive: true });
+      fs.writeFileSync(safetyPath, JSON.stringify(this.world));
+    } catch {
+      // Non-fatal if pre-restore copy fails
+    }
+
+    this.world = candidate as PersistentWorld;
+    this.world.version = Math.max(10, Number(this.world.version) || 10);
+    this.world.lastTickAt = now;
+    this.ensureDivisionCyclesInitialized();
+    this.ensureV9SystemsInitialized(now);
+    this.ensureV10SystemsInitialized(now);
+    this.recomputeVrsRanks();
+    this.recordAdminLog(
+      adminEmail,
+      'Restaurar Backup',
+      `Backup restaurado (Temp. ${this.world.seasonNumber} · ${Object.keys(this.world.teams).length} clubes · ${Object.keys(this.world.players).length} atletas)`
+    );
+    this.publicSnapshotCache = null;
+    this.saveSync(this.world);
+    return {
+      ok: true,
+      seasonNumber: this.world.seasonNumber,
+      teamsCount: Object.keys(this.world.teams).length,
+      playersCount: Object.keys(this.world.players).length,
+    };
+  }
+
+  public adminSetWorldConfig(
+    adminEmail: string,
+    params: {
+      roundDurationMs?: number;
+      manualRosterLock?: boolean | null;
+      solidarityAdd?: number;
+    }
+  ) {
+    const changes: string[] = [];
+    if (params.roundDurationMs !== undefined && Number.isFinite(Number(params.roundDurationMs))) {
+      this.world.roundDurationMs = clamp(Math.round(Number(params.roundDurationMs)), 3000, 60000);
+      changes.push(`Velocidade Round=${Math.round(this.world.roundDurationMs / 1000)}s`);
+    }
+    if (params.manualRosterLock !== undefined) {
+      this.world.manualRosterLock = params.manualRosterLock;
+      changes.push(
+        `Roster Lock=${
+          params.manualRosterLock === null
+            ? 'Automático'
+            : params.manualRosterLock
+            ? 'FORÇADO BLOQUEADO'
+            : 'FORÇADO LIBERADO'
+        }`
+      );
+    }
+    if (params.solidarityAdd !== undefined && Number.isFinite(Number(params.solidarityAdd)) && Number(params.solidarityAdd) !== 0) {
+      const add = clamp(Math.round(Number(params.solidarityAdd)), -5_000_000, 50_000_000);
+      this.world.solidarityFundPool = Math.max(0, (this.world.solidarityFundPool ?? 0) + add);
+      changes.push(`Fundo Solidariedade=${this.world.solidarityFundPool.toLocaleString('pt-BR')}`);
+    }
+    if (changes.length === 0) throw new Error('Nenhuma configuração válida informada.');
+    this.recordAdminLog(adminEmail, 'Config Global', changes.join(' · '));
+    this.saveNow();
+    return {
+      roundDurationMs: this.getRoundDurationMs(),
+      manualRosterLock: this.world.manualRosterLock ?? null,
+      solidarityFundPool: this.world.solidarityFundPool ?? 0,
+    };
+  }
+
+  public adminSetDailyWeaponMeta(adminEmail: string, metaId: string) {
+    const now = Date.now();
+    const spec = DAILY_WEAPON_META_CATALOG.find((m) => m.id === metaId);
+    if (!spec) throw new Error('Patch de Meta Diário não encontrado.');
+    const { dateKey, nextMidnightMs } = getBrtDateKeyAndNextMidnight(now);
+    this.world.activeWeaponMeta = {
+      id: spec.id,
+      dateKey,
+      patchVersion: `Patch CS2 S${this.world.seasonNumber}.${dateKey.slice(5)} (ADM)`,
+      title: spec.title,
+      summary: spec.summary,
+      buffedNote: spec.buffedNote,
+      nerfedNote: spec.nerfedNote,
+      favoredRoles: spec.favoredRoles,
+      favoredStyles: spec.favoredStyles,
+      attributeFocus: spec.attributeFocus,
+      roleBoostPct: spec.roleBoostPct,
+      styleBoostPct: spec.styleBoostPct,
+      activatedAt: now,
+      nextPatchAt: nextMidnightMs,
+    };
+    this.pushNews(
+      'TEMPORADA',
+      `HOTFIX DE BALANCEAMENTO: ${spec.title}`,
+      `${spec.summary} (${spec.buffedNote})`,
+      [],
+      now
+    );
+    this.recordAdminLog(adminEmail, 'Forçar Meta Armas', `${spec.title}`);
+    this.saveNow();
+    return { activeWeaponMeta: this.world.activeWeaponMeta };
+  }
+
+  public adminSetGlobalEvent(adminEmail: string, eventId: GlobalCircuitEventId | null) {
+    const now = Date.now();
+    if (!eventId) {
+      this.world.activeGlobalEvent = null;
+      this.recordAdminLog(adminEmail, 'Evento Global', 'Evento global desativado');
+      this.saveNow();
+      return { activeGlobalEvent: null };
+    }
+    const spec = GLOBAL_EVENT_CATALOG.find((e) => e.id === eventId);
+    if (!spec) throw new Error('Evento global não encontrado.');
+    this.world.activeGlobalEvent = {
+      id: spec.id,
+      title: spec.title,
+      category: spec.category,
+      shortBadge: spec.shortBadge,
+      description: spec.description,
+      effectsSummary: spec.effectsSummary,
+      startedAt: now,
+      rotatesAfterLabel: 'Definido manualmente via ADM',
+      triggerSource: 'daily_rotation',
+    };
+    this.pushNews('TEMPORADA', `EVENTO GLOBAL ATIVADO: ${spec.title}`, `${spec.description} · ${spec.effectsSummary}`, [], now);
+    this.recordAdminLog(adminEmail, 'Evento Global', `${spec.title}`);
+    this.saveNow();
+    return { activeGlobalEvent: this.world.activeGlobalEvent };
+  }
+
+  public adminManageCityCrisis(
+    adminEmail: string,
+    params: {
+      cityId: string;
+      action: 'trigger' | 'resolve' | 'boom';
+      severity?: number;
+      reason?: string;
+      economyIndex?: number;
+      hypeIndex?: number;
+    }
+  ) {
+    const now = Date.now();
+    this.ensureV10SystemsInitialized(now);
+    const city = this.world.cities?.[params.cityId];
+    if (!city) throw new Error('Cidade não encontrada.');
+    const spec = CITIES_BY_ID[params.cityId];
+
+    if (params.action === 'trigger') {
+      const sev = clamp(Math.round(Number(params.severity) || 68), 25, 100);
+      const reason =
+        params.reason?.trim() ||
+        'Crise econômica severa eleva custos operacionais de sedes, escritórios e arenas na cidade.';
+      triggerCityCrisis(city, sev, reason, now);
+      this.pushNews(
+        'TEMPORADA',
+        `CRISE EM ${spec?.name?.toUpperCase() ?? params.cityId}: Custos sobem +${Math.round(((city.upkeepCostMultiplier ?? 1) - 1) * 100)}%!`,
+        `${reason} Clubes e empresas podem investir em fomento local para recuperar a cidade.`,
+        [],
+        now
+      );
+      this.recordAdminLog(adminEmail, 'Crise em Cidade', `${spec?.name ?? params.cityId}: Severidade ${sev}/100`);
+    } else if (params.action === 'resolve') {
+      resolveCityCrisis(city, now, 'estavel');
+      this.recordAdminLog(adminEmail, 'Resolver Crise Cidade', `${spec?.name ?? params.cityId} estabilizada`);
+    } else if (params.action === 'boom') {
+      resolveCityCrisis(city, now, 'boom');
+      this.pushNews(
+        'TEMPORADA',
+        `BOOM ECONÔMICO EM ${spec?.name?.toUpperCase() ?? params.cityId}!`,
+        `Forte aquecimento local derruba custos operacionais e impulsiona receitas de patrocínio e bilheteria.`,
+        [],
+        now
+      );
+      this.recordAdminLog(adminEmail, 'Boom em Cidade', `${spec?.name ?? params.cityId} em Boom Econômico`);
+    }
+
+    if (params.economyIndex !== undefined && Number.isFinite(Number(params.economyIndex))) {
+      city.economyIndex = clamp(Math.round(Number(params.economyIndex)), 20, 100);
+    }
+    if (params.hypeIndex !== undefined && Number.isFinite(Number(params.hypeIndex))) {
+      city.hypeIndex = clamp(Math.round(Number(params.hypeIndex)), 20, 100);
+    }
+    this.saveNow();
+    return { city };
+  }
+
+  public adminUpdateManagerCareer(
+    adminEmail: string,
+    params: {
+      teamId: string;
+      level?: number;
+      reputation?: number;
+      xpAdd?: number;
+      styleBonus?: ManagerStyleBonus;
+      sendOfferFromTeamId?: string;
+    }
+  ) {
+    const now = Date.now();
+    const team = this.world.teams[params.teamId];
+    if (!team) throw new Error('Clube não encontrado.');
+    this.world.managers = this.world.managers ?? {};
+    let mgr = team.managerId ? this.world.managers[team.managerId] : null;
+    if (!mgr) {
+      mgr = createManagerCareerForTeam(team, now, uid);
+      this.world.managers[mgr.id] = mgr;
+    }
+    const changes: string[] = [];
+    if (params.level !== undefined && Number.isFinite(Number(params.level))) {
+      mgr.level = clamp(Math.round(Number(params.level)), 1, 50);
+      team.managerLevel = mgr.level;
+      changes.push(`Nv.${mgr.level}`);
+    }
+    if (params.reputation !== undefined && Number.isFinite(Number(params.reputation))) {
+      mgr.reputation = clamp(Math.round(Number(params.reputation)), 1, 100);
+      team.managerReputation = mgr.reputation;
+      changes.push(`Rep=${mgr.reputation}`);
+    }
+    if (params.xpAdd !== undefined && Number.isFinite(Number(params.xpAdd)) && Number(params.xpAdd) > 0) {
+      grantManagerCareerXp(mgr, team, {
+        xpGain: clamp(Math.round(Number(params.xpAdd)), 1, 25000),
+        repDelta: 0,
+      });
+      changes.push(`+${Math.round(Number(params.xpAdd))} XP`);
+    }
+    if (params.styleBonus) {
+      mgr.styleBonus = params.styleBonus;
+      team.managerStyle = params.styleBonus;
+      changes.push(`Estilo=${params.styleBonus}`);
+    }
+    if (params.sendOfferFromTeamId) {
+      const fromTeam = this.world.teams[params.sendOfferFromTeamId];
+      if (!fromTeam || fromTeam.id === team.id) {
+        throw new Error('Clube ofertante inválido para proposta de emprego.');
+      }
+      this.world.managerJobOffers = this.world.managerJobOffers ?? [];
+      const offer: ManagerJobOffer = {
+        id: uid('job'),
+        targetManagerId: mgr.id,
+        fromTeamId: fromTeam.id,
+        fromTeamName: fromTeam.name,
+        fromTeamTag: fromTeam.tag,
+        fromRegion: fromTeam.region,
+        fromDivision: fromTeam.division,
+        fromCash: fromTeam.cash,
+        fromVrsRank: fromTeam.vrsRank,
+        signingBonus: Math.max(85_000, Math.round((6 - fromTeam.division) * 95_000)),
+        reason: 'Convite especial da diretoria executiva para liderar novo ciclo esportivo.',
+        createdAt: now,
+        expiresAt: now + 48 * 60 * 60 * 1000,
+        status: 'pending',
+      };
+      this.world.managerJobOffers.unshift(offer);
+      changes.push(`Proposta de [${fromTeam.tag}]`);
+    }
+    this.recordAdminLog(adminEmail, 'Carreira Manager', `[${team.tag}] ${mgr.name}: ${changes.join(', ') || 'Atualizado'}`);
+    this.saveNow();
+    return { manager: mgr, team };
+  }
+
+  public adminManageCoach(
+    adminEmail: string,
+    params: {
+      action: 'create_and_assign' | 'assign' | 'release';
+      teamId?: string;
+      coachId?: string;
+      name?: string;
+      nationality?: string;
+      rating?: number;
+      specialty?: CoachSpecialty;
+    }
+  ) {
+    const now = Date.now();
+    this.world.coaches = this.world.coaches ?? {};
+
+    if (params.action === 'create_and_assign') {
+      const coach = generateCoachProfile({
+        id: uid('coach'),
+        teamId: null,
+        divisionHint: 1,
+        forceElite: true,
+      });
+      if (params.name?.trim()) coach.name = params.name.trim().slice(0, 32);
+      if (params.nationality?.trim()) coach.nationality = normalizeCountryCode(params.nationality.trim());
+      if (params.rating !== undefined && Number.isFinite(Number(params.rating))) {
+        coach.rating = clamp(Math.round(Number(params.rating)), 60, 99);
+        coach.salary = Math.round(coach.rating * 480);
+        coach.buyoutFee = Math.round(coach.rating * 3500);
+      }
+      if (params.specialty) coach.specialty = params.specialty;
+      this.world.coaches[coach.id] = coach;
+
+      if (params.teamId && this.world.teams[params.teamId]) {
+        const team = this.world.teams[params.teamId];
+        if (team.coachId && this.world.coaches[team.coachId]) {
+          this.world.coaches[team.coachId].teamId = null;
+        }
+        coach.teamId = team.id;
+        team.coachId = coach.id;
+        team.coachName = coach.name;
+        team.coachRating = coach.rating;
+        team.coachSpecialty = coach.specialty;
+        this.recordAdminLog(adminEmail, 'Criar Técnico', `${coach.name} (${coach.rating} OVR · ${coach.specialty}) → [${team.tag}]`);
+      } else {
+        this.recordAdminLog(adminEmail, 'Criar Técnico', `${coach.name} (${coach.rating} OVR · ${coach.specialty}) livre no mercado`);
+      }
+      this.saveNow();
+      return { coach };
+    }
+
+    if (params.action === 'assign' && params.coachId && params.teamId) {
+      const coach = this.world.coaches[params.coachId];
+      const team = this.world.teams[params.teamId];
+      if (!coach || !team) throw new Error('Técnico ou equipe não encontrada.');
+      if (coach.teamId && this.world.teams[coach.teamId]) {
+        const prev = this.world.teams[coach.teamId];
+        prev.coachId = null;
+        prev.coachName = 'Sem Técnico';
+        prev.coachRating = undefined;
+        prev.coachSpecialty = null;
+      }
+      if (team.coachId && this.world.coaches[team.coachId]) {
+        this.world.coaches[team.coachId].teamId = null;
+      }
+      coach.teamId = team.id;
+      team.coachId = coach.id;
+      team.coachName = coach.name;
+      team.coachRating = coach.rating;
+      team.coachSpecialty = coach.specialty;
+      this.recordAdminLog(adminEmail, 'Atribuir Técnico', `${coach.name} (${coach.rating}) → [${team.tag}]`);
+      this.saveNow();
+      return { coach, team };
+    }
+
+    if (params.action === 'release' && params.teamId) {
+      const team = this.world.teams[params.teamId];
+      if (!team) throw new Error('Equipe não encontrada.');
+      if (team.coachId && this.world.coaches[team.coachId]) {
+        this.world.coaches[team.coachId].teamId = null;
+      }
+      team.coachId = null;
+      team.coachName = 'Sem Técnico';
+      team.coachRating = undefined;
+      team.coachSpecialty = null;
+      this.recordAdminLog(adminEmail, 'Liberar Técnico', `[${team.tag}] ficou sem técnico (${now})`);
+      this.saveNow();
+      return { team };
+    }
+
+    throw new Error('Ação inválida para gestão de técnico.');
+  }
+
+  public adminGenerateRandomPlayerIdentity(nationality?: string) {
+    return generateRandomPlayerIdentity(nationality);
+  }
+
+  public adminCreateCustomPlayer(
+    adminEmail: string,
+    params: {
+      nickname?: string;
+      realName?: string;
+      nationality?: string;
+      role: PlayerRole;
+      age?: number;
+      potential?: number;
+      attributes?: Partial<PlayerAttributes>;
+      baseOvr?: number;
+      perks?: PlayerPerkId[];
+      personality?: PlayerPersonality;
+      destination: 'free_agent' | 'team' | 'auction';
+      teamId?: string;
+      auctionStartBid?: number;
+      auctionDurationMinutes?: number;
+    }
+  ) {
+    const now = Date.now();
+    const ident = generateRandomPlayerIdentity(params.nationality);
+    const validRole: PlayerRole = ROLES.includes(params.role) ? params.role : 'AWPer';
+    const baseOvr = clamp(Math.round(Number(params.baseOvr) || 88), 60, 99);
+    const age = clamp(Math.round(Number(params.age) || randInt(17, 24)), 16, 38);
+
+    const pl = createPlayer({
+      baseOvr,
+      role: validRole,
+      teamId: null,
+      isStarter: false,
+      age,
+    });
+    pl.nationality = params.nationality ? normalizeCountryCode(params.nationality) : ident.nationality;
+    pl.nickname = params.nickname?.trim() ? params.nickname.trim().slice(0, 24) : ident.nickname;
+    pl.realName = params.realName?.trim() ? params.realName.trim().slice(0, 40) : ident.realName;
+    if (params.potential !== undefined && Number.isFinite(Number(params.potential))) {
+      pl.potential = clamp(Math.round(Number(params.potential)), 1, 5);
+      pl.isWonderkid = pl.age <= 20 && pl.potential >= 5;
+    }
+    if (params.attributes) {
+      const keys: (keyof PlayerAttributes)[] = ['aim', 'reflex', 'gameSense', 'utility', 'clutch'];
+      for (const k of keys) {
+        const val = params.attributes[k];
+        if (val !== undefined && Number.isFinite(Number(val))) {
+          pl.attributes[k] = clamp(Math.round(Number(val)), 45, 99);
+        }
+      }
+    }
+    if (Array.isArray(params.perks) && params.perks.length > 0) {
+      pl.perks = params.perks.slice(0, 4);
+    }
+    if (params.personality) {
+      pl.personality = params.personality;
+    }
+    pl.gear = {
+      mouseId: 'mouse_t3',
+      keyboardId: 'kb_t3',
+      headsetId: 'hs_t3',
+      monitorId: 'mon_t3',
+    };
+    refreshPlayerValuation(pl);
+
+    if (params.destination === 'team') {
+      const target = params.teamId ? this.world.teams[params.teamId] : null;
+      if (!target) throw new Error('Clube destino não encontrado.');
+      const roster = Object.values(this.world.players).filter((p) => p.teamId === target.id);
+      if (roster.length >= MAX_ROSTER_SIZE) {
+        throw new Error(`${target.tag} já está com elenco cheio (${MAX_ROSTER_SIZE}/${MAX_ROSTER_SIZE}).`);
+      }
+      pl.teamId = target.id;
+      pl.isStarter = roster.filter((p) => p.isStarter).length < 5;
+      this.world.players[pl.id] = pl;
+      this.recordAdminLog(adminEmail, 'Criar Jogador Custom', `${pl.nickname} (${pl.overall} OVR ${pl.role}) → [${target.tag}]`);
+      this.saveNow();
+      return { player: pl };
+    }
+
+    if (params.destination === 'auction') {
+      const startBid = Math.max(10_000, Math.round(Number(params.auctionStartBid) || pl.marketValue));
+      const durationMin = clamp(Math.round(Number(params.auctionDurationMinutes) || 15), 2, 180);
+      const auc: PlayerAuction = {
+        id: uid('auc'),
+        player: pl,
+        currentBid: startBid,
+        minNextBid: startBid,
+        highestBidderTeamId: null,
+        highestBidderTag: null,
+        startedAt: now,
+        endsAt: now + durationMin * 60 * 1000,
+        status: 'active',
+        bidCount: 0,
+      };
+      this.world.auctions = this.world.auctions ?? [];
+      this.world.auctions.unshift(auc);
+      this.pushNews(
+        'MERCADO',
+        `LEILÃO EXCLUSIVO: ${pl.nickname} (${pl.overall} OVR · ${pl.role}) vai a leilão!`,
+        `Lance inicial $${startBid.toLocaleString('pt-BR')} · Perks: ${(pl.perks ?? []).join(', ') || 'Elite'}.`,
+        [],
+        now
+      );
+      this.recordAdminLog(adminEmail, 'Criar Jogador Custom (Leilão)', `${pl.nickname} (${pl.overall} OVR ${pl.role})`);
+      this.saveNow();
+      return { player: pl, auction: auc };
+    }
+
+    // free_agent
+    this.world.players[pl.id] = pl;
+    this.recordAdminLog(adminEmail, 'Criar Jogador Custom (FA)', `${pl.nickname} (${pl.overall} OVR ${pl.role}) Free Agent`);
+    this.saveNow();
+    return { player: pl };
+  }
+
+  public adminSpawnPack90Auctions(adminEmail: string) {
+    const now = Date.now();
+    const fakeTour: Tournament = {
+      id: uid('pack90'),
+      name: 'Pacote Lendas ADM 90+',
+      tier: 'Masters',
+      format: 'Knockout',
+      matchFormat: 'MD3',
+      maxTeams: 0,
+      prizePool: 0,
+      status: 'finished',
+      scheduledAt: now,
+      startedAt: now,
+      finishedAt: now,
+      participantIds: [],
+      swissTable: [],
+      swissRound: 0,
+      brackets: [],
+      winnerId: null,
+      description: 'Leilão especial de 5 estrelas 90+ OVR (1 de cada posição) liberado pelo ADM.',
+    };
+    this.spawnPostTournamentSuperstarAuctions(fakeTour, now);
+    this.recordAdminLog(adminEmail, 'Soltar Leilão 90+ (5 Posições)', '5 superestrelas 90+ OVR (1 por posição) lançadas em leilão');
+    this.saveNow();
+    return { ok: true, activeAuctions: (this.world.auctions ?? []).filter((a) => a.status === 'active').slice(0, 8) };
+  }
+
+  public adminCreateShowmatch(
+    adminEmail: string,
+    params: {
+      teamAId: string;
+      teamBId: string;
+      format: 'MD1' | 'MD3';
+      isLanStage?: boolean;
+      mapName?: CSMap;
+      label?: string;
+    }
+  ) {
+    const now = Date.now();
+    const tA = this.world.teams[params.teamAId];
+    const tB = this.world.teams[params.teamBId];
+    if (!tA || !tB || tA.id === tB.id) {
+      throw new Error('Selecione dois clubes diferentes para o Showmatch.');
+    }
+    const format: 'MD1' | 'MD3' = params.format === 'MD3' ? 'MD3' : 'MD1';
+    const title = params.label?.trim() || `Showmatch Especial: ${tA.tag} vs ${tB.tag}`;
+    const tourId = uid('show');
+    const chosenMaps: CSMap[] =
+      format === 'MD1'
+        ? [params.mapName && OFFICIAL_MAPS.includes(params.mapName) ? params.mapName : pick(OFFICIAL_MAPS)]
+        : ([...OFFICIAL_MAPS].sort(() => Math.random() - 0.5).slice(0, 3) as CSMap[]);
+    const matchId = uid('m');
+    const maps: MatchMapState[] = chosenMaps.map((mName, idx) => ({
+      mapName: mName,
+      pickedByTeamId: idx === 0 ? tA.id : idx === 1 ? tB.id : 'Decider',
+      scoreA: 0,
+      scoreB: 0,
+      currentRound: 0,
+      sideA: Math.random() < 0.5 ? 'CT' : 'TR',
+      economyA: 800,
+      economyB: 800,
+      lossStreakA: 0,
+      lossStreakB: 0,
+      overtimeCount: 0,
+      status: idx === 0 ? 'live' : 'pending',
+      winnerId: null,
+      timeoutsLeftA: 3,
+      timeoutsLeftB: 3,
+      timeoutBoostRoundsA: 0,
+      timeoutBoostRoundsB: 0,
+      consecutiveLossesA: 0,
+      consecutiveLossesB: 0,
+    }));
+
+    const match: Match = {
+      id: matchId,
+      tournamentId: tourId,
+      tournamentName: title,
+      tournamentTier: 'Masters',
+      stageLabel: params.isLanStage ? 'Showmatch LAN Stage' : 'Showmatch Especial',
+      format,
+      teamAId: tA.id,
+      teamBId: tB.id,
+      status: 'live',
+      scheduledAt: now,
+      startedAt: now,
+      finishedAt: null,
+      lastRoundAt: now - this.getRoundDurationMs() + 3000,
+      maps,
+      currentMapIndex: 0,
+      mapsWonA: 0,
+      mapsWonB: 0,
+      winnerId: null,
+      vrsDeltaA: 0,
+      vrsDeltaB: 0,
+      roundLogs: [],
+      playerStats: {},
+      vetoLog: chosenMaps.map((m, i) => ({
+        step: i + 1,
+        teamId: i === 0 ? tA.id : i === 1 ? tB.id : 'SYS',
+        teamTag: i === 0 ? tA.tag : i === 1 ? tB.tag : 'SYS',
+        action: i === 2 ? 'decider' : 'pick',
+        map: m,
+      })),
+      isLanStage: Boolean(params.isLanStage),
+      isRivalry: true,
+    };
+
+    const tour: Tournament = {
+      id: tourId,
+      name: title,
+      tier: 'Masters',
+      format: 'Knockout',
+      matchFormat: format,
+      maxTeams: 2,
+      prizePool: 75_000,
+      status: 'live',
+      scheduledAt: now,
+      startedAt: now,
+      finishedAt: null,
+      participantIds: [tA.id, tB.id],
+      swissTable: [],
+      swissRound: 0,
+      brackets: [{ name: 'Showmatch Final', matchIds: [matchId] }],
+      winnerId: null,
+      description: `Showmatch especial criado via Painel ADM (${tA.tag} vs ${tB.tag}).`,
+    };
+
+    this.world.tournaments[tourId] = tour;
+    this.world.matches[matchId] = match;
+    this.syncMatchPlayerStats(match);
+
+    this.pushNews(
+      'TEMPORADA',
+      `SHOWMATCH AO VIVO: ${tA.name} [${tA.tag}] vs ${tB.name} [${tB.tag}] (${format})!`,
+      `${title} já está rolando com prêmio de $75.000${params.isLanStage ? ' em palco LAN!' : '.'}`,
+      [tA.id, tB.id],
+      now
+    );
+    this.recordAdminLog(adminEmail, 'Criar Showmatch', `${tA.tag} vs ${tB.tag} (${format}${params.isLanStage ? ' LAN' : ''})`);
+    this.saveNow();
+    return { tournament: tour, match };
+  }
+
+  public adminCancelTournament(adminEmail: string, tournamentId: string) {
+    const now = Date.now();
+    const tour = this.world.tournaments[tournamentId];
+    if (!tour) throw new Error('Campeonato não encontrado.');
+    if (tour.status === 'finished') throw new Error('Este campeonato já foi encerrado.');
+    tour.status = 'finished';
+    tour.finishedAt = now;
+    for (const m of Object.values(this.world.matches)) {
+      if (m.tournamentId === tour.id && m.status !== 'finished') {
+        m.status = 'finished';
+        m.finishedAt = now;
+      }
+    }
+    this.recordAdminLog(adminEmail, 'Cancelar Torneio', `${tour.name} encerrado/cancelado via ADM`);
+    this.saveNow();
+    return { tournament: tour };
+  }
+
+  public adminAwardMatchWO(adminEmail: string, matchId: string, winnerTeamId: string) {
+    const now = Date.now();
+    const match = this.world.matches[matchId];
+    if (!match) throw new Error('Partida não encontrada.');
+    if (match.status === 'finished') throw new Error('Esta partida já foi encerrada.');
+    if (winnerTeamId !== match.teamAId && winnerTeamId !== match.teamBId) {
+      throw new Error('O clube vencedor precisa ser um dos participantes da partida.');
+    }
+    const isA = winnerTeamId === match.teamAId;
+    const neededMaps = match.format === 'MD3' ? 2 : 1;
+    this.syncMatchPlayerStats(match);
+    match.mapsWonA = isA ? neededMaps : 0;
+    match.mapsWonB = isA ? 0 : neededMaps;
+    match.maps.forEach((mp, idx) => {
+      if (idx < neededMaps) {
+        mp.scoreA = isA ? 13 : 0;
+        mp.scoreB = isA ? 0 : 13;
+        mp.currentRound = 13;
+        mp.winnerId = winnerTeamId;
+        mp.status = 'finished';
+      } else {
+        mp.status = 'finished';
+      }
+    });
+    match.winnerId = winnerTeamId;
+    match.status = 'finished';
+    match.finishedAt = now;
+    this.finalizeMatch(match, now);
+    const wTeam = this.world.teams[winnerTeamId];
+    this.recordAdminLog(adminEmail, 'Declarar W.O.', `Vitória por W.O. para [${wTeam?.tag ?? winnerTeamId}] em ${match.tournamentName}`);
+    this.saveNow();
+    return { match };
+  }
+
+  public adminTriggerGlobalSalesBoom(adminEmail: string) {
+    const now = Date.now();
+    let totalBonus = 0;
+    for (const t of Object.values(this.world.teams)) {
+      t.fanStore = t.fanStore ?? createDefaultFanStore(t, now);
+      const totalLvls = Object.values(t.fanStore.productLevels).reduce((a, b) => a + b, 0);
+      const boomRev = Math.round((8_000 + totalLvls * 1_650) * (1 + (t.fanbase ?? 3000) / 80_000));
+      t.cash += boomRev;
+      t.fanStore.seasonRevenue += boomRev;
+      t.fanStore.totalRevenue += boomRev;
+      t.fanStore.lastDayRevenue = (t.fanStore.lastDayRevenue ?? 0) + boomRev;
+      t.fanStore.unitsSoldTotal = (t.fanStore.unitsSoldTotal ?? 0) + Math.max(25, Math.round(boomRev / 48));
+      totalBonus += boomRev;
+    }
+    this.pushNews(
+      'TEMPORADA',
+      'BLACK FRIDAY GLOBAL DO CIRCUITO: Explosão de vendas nas Lojas da Torcida!',
+      `Todos os clubes registraram forte pico de vendas de camisas, sócio-torcedor, skins e ingressos VIP (+$${totalBonus.toLocaleString('pt-BR')} movimentados globalmente).`,
+      [],
+      now
+    );
+    this.recordAdminLog(adminEmail, 'Boom Global Lojas', `+$${totalBonus.toLocaleString('pt-BR')} distribuídos nas lojas`);
+    this.saveNow();
+    return { ok: true, totalBonus };
+  }
+
+  public adminCreateCompany(
+    adminEmail: string,
+    params: {
+      name: string;
+      tag: string;
+      sector: string;
+      hqCityId: string;
+      officeCityIds: string[];
+      presidentName: string;
+      presidentStyle: CompanyPresidentStyle;
+      cash: number;
+      level?: number;
+      accentColor?: string;
+    }
+  ) {
+    const now = Date.now();
+    this.ensureV10SystemsInitialized(now);
+    const name = params.name.trim().slice(0, 42);
+    const tag = params.tag.trim().toUpperCase().slice(0, 5);
+    if (name.length < 2 || tag.length < 2) {
+      throw new Error('Informe nome e sigla válidos para a empresa.');
+    }
+    const hqCityId = CITIES_BY_ID[params.hqCityId] ? params.hqCityId : 'sao_paulo';
+    const validOffices = Array.from(
+      new Set((params.officeCityIds ?? []).filter((c) => c !== hqCityId && Boolean(CITIES_BY_ID[c])))
+    ).slice(0, 4);
+    const cash = clamp(Math.round(Number(params.cash) || 1_500_000), 50_000, 500_000_000);
+    const level = clamp(Math.round(Number(params.level) || 2), 1, 15);
+    const comp: CompanyEntity = {
+      id: uid('comp'),
+      name,
+      tag,
+      sector: params.sector?.trim().slice(0, 36) || 'Esports & Holding Global',
+      hqCityId,
+      officeCityIds: validOffices,
+      presidentName: params.presidentName?.trim().slice(0, 36) || 'Presidente Executivo',
+      presidentStyle: params.presidentStyle || 'Agressivo',
+      cash,
+      level,
+      totalInvested: 0,
+      totalReturns: 0,
+      sponsoredTeamIds: [],
+      arenaNamingTeamIds: [],
+      reliefContributions: 0,
+      investmentsLog: [],
+      createdAt: now,
+    };
+    this.world.companies = this.world.companies ?? {};
+    this.world.companies[comp.id] = comp;
+    const hqSpec = CITIES_BY_ID[hqCityId];
+    this.pushNews(
+      'MERCADO',
+      `NOVA HOLDING GLOBAL: ${comp.name} [${comp.tag}] entra no circuito com $${comp.cash.toLocaleString('pt-BR')}!`,
+      `Sede em ${hqSpec?.name ?? hqCityId} + ${validOffices.length} escritórios regionais. Presidente ${comp.presidentName} (${comp.presidentStyle}) já analisa aportes em clubes, arenas e cidades.`,
+      [],
+      now
+    );
+    this.recordAdminLog(adminEmail, 'Criar Empresa', `${comp.name} [${comp.tag}] · Pres. ${comp.presidentName} · $${comp.cash.toLocaleString('pt-BR')}`);
+    this.saveNow();
+    return { company: comp };
+  }
+
+  public adminManageCompany(
+    adminEmail: string,
+    params: {
+      companyId: string;
+      cashDelta?: number;
+      upgradeLevel?: boolean;
+      triggerRound?: boolean;
+    }
+  ) {
+    const now = Date.now();
+    this.ensureV10SystemsInitialized(now);
+    const comp = this.world.companies?.[params.companyId];
+    if (!comp) throw new Error('Empresa não encontrada.');
+    const notes: string[] = [];
+
+    if (params.cashDelta !== undefined && Number.isFinite(Number(params.cashDelta)) && Number(params.cashDelta) !== 0) {
+      const delta = clamp(Math.round(Number(params.cashDelta)), -100_000_000, 200_000_000);
+      comp.cash = Math.max(0, comp.cash + delta);
+      notes.push(`Caixa ${delta >= 0 ? '+' : ''}$${delta.toLocaleString('pt-BR')}`);
+    }
+    if (params.upgradeLevel) {
+      if (comp.level >= 15) throw new Error('Esta empresa já está no nível máximo (Nv.15).');
+      const cost = getCompanyLevelUpgradeCost(comp.level);
+      if (comp.cash >= cost) {
+        comp.cash -= cost;
+      }
+      comp.level += 1;
+      notes.push(`Evoluída para Nv.${comp.level}`);
+    }
+    let actionsExecuted = 0;
+    if (params.triggerRound) {
+      actionsExecuted = runAutonomousCompanyTick({
+        companies: { [comp.id]: comp },
+        teams: this.world.teams,
+        cities: this.world.cities ?? {},
+        now,
+        pushNews: (headline, body, teamIds) => this.pushNews('MERCADO', headline, body, teamIds, now),
+      });
+      const latest = comp.investmentsLog[0];
+      notes.push(
+        actionsExecuted > 0 && latest
+          ? `Investiu: ${latest.targetLabel} ($${latest.amount.toLocaleString('pt-BR')})`
+          : 'Presidente manteve caixa em reserva'
+      );
+    }
+
+    this.recordAdminLog(adminEmail, 'Gerenciar Empresa', `[${comp.tag}] ${comp.name}: ${notes.join(' · ') || 'Atualizada'}`);
+    this.saveNow();
+    return { company: comp, actionsExecuted };
   }
 }
 

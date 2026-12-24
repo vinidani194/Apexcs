@@ -36,6 +36,7 @@ import { PlayerModal } from '../PlayerModal.tsx';
 import { ClubFinanceHub } from './ClubFinanceHub.tsx';
 import { ManagerCareerPanel } from './ManagerCareerPanel.tsx';
 import { ClubFanStorePanel } from './ClubFanStorePanel.tsx';
+import { ClubArenaPanel } from './ClubArenaPanel.tsx';
 import {
   Shield,
   Dumbbell,
@@ -99,7 +100,7 @@ export const MyTeamView: React.FC<MyTeamViewProps> = ({
 }) => {
   const { t } = useI18n();
   const myTeam = world.myTeamId ? teamsMap[world.myTeamId] : null;
-  const [subTab, setSubTab] = useState<'roster' | 'tactics' | 'career' | 'fanstore' | 'hq' | 'brand' | 'academy' | 'finances' | 'store' | 'history'>('roster');
+  const [subTab, setSubTab] = useState<'roster' | 'tactics' | 'career' | 'arena' | 'fanstore' | 'hq' | 'brand' | 'academy' | 'finances' | 'store' | 'history'>('roster');
   const [selectedPlayerId, setSelectedPlayerId] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [feedback, setFeedback] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
@@ -412,6 +413,7 @@ export const MyTeamView: React.FC<MyTeamViewProps> = ({
               ['roster', t('team.tabRoster')],
               ['tactics', t('team.tabTactics')],
               ['career', 'Carreira & Técnico'],
+              ['arena', 'Estádio & Arena'],
               ['fanstore', 'Loja da Torcida'],
               ['hq', t('team.tabHq')],
               ['brand', 'Torcida & Camisa'],
@@ -1097,14 +1099,15 @@ export const MyTeamView: React.FC<MyTeamViewProps> = ({
                 Comissão Técnica (Staff)
               </h2>
               <span className="text-xs font-mono text-slate-400">
-                Nível máximo 3 por função · Impacto direto no simulador
+                Nível máximo {STAFF_LEVEL_COSTS.length} por função · Impacto direto no simulador
               </span>
             </div>
             <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
               {STAFF_ROLES.map((sr) => {
+                const maxStaffLv = STAFF_LEVEL_COSTS.length;
                 const lvl = staffState[sr.key] ?? 0;
-                const cost = STAFF_LEVEL_COSTS[lvl] ?? STAFF_LEVEL_COSTS[2];
-                const isMax = lvl >= 3;
+                const cost = STAFF_LEVEL_COSTS[lvl] ?? STAFF_LEVEL_COSTS[maxStaffLv - 1];
+                const isMax = lvl >= maxStaffLv;
                 return (
                   <div
                     key={sr.key}
@@ -1114,7 +1117,7 @@ export const MyTeamView: React.FC<MyTeamViewProps> = ({
                       <div className="flex items-center justify-between">
                         <span className="text-sm font-semibold text-white">{sr.title}</span>
                         <span className="text-xs font-mono text-amber-400 font-semibold tabular-nums">
-                          Nível {lvl}/3
+                          Nível {lvl}/{maxStaffLv}
                         </span>
                       </div>
                       <p className="text-xs text-slate-400 leading-relaxed">{sr.effect}</p>
@@ -2255,6 +2258,17 @@ export const MyTeamView: React.FC<MyTeamViewProps> = ({
           myTeam={myTeam}
           teamsMap={teamsMap}
           onRefresh={onRefresh}
+        />
+      )}
+
+      {subTab === 'arena' && (
+        <ClubArenaPanel
+          team={myTeam}
+          world={world}
+          busyKey={busy ? 'arena_busy' : null}
+          onAction={async (_key, endpoint, body, msg) => {
+            await runAction(endpoint, body, msg);
+          }}
         />
       )}
 

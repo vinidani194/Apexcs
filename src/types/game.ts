@@ -474,50 +474,61 @@ export const HQ_BUILDINGS_CATALOG: HQBuildingSpec[] = [
     key: 'bootcamp',
     name: 'Centro de Treinamento',
     subtitle: 'Cabines LAN e servidor de treino dedicado',
-    maxLevel: 5,
+    maxLevel: 10,
     baseCost: 95000,
-    costMultiplier: 2.35,
-    effectPerLevel: '+1 ponto extra em treinos e -15% custo de Bootcamp',
+    costMultiplier: 1.75,
+    effectPerLevel: '+1 ponto extra em treinos e -10% custo de Bootcamp',
   },
   {
     key: 'warRoom',
     name: 'Sala de Análise & Tática',
     subtitle: 'Estação de demo review e anti-strat ao vivo',
-    maxLevel: 5,
+    maxLevel: 10,
     baseCost: 110000,
-    costMultiplier: 2.35,
-    effectPerLevel: '+1.5% bônus tático por nível e +Maestria de Mapa após jogos',
+    costMultiplier: 1.78,
+    effectPerLevel: '+1.2% bônus tático por nível e +Maestria de Mapa após jogos',
   },
   {
     key: 'bioLab',
     name: 'Bio-Lab & Psicologia',
     subtitle: 'Fisioterapia, ergonomia e foco mental',
-    maxLevel: 5,
+    maxLevel: 10,
     baseCost: 85000,
-    costMultiplier: 2.3,
-    effectPerLevel: '-15% fadiga acumulada por partida e cura acelerada de lesões',
+    costMultiplier: 1.74,
+    effectPerLevel: '-10% fadiga acumulada por partida e cura acelerada de lesões',
   },
   {
     key: 'academyHub',
     name: 'Campus da Base',
     subtitle: 'Alojamento e estrutura para jovens talentos',
-    maxLevel: 5,
+    maxLevel: 10,
     baseCost: 90000,
-    costMultiplier: 2.3,
-    effectPerLevel: '+2 OVR base nos prospectos da base e -10% custo de olheiros',
+    costMultiplier: 1.75,
+    effectPerLevel: '+1.8 OVR base nos prospectos da base e -8% custo de olheiros',
   },
   {
     key: 'mediaHouse',
     name: 'Complexo Comercial & Estúdio',
     subtitle: 'Arena de mídia, conteúdo e receita de marca',
-    maxLevel: 5,
+    maxLevel: 10,
     baseCost: 120000,
-    costMultiplier: 2.4,
+    costMultiplier: 1.8,
     effectPerLevel: '+$3.500 receita passiva por partida e +10% bônus de patrocínio',
   },
 ];
 
-export const STAFF_LEVEL_COSTS = [120000, 480000, 1450000] as const;
+export const STAFF_LEVEL_COSTS = [
+  120000,
+  320000,
+  680000,
+  1250000,
+  2200000,
+  3600000,
+  5500000,
+  8200000,
+  12000000,
+  17500000,
+] as const;
 
 export const TRAINING_BASE_COSTS = {
   standard: 8000,
@@ -598,28 +609,44 @@ export const CLUB_FUNDS_PACKAGES: FundsPackageOption[] = [
 ];
 
 export interface TeamStaff {
-  coachLevel: number; // 0..3
-  analystLevel: number; // 0..3
-  psychologistLevel: number; // 0..3
+  coachLevel: number; // 0..10
+  analystLevel: number; // 0..10
+  psychologistLevel: number; // 0..10
 }
 
 export type SponsorSlot = 'main' | 'peripherals' | 'agency' | 'local';
 
 export type ExpansionFundingSource = 'cash' | 'president' | 'investor' | 'loan';
 
+export type CityEconomicStatus = 'boom' | 'estavel' | 'recessao' | 'crise';
+
+export interface CityReliefSupporter {
+  entityId: string;
+  entityName: string;
+  entityType: 'team' | 'company';
+  totalInvested: number;
+}
+
 export interface CityEconomyState {
   cityId: string;
-  economyIndex: number; // 45..100 dynamic city economic power
+  economyIndex: number; // 30..100 dynamic city economic power
   hypeIndex: number; // 30..100 dynamic esports passion & attendance
   titlesWonHere: number;
   lastUpdatedAt: number;
+  economicStatus?: CityEconomicStatus;
+  crisisSeverity?: number; // 0..100 (0 = sem crise)
+  crisisReason?: string | null;
+  crisisStartedAt?: number | null;
+  reliefInvestedTotal?: number;
+  upkeepCostMultiplier?: number; // 1.0 normal, up to 1.32 in crisis
+  supporters?: CityReliefSupporter[];
 }
 
 export interface TeamOffice {
   cityId: string;
   countryCode: string;
   openedAt: number;
-  level: number; // 1..2
+  level: number; // 1..10
   fundedBy: ExpansionFundingSource;
   weeklyUpkeep: number;
 }
@@ -825,6 +852,7 @@ export interface Team {
   coachRating?: number;
   coachSpecialty?: CoachSpecialty | null;
   fanStore?: ClubFanStoreState;
+  arena?: ClubArenaState | null;
 }
 
 export type ManagerStyleBonus =
@@ -1126,7 +1154,7 @@ export const FAN_STORE_CATALOG: FanStoreProductSpec[] = [
     unitPrice: 18,
     unlockCost: 0,
     upgradeCostBase: 45_000,
-    maxLevel: 5,
+    maxLevel: 10,
     description: 'Assinatura recorrente da torcida com benefícios exclusivos, gera caixa fixo constante.',
   },
   {
@@ -1136,7 +1164,7 @@ export const FAN_STORE_CATALOG: FanStoreProductSpec[] = [
     unitPrice: 65,
     unlockCost: 0,
     upgradeCostBase: 55_000,
-    maxLevel: 5,
+    maxLevel: 10,
     description: 'Camisa oficial personalizável com o escudo e patrocinador do clube.',
   },
   {
@@ -1146,7 +1174,7 @@ export const FAN_STORE_CATALOG: FanStoreProductSpec[] = [
     unitPrice: 52,
     unlockCost: 35_000,
     upgradeCostBase: 48_000,
-    maxLevel: 5,
+    maxLevel: 10,
     description: 'Linha casual da organização com bonés bordados, moletons e jaquetas.',
   },
   {
@@ -1156,7 +1184,7 @@ export const FAN_STORE_CATALOG: FanStoreProductSpec[] = [
     unitPrice: 28,
     unlockCost: 55_000,
     upgradeCostBase: 65_000,
-    maxLevel: 5,
+    maxLevel: 10,
     description: 'Coleção digital do clube disponível o ano inteiro para a comunidade.',
   },
   {
@@ -1166,7 +1194,7 @@ export const FAN_STORE_CATALOG: FanStoreProductSpec[] = [
     unitPrice: 44,
     unlockCost: 40_000,
     upgradeCostBase: 60_000,
-    maxLevel: 5,
+    maxLevel: 10,
     description: 'Bilheteria física e arena para Clássicos, Playoffs, Masters, Regionais, RMR e Major.',
   },
   {
@@ -1176,7 +1204,7 @@ export const FAN_STORE_CATALOG: FanStoreProductSpec[] = [
     unitPrice: 95,
     unlockCost: 75_000,
     upgradeCostBase: 85_000,
-    maxLevel: 5,
+    maxLevel: 10,
     description: 'Kit premium com mousepad autografado pelo elenco, chaveiro metálico e poster.',
   },
   {
@@ -1186,10 +1214,196 @@ export const FAN_STORE_CATALOG: FanStoreProductSpec[] = [
     unitPrice: 78,
     unlockCost: 65_000,
     upgradeCostBase: 75_000,
-    maxLevel: 5,
+    maxLevel: 10,
     description: 'Experiência VIP presencial e digital com sessão de autógrafos e bastidores.',
   },
 ];
+
+// ===================== V10: ARENAS / ESTÁDIOS (ATÉ 150.000+ LUGARES) =====================
+
+export type ArenaMode = 'rented' | 'owned';
+
+export type ArenaModuleKey = 'seating' | 'stage' | 'vip' | 'merchMall' | 'acoustics';
+
+export interface ArenaModuleSpec {
+  key: ArenaModuleKey;
+  name: string;
+  baseCost: number;
+  costMultiplier: number;
+  maxLevel: number;
+  effectSummary: string;
+}
+
+export const ARENA_SEAT_TIERS: number[] = [
+  2_000,   // Nv 1
+  5_000,   // Nv 2
+  10_000,  // Nv 3
+  18_000,  // Nv 4
+  30_000,  // Nv 5
+  45_000,  // Nv 6
+  62_000,  // Nv 7
+  80_000,  // Nv 8
+  102_000, // Nv 9 (passa dos 100k!)
+  120_000, // Nv 10
+  135_000, // Nv 11
+  150_000, // Nv 12
+  168_000, // Nv 13
+  185_000, // Nv 14
+  205_000, // Nv 15
+];
+
+export function getArenaSeatCapacity(seatingLevel: number): number {
+  const lvl = Math.max(1, Math.floor(seatingLevel));
+  if (lvl <= ARENA_SEAT_TIERS.length) {
+    return ARENA_SEAT_TIERS[lvl - 1];
+  }
+  return ARENA_SEAT_TIERS[ARENA_SEAT_TIERS.length - 1] + (lvl - ARENA_SEAT_TIERS.length) * 20_000;
+}
+
+export const ARENA_MODULES_CATALOG: ArenaModuleSpec[] = [
+  {
+    key: 'seating',
+    name: 'Arquibancada & Capacidade',
+    baseCost: 140_000,
+    costMultiplier: 1.52,
+    maxLevel: 15,
+    effectSummary: 'Expande a lotação do estádio de 2.000 até 205.000+ lugares conforme o porte do clube.',
+  },
+  {
+    key: 'stage',
+    name: 'Palco LAN & Telões 360°',
+    baseCost: 120_000,
+    costMultiplier: 1.55,
+    maxLevel: 12,
+    effectSummary: 'Eleva moral em jogos LAN/Playoffs e aumenta a chance de sediar Masters, RMR e Major.',
+  },
+  {
+    key: 'vip',
+    name: 'Camarotes & Área VIP',
+    baseCost: 135_000,
+    costMultiplier: 1.55,
+    maxLevel: 12,
+    effectSummary: '+14% receita de bilheteria e novos Sócios-Torcedores por partida.',
+  },
+  {
+    key: 'merchMall',
+    name: 'Mega-Loja Física Integrada',
+    baseCost: 110_000,
+    costMultiplier: 1.52,
+    maxLevel: 12,
+    effectSummary: '+12% faturamento extra na Loja da Torcida em dias de jogo.',
+  },
+  {
+    key: 'acoustics',
+    name: 'Acústica & Caldeirão da Torcida',
+    baseCost: 125_000,
+    costMultiplier: 1.55,
+    maxLevel: 12,
+    effectSummary: '+0.45% fator casa tático por nível em partidas oficiais e pressão no rival.',
+  },
+];
+
+export interface WorldArenaListing {
+  id: string;
+  name: string;
+  cityId: string;
+  seatingLevel: number;
+  capacity: number;
+  stageLevel: number;
+  vipLevel: number;
+  rentPerSeason: number;
+  buyPrice: number;
+  ownerTeamId: string | null;
+  renterTeamIds: string[];
+}
+
+export interface ClubArenaState {
+  id: string;
+  listingId?: string | null;
+  name: string;
+  cityId: string;
+  mode: ArenaMode;
+  seatingLevel: number;
+  stageLevel: number;
+  vipLevel: number;
+  merchMallLevel: number;
+  acousticsLevel: number;
+  capacity: number;
+  rentPerSeason: number;
+  weeklyUpkeep: number;
+  namingSponsorName?: string | null;
+  namingSponsorCompanyId?: string | null;
+  namingPayoutPerSeason?: number;
+  openForRental?: boolean;
+  hostedEventsCount: number;
+  totalTicketRevenue: number;
+  totalRentalIncome: number;
+  builtAt: number;
+}
+
+// ===================== V10: EMPRESAS / HOLDINGS AUTÔNOMAS =====================
+
+export type CompanyPresidentStyle =
+  | 'Agressivo'
+  | 'Conservador'
+  | 'Caçador de Hype'
+  | 'Formador de Base'
+  | 'Magnata de Arenas';
+
+export const COMPANY_PRESIDENT_STYLE_META: Record<
+  CompanyPresidentStyle,
+  { label: string; summary: string }
+> = {
+  Agressivo: {
+    label: 'Agressivo',
+    summary: 'Investe pesado em clubes de topo e injeta capital em busca de títulos rápidos.',
+  },
+  Conservador: {
+    label: 'Conservador',
+    summary: 'Prioriza patrocínios estáveis, reservas altas e retorno garantido por temporada.',
+  },
+  'Caçador de Hype': {
+    label: 'Caçador de Hype',
+    summary: 'Aposta em times com grande torcida, alta exposição e cidades em boom.',
+  },
+  'Formador de Base': {
+    label: 'Formador de Base',
+    summary: 'Financia clubes em ascensão, divisões inferiores e programas de recuperação de cidades.',
+  },
+  'Magnata de Arenas': {
+    label: 'Magnata de Arenas',
+    summary: 'Foca em Naming Rights de grandes estádios, expansão de arenas e eventos LAN.',
+  },
+};
+
+export interface CompanyInvestmentLogItem {
+  id: string;
+  type: 'sponsor_club' | 'arena_naming' | 'city_relief' | 'tournament_boost' | 'capital_upgrade';
+  targetLabel: string;
+  amount: number;
+  note: string;
+  timestamp: number;
+}
+
+export interface CompanyEntity {
+  id: string;
+  name: string;
+  tag: string;
+  sector: string;
+  hqCityId: string;
+  officeCityIds: string[]; // 3..4 regional offices
+  presidentName: string;
+  presidentStyle: CompanyPresidentStyle;
+  cash: number;
+  level: number; // 1..15 (upgradable with cash)
+  totalInvested: number;
+  totalReturns: number;
+  sponsoredTeamIds: string[];
+  arenaNamingTeamIds: string[];
+  reliefContributions: number;
+  investmentsLog: CompanyInvestmentLogItem[];
+  createdAt: number;
+}
 
 export interface ClubFanStoreState {
   productLevels: Record<FanStoreProductKey, number>; // 0 = locked, 1..5 = active level
@@ -1868,6 +2082,9 @@ export interface WorldSnapshot {
   activeWeaponMeta?: DailyWeaponMeta | null;
   preContractPool?: Player[];
   salesRanking?: FanStoreSalesRankRow[];
+  companies?: CompanyEntity[];
+  arenaListings?: WorldArenaListing[];
+  manualRosterLock?: boolean | null;
   isAdmin?: boolean;
   adminLogs?: AdminActionLog[];
 }

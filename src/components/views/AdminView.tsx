@@ -10,6 +10,12 @@ import {
 import { authFetch } from '../../lib/firebase.ts';
 import { TeamLogo } from '../TeamLogo.tsx';
 import {
+  AdminCareerCoachStorePanel,
+  AdminCompaniesCitiesPanel,
+  AdminCustomPlayerPanel,
+  AdminWorldSuperControls,
+} from './AdminSuperPanels.tsx';
+import {
   ShieldCheck,
   Coins,
   Wrench,
@@ -38,7 +44,7 @@ export const AdminView: React.FC<AdminViewProps> = ({
   onRefresh,
   onOpenMatch,
 }) => {
-  const [subTab, setSubTab] = useState<'funds' | 'roster' | 'events' | 'world'>('funds');
+  const [subTab, setSubTab] = useState<'funds' | 'roster' | 'career' | 'companies' | 'events' | 'world'>('funds');
   const [busy, setBusy] = useState(false);
   const [feedback, setFeedback] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
 
@@ -93,7 +99,7 @@ export const AdminView: React.FC<AdminViewProps> = ({
 
   // Tournament spawner
   const [cupTier, setCupTier] = useState<
-    'Open' | 'Contender' | 'Brawl' | 'Showdown' | 'Premier' | 'Masters' | 'RMR'
+    'Open' | 'Contender' | 'Brawl' | 'Showdown' | 'Premier' | 'Regional' | 'Masters' | 'RMR' | 'Major'
   >('Brawl');
   const [cupStartNow, setCupStartNow] = useState(false);
 
@@ -225,9 +231,11 @@ export const AdminView: React.FC<AdminViewProps> = ({
           {(
             [
               ['funds', 'Fundos & Equipes'],
-              ['roster', 'Jogadores & Setup'],
+              ['roster', 'Jogadores, Custom & 90+'],
+              ['career', 'Carreira, Técnicos & Lojas'],
+              ['companies', 'Empresas & Cidades'],
               ['events', 'Torneios, Partidas & Leilões'],
-              ['world', 'Temporada, Jornal & Auditoria'],
+              ['world', 'Mundo, Meta, Showmatch & Backup'],
             ] as const
           ).map(([key, label]) => (
             <button
@@ -716,7 +724,42 @@ export const AdminView: React.FC<AdminViewProps> = ({
               </table>
             </div>
           </div>
+
+          <AdminCustomPlayerPanel
+            world={world}
+            sortedTeams={sortedTeams}
+            selectedTeam={selectedTeam}
+            selectedTeamPlayers={teamDetail?.players ?? []}
+            busy={busy}
+            runAdmin={runAdmin}
+            onRefresh={onRefresh}
+            setFeedback={setFeedback}
+          />
         </div>
+      )}
+
+      {subTab === 'career' && (
+        <AdminCareerCoachStorePanel
+          world={world}
+          sortedTeams={sortedTeams}
+          selectedTeam={selectedTeam}
+          busy={busy}
+          runAdmin={runAdmin}
+          onRefresh={onRefresh}
+          setFeedback={setFeedback}
+        />
+      )}
+
+      {subTab === 'companies' && (
+        <AdminCompaniesCitiesPanel
+          world={world}
+          sortedTeams={sortedTeams}
+          selectedTeam={selectedTeam}
+          busy={busy}
+          runAdmin={runAdmin}
+          onRefresh={onRefresh}
+          setFeedback={setFeedback}
+        />
       )}
 
       {subTab === 'events' && (
@@ -726,7 +769,7 @@ export const AdminView: React.FC<AdminViewProps> = ({
             <div className="lg:col-span-6 bg-[#121722] border border-slate-800 rounded-lg p-6 space-y-4">
               <h2 className="text-2xl font-display font-bold text-white flex items-center gap-2">
                 <Trophy className="w-5 h-5 text-amber-400" />
-                Abrir Campeonato / RMR Agora
+                Abrir Campeonato / Regional / RMR / Major Agora
               </h2>
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
@@ -741,8 +784,10 @@ export const AdminView: React.FC<AdminViewProps> = ({
                     <option value="Brawl">Brawl (Div 3 · Suíça 8 clubes 2V/2D + Top 4 MD3)</option>
                     <option value="Showdown">Showdown (Div 2 · Suíça 8 clubes 2V/2D + Top 4 MD3)</option>
                     <option value="Premier">Premier (Div 1 · Suíça 8 clubes 2V/2D + Top 4 MD3)</option>
+                    <option value="Regional">Copas Regionais (AM / EU / APAC · 3 torneios simultâneos)</option>
                     <option value="Masters">Masters Elite (Top 16 VRS · Suíça 3V/3D + Playoffs)</option>
                     <option value="RMR">Major RMR Play-In (Suíça 8 clubes 2V/2D · 4 vagas)</option>
+                    <option value="Major">Major Championship (16 clubes · Suíça + Playoffs LAN)</option>
                   </select>
                 </div>
                 <div className="flex items-end">
@@ -954,6 +999,15 @@ export const AdminView: React.FC<AdminViewProps> = ({
 
       {subTab === 'world' && (
         <div className="space-y-6">
+          <AdminWorldSuperControls
+            world={world}
+            sortedTeams={sortedTeams}
+            selectedTeam={selectedTeam}
+            busy={busy}
+            runAdmin={runAdmin}
+            onRefresh={onRefresh}
+            setFeedback={setFeedback}
+          />
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
             {/* Global World Actions */}
             <div className="lg:col-span-5 bg-[#121722] border border-slate-800 rounded-lg p-6 space-y-4">

@@ -495,38 +495,64 @@ export const ClubFinanceHub: React.FC<ClubFinanceHubProps> = ({
             (myTeam.offices ?? []).map((off) => {
               const cSpec = getCityById(off.cityId);
               const cState = (world.cities ?? []).find((c) => c.cityId === off.cityId);
+              const curLv = off.level ?? 1;
+              const isMax = curLv >= 10;
+              const upgradeCost = Math.round(75_000 * Math.pow(1.68, curLv - 1));
               return (
                 <div
                   key={off.cityId}
-                  className="bg-[#0B0E14] border border-emerald-700/40 rounded-lg p-4 flex items-start justify-between gap-3"
+                  className="bg-[#0B0E14] border border-emerald-700/40 rounded-lg p-4 flex flex-col justify-between gap-3"
                 >
-                  <div className="space-y-1">
-                    <div className="text-sm font-semibold text-white">
-                      {cSpec?.name ?? off.cityId} ({cSpec?.countryCode})
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="space-y-1">
+                      <div className="flex items-center gap-2">
+                        <span className="text-sm font-semibold text-white">
+                          {cSpec?.name ?? off.cityId} ({cSpec?.countryCode})
+                        </span>
+                        <span className="text-xs font-mono font-bold text-amber-400 tabular-nums">
+                          Nv.{curLv}/10
+                        </span>
+                      </div>
+                      <div className="text-[11px] font-mono text-slate-400 tabular-nums">
+                        Econ {Math.round(cState?.economyIndex ?? cSpec?.baseEconomy ?? 75)}/100 · Hype {cState?.hypeIndex ?? cSpec?.baseHype ?? 70}
+                      </div>
+                      <div className="text-[11px] font-mono text-emerald-400">
+                        +{12 + (curLv - 1) * 4}% Merch · -{Math.min(20, 8 + curLv)}% Fadiga · Olheiro {cSpec?.countryCode}
+                      </div>
+                      <div className="text-[11px] font-mono text-slate-500 tabular-nums">
+                        Custo: ${off.weeklyUpkeep.toLocaleString('pt-BR')}/temp.
+                      </div>
                     </div>
-                    <div className="text-[11px] font-mono text-slate-400 tabular-nums">
-                      Econ {Math.round(cState?.economyIndex ?? cSpec?.baseEconomy ?? 75)}/100 · Hype {cState?.hypeIndex ?? cSpec?.baseHype ?? 70}
-                    </div>
-                    <div className="text-[11px] font-mono text-emerald-400">
-                      +12% Merch · -8% Fadiga · Olheiro {cSpec?.countryCode}
-                    </div>
-                    <div className="text-[11px] font-mono text-slate-500 tabular-nums">
-                      Custo: ${off.weeklyUpkeep.toLocaleString('pt-BR')}/temp.
-                    </div>
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() =>
+                        executeAndReload(
+                          '/api/club/offices/close',
+                          { cityId: off.cityId },
+                          `Escritório em ${cSpec?.name ?? off.cityId} encerrado.`
+                        )
+                      }
+                      className="text-xs font-mono text-rose-400 hover:text-rose-300 cursor-pointer shrink-0"
+                    >
+                      Fechar
+                    </button>
                   </div>
                   <button
                     type="button"
-                    disabled={busy}
+                    disabled={busy || isMax || myTeam.cash < upgradeCost}
                     onClick={() =>
                       executeAndReload(
-                        '/api/club/offices/close',
+                        '/api/club/office/upgrade',
                         { cityId: off.cityId },
-                        `Escritório em ${cSpec?.name ?? off.cityId} encerrado.`
+                        `Escritório de ${cSpec?.name ?? off.cityId} evoluído para Nv.${curLv + 1}!`
                       )
                     }
-                    className="text-xs font-mono text-rose-400 hover:text-rose-300 cursor-pointer shrink-0"
+                    className="w-full py-1.5 rounded text-xs font-semibold bg-[#1B2332] hover:bg-emerald-500 hover:text-slate-950 disabled:opacity-40 border border-slate-700 text-white transition-colors tabular-nums cursor-pointer"
                   >
-                    Fechar
+                    {isMax
+                      ? 'Escritório Nível Máximo (Nv.10)'
+                      : `Evoluir p/ Nv.${curLv + 1} ($${upgradeCost.toLocaleString('pt-BR')})`}
                   </button>
                 </div>
               );
