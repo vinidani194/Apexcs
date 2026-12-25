@@ -507,6 +507,46 @@ export const MyTeamView: React.FC<MyTeamViewProps> = ({
             </div>
           </div>
 
+          {myTeam.lastTournamentFinance && (() => {
+            const rep = myTeam.lastTournamentFinance;
+            const totalRescue = rep.rescues.reduce((s, r) => s + r.amount, 0);
+            return (
+              <div className="bg-[#121722] border border-slate-800 rounded-lg px-5 py-3 flex flex-wrap items-center justify-between gap-3 text-xs font-mono">
+                <div className="space-y-0.5">
+                  <div className="text-slate-300 font-sans font-semibold">
+                    Último Fechamento ({rep.tournamentName} · {rep.placementLabel})
+                  </div>
+                  <div className="text-[11px] text-slate-400 tabular-nums">
+                    Receitas <span className="text-emerald-400">+${rep.totalIncome.toLocaleString('pt-BR')}</span>
+                    {' · '}Folha & Custos <span className="text-rose-400">-${rep.totalExpenses.toLocaleString('pt-BR')}</span>
+                    {totalRescue > 0 && (
+                      <>
+                        {' · '}Apoio Folha <span className="text-amber-400">+${totalRescue.toLocaleString('pt-BR')}</span>
+                      </>
+                    )}
+                  </div>
+                </div>
+                <div className="flex items-center gap-3">
+                  <span
+                    className={`font-bold tabular-nums ${
+                      rep.netBalance >= 0 ? 'text-emerald-400' : 'text-rose-400'
+                    }`}
+                  >
+                    {rep.netBalance >= 0 ? '+' : '-'}$
+                    {Math.abs(rep.netBalance).toLocaleString('pt-BR')}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setSubTab('finances')}
+                    className="px-2.5 py-1 bg-[#1B2332] hover:bg-amber-500 hover:text-slate-950 border border-slate-700 text-slate-200 text-[11px] font-semibold rounded transition-colors cursor-pointer"
+                  >
+                    Ver Extrato
+                  </button>
+                </div>
+              </div>
+            );
+          })()}
+
           <div className="bg-[#121722] border border-slate-800 rounded-lg overflow-hidden">
             <div className="px-5 py-3.5 border-b border-slate-800 flex flex-wrap items-center justify-between gap-3">
               <div>
@@ -574,7 +614,7 @@ export const MyTeamView: React.FC<MyTeamViewProps> = ({
                     <th className="py-2.5 px-3 text-right">Setup</th>
                     <th className="py-2.5 px-3 text-right">Moral / Fadiga</th>
                     <th className="py-2.5 px-3 text-right">Passe / Multa</th>
-                    <th className="py-2.5 px-3 text-right">Salário/sem</th>
+                    <th className="py-2.5 px-3 text-right">Salário/camp</th>
                     <th className="py-2.5 px-4 text-right">Status & Rotação</th>
                   </tr>
                 </thead>
@@ -589,6 +629,15 @@ export const MyTeamView: React.FC<MyTeamViewProps> = ({
                       .map((id) => PLAYER_PERKS_CATALOG[id]?.shortLabel)
                       .filter(Boolean);
                     const buyoutVal = p.buyoutClause ?? Math.round(p.marketValue * 1.75);
+                    const isShielded = Boolean(
+                      p.teamId && p.protectedTeamId && p.protectedTeamId === p.teamId && !p.listedForTransfer
+                    );
+                    const agentPayShare =
+                      (p.agentSalarySharePct ?? 0) > 0 && (p.agentSalaryTournamentsLeft ?? 0) > 0
+                        ? p.agentSalarySharePct ?? 0
+                        : 0;
+                    const effectiveSalary =
+                      agentPayShare > 0 ? Math.round(p.salary * (1 - agentPayShare / 100)) : p.salary;
                     const fmtShortUsd = (v: number) =>
                       v >= 1_000_000 ? `$${(v / 1_000_000).toFixed(2)}M` : `$${Math.round(v / 1000)}k`;
                     return (
@@ -603,9 +652,25 @@ export const MyTeamView: React.FC<MyTeamViewProps> = ({
                             <span className={p.isStarter ? 'text-[11px] font-mono text-amber-400' : 'text-[11px] font-mono text-slate-400'}>
                               {p.isStarter ? '· TITULAR' : '· RESERVA'}
                             </span>
+                            {isShielded && (
+                              <span
+                                title="Contratado via Leilão/Agente Livre — blindado contra sondagens, multas e pré-contratos enquanto você não colocá-lo à venda."
+                                className="text-[11px] font-mono text-cyan-400 font-semibold ml-1.5"
+                              >
+                                · BLINDADO ({p.acquisitionSource === 'auction' ? 'LEILÃO' : 'FA'})
+                              </span>
+                            )}
                             {p.isWonderkid && (
                               <span className="text-[11px] font-mono text-emerald-400 font-semibold ml-1.5">
                                 · JOIA DA BASE
+                              </span>
+                            )}
+                            {!p.isWonderkid && p.homegrownClubId === myTeam.id && (
+                              <span
+                                title="Formado na sua Base — 15% garantidos em vendas futuras entre outros clubes."
+                                className="text-[11px] font-mono text-emerald-400/90 font-normal ml-1.5"
+                              >
+                                · BASE 15%
                               </span>
                             )}
                             {p.isStandIn && (
@@ -632,6 +697,11 @@ export const MyTeamView: React.FC<MyTeamViewProps> = ({
                           <div className="text-[11px] text-slate-500">
                             {p.realName} · {p.age} anos · {p.potential}★
                             {p.personality ? ` · ${p.personality}` : ''}
+                            {(p.agentEquityPct ?? 0) > 0 && (
+                              <span className="text-amber-400/90 ml-1">
+                                · Agente detém {p.agentEquityPct}% passe
+                              </span>
+                            )}
                           </div>
                         </td>
                         <td className="py-3 px-3 text-slate-300">{p.role}</td>
@@ -651,7 +721,15 @@ export const MyTeamView: React.FC<MyTeamViewProps> = ({
                           </span>
                         </td>
                         <td className="py-3 px-3 text-right text-slate-300 tabular-nums">
-                          ${p.salary.toLocaleString('pt-BR')}
+                          <div>${effectiveSalary.toLocaleString('pt-BR')}</div>
+                          {agentPayShare > 0 && (
+                            <div
+                              title={`${p.agentSalarySponsorName ?? 'Agente Parceiro'} arca com ${agentPayShare}% do salário por mais ${p.agentSalaryTournamentsLeft} campeonato(s).`}
+                              className="text-[10px] text-emerald-400"
+                            >
+                              -{agentPayShare}% Agente ({p.agentSalaryTournamentsLeft}C)
+                            </div>
+                          )}
                         </td>
                         <td className="py-3 px-4 text-right">
                           <div className="flex items-center justify-end gap-2">

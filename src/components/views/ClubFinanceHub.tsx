@@ -253,10 +253,170 @@ export const ClubFinanceHub: React.FC<ClubFinanceHubProps> = ({
             ${(hub?.solidarityFundPool ?? world.solidarityFundPool ?? 0).toLocaleString('pt-BR')}
           </div>
           <div className="text-[11px] font-mono text-slate-400 tabular-nums">
-            Folha <strong className={weeklyWages > luxuryThreshold ? 'text-rose-400' : 'text-emerald-400'}>${weeklyWages.toLocaleString('pt-BR')}</strong> / ${luxuryThreshold.toLocaleString('pt-BR')}
+            Folha/camp <strong className={weeklyWages > luxuryThreshold ? 'text-rose-400' : 'text-emerald-400'}>${weeklyWages.toLocaleString('pt-BR')}</strong> / ${luxuryThreshold.toLocaleString('pt-BR')}
           </div>
         </div>
       </div>
+
+      {/* SECTION 0: Post-Tournament Financial Statement (Salários & Receitas por Campeonato) */}
+      {myTeam.lastTournamentFinance && (() => {
+        const rep = myTeam.lastTournamentFinance;
+        const totalRescue = rep.rescues.reduce((s, r) => s + r.amount, 0);
+        return (
+          <div className="bg-[#121722] border border-slate-800 rounded-lg p-6 space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <h2 className="text-2xl font-display font-bold text-white flex items-center gap-2">
+                  <Coins className="w-5 h-5 text-emerald-400" />
+                  Extrato Pós-Campeonato · {rep.tournamentName}
+                </h2>
+                <p className="text-xs text-slate-400 mt-1">
+                  Fechamento automático ao término do torneio ({rep.placementLabel} · {rep.tier}). Salários descontados por campeonato com receitas de prêmio, estádio, loja e patrocínios.
+                </p>
+              </div>
+              <div className="text-right font-mono">
+                <div className="text-[10px] text-slate-500">RESULTADO LÍQUIDO</div>
+                <div
+                  className={`text-xl font-bold tabular-nums ${
+                    rep.netBalance >= 0 ? 'text-emerald-400' : 'text-rose-400'
+                  }`}
+                >
+                  {rep.netBalance >= 0 ? '+' : '-'}$
+                  {Math.abs(rep.netBalance).toLocaleString('pt-BR')}
+                </div>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4 text-xs font-mono">
+              <div className="bg-[#0B0E14] border border-emerald-900/40 rounded-lg p-4 space-y-2">
+                <div className="text-[11px] text-emerald-400 font-semibold flex items-center justify-between">
+                  <span>RECEITAS DO TORNEIO</span>
+                  <span className="tabular-nums">
+                    +${rep.totalIncome.toLocaleString('pt-BR')}
+                  </span>
+                </div>
+                <div className="flex justify-between text-slate-300">
+                  <span>Premiação ({rep.placementLabel})</span>
+                  <span className="tabular-nums text-emerald-400">
+                    +${rep.prizeIncome.toLocaleString('pt-BR')}
+                  </span>
+                </div>
+                <div className="flex justify-between text-slate-300">
+                  <span>Bilheteria do Estádio</span>
+                  <span className="tabular-nums text-emerald-400">
+                    +${rep.arenaBoxOfficeIncome.toLocaleString('pt-BR')}
+                  </span>
+                </div>
+                {rep.arenaPlayoffHostBonus > 0 && (
+                  <div className="flex justify-between text-slate-300">
+                    <span>Bônus Sede de Playoffs / Final</span>
+                    <span className="tabular-nums text-amber-400">
+                      +${rep.arenaPlayoffHostBonus.toLocaleString('pt-BR')}
+                    </span>
+                  </div>
+                )}
+                <div className="flex justify-between text-slate-300">
+                  <span>Loja Oficial da Torcida</span>
+                  <span className="tabular-nums text-emerald-400">
+                    +${rep.fanStoreIncome.toLocaleString('pt-BR')}
+                  </span>
+                </div>
+                <div className="flex justify-between text-slate-300">
+                  <span>Cota de Patrocínios</span>
+                  <span className="tabular-nums text-emerald-400">
+                    +${rep.sponsorIncome.toLocaleString('pt-BR')}
+                  </span>
+                </div>
+              </div>
+
+              <div className="bg-[#0B0E14] border border-rose-900/40 rounded-lg p-4 space-y-2">
+                <div className="text-[11px] text-rose-400 font-semibold flex items-center justify-between">
+                  <span>FOLHA & DESPESAS DO TORNEIO</span>
+                  <span className="tabular-nums">
+                    -${rep.totalExpenses.toLocaleString('pt-BR')}
+                  </span>
+                </div>
+                <div className="flex justify-between text-slate-300">
+                  <span>Folha Salarial do Elenco (líquida)</span>
+                  <span className="tabular-nums text-rose-400">
+                    -${rep.netPayrollPaid.toLocaleString('pt-BR')}
+                  </span>
+                </div>
+                {rep.agentSalaryRelief > 0 && (
+                  <div className="flex justify-between text-emerald-400">
+                    <span>Alívio pago por Agentes Parceiros</span>
+                    <span className="tabular-nums">
+                      -${rep.agentSalaryRelief.toLocaleString('pt-BR')} economizados
+                    </span>
+                  </div>
+                )}
+                <div className="flex justify-between text-slate-300">
+                  <span>Salário do Técnico</span>
+                  <span className="tabular-nums text-rose-400">
+                    -${rep.coachSalaryPaid.toLocaleString('pt-BR')}
+                  </span>
+                </div>
+                <div className="flex justify-between text-slate-300">
+                  <span>
+                    Manutenção QG/Arena{' '}
+                    {rep.cityCrisisMultiplier > 1.01
+                      ? `(Crise ${rep.cityCrisisMultiplier.toFixed(2)}x)`
+                      : ''}
+                  </span>
+                  <span className="tabular-nums text-rose-400">
+                    -${rep.upkeepPaid.toLocaleString('pt-BR')}
+                  </span>
+                </div>
+              </div>
+            </div>
+
+            {rep.rescues.length > 0 && (
+              <div className="bg-amber-950/20 border border-amber-600/40 rounded-lg p-4 space-y-2">
+                <div className="text-[11px] font-mono text-amber-400 font-semibold">
+                  PACOTE DE APOIO NA FOLHA (+${totalRescue.toLocaleString('pt-BR')} · Moral e Blindagem preservadas)
+                </div>
+                <div className="space-y-1.5 text-xs text-slate-200">
+                  {rep.rescues.map((r, idx) => (
+                    <div key={`${r.source}_${idx}`} className="flex flex-wrap items-center justify-between gap-2">
+                      <span>
+                        <strong className="text-amber-300">{r.actorName}</strong>: {r.detail}
+                      </span>
+                      <span className="font-mono text-emerald-400 font-semibold tabular-nums">
+                        +${r.amount.toLocaleString('pt-BR')}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {(myTeam.recentTournamentFinances?.length ?? 0) > 1 && (
+              <div className="pt-2 border-t border-slate-800/70">
+                <div className="text-[11px] font-mono text-slate-500 mb-2">HISTÓRICO RECENTE DE FECHAMENTOS</div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2 text-[11px] font-mono">
+                  {(myTeam.recentTournamentFinances ?? []).slice(1, 4).map((hist) => (
+                    <div
+                      key={hist.tournamentId}
+                      className="bg-[#0B0E14] border border-slate-800 rounded px-3 py-2 flex items-center justify-between gap-2"
+                    >
+                      <span className="truncate text-slate-300">
+                        {hist.placementLabel} · {hist.tournamentName}
+                      </span>
+                      <span
+                        className={`tabular-nums shrink-0 font-semibold ${
+                          hist.netBalance >= 0 ? 'text-emerald-400' : 'text-rose-400'
+                        }`}
+                      >
+                        {hist.netBalance >= 0 ? '+' : '-'}${Math.abs(hist.netBalance).toLocaleString('pt-BR')}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+          </div>
+        );
+      })()}
 
       {/* SECTION 1: 4-Slot Multi-Sponsor Portfolio */}
       <div className="bg-[#121722] border border-slate-800 rounded-lg p-6 space-y-5">

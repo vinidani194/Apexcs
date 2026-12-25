@@ -662,7 +662,7 @@ export const MarketView: React.FC<MarketViewProps> = ({
                     </div>
 
                     <div className="text-xs font-mono flex items-center justify-between text-slate-400">
-                      <span>Salário: ${p.salary.toLocaleString('pt-BR')}/sem</span>
+                      <span>Salário: ${p.salary.toLocaleString('pt-BR')}/camp</span>
                       <span>{gearScore} periféricos Pro</span>
                     </div>
                   </div>
@@ -1064,6 +1064,9 @@ export const MarketView: React.FC<MarketViewProps> = ({
                       scoutPlayers.map((p) => {
                         const club = p.teamId ? teamsMap[p.teamId] : null;
                         const buyout = p.buyoutClause ?? Math.round(p.marketValue * 2.2);
+                        const isShielded = Boolean(
+                          p.teamId && p.protectedTeamId && p.protectedTeamId === p.teamId && !p.listedForTransfer
+                        );
                         return (
                           <tr
                             key={p.id}
@@ -1073,6 +1076,14 @@ export const MarketView: React.FC<MarketViewProps> = ({
                             <td className="py-2.5 px-4 font-sans">
                               <div className="font-semibold text-white">
                                 {p.nickname}
+                                {isShielded && (
+                                  <span
+                                    title="Contratado via Leilão/Agente Livre — protegido contra compras e sondagens enquanto o clube não o listar à venda."
+                                    className="ml-2 text-[11px] font-mono font-semibold text-cyan-400"
+                                  >
+                                    · BLINDADO ({p.acquisitionSource === 'auction' ? 'LEILÃO' : 'FA'})
+                                  </span>
+                                )}
                                 {p.isWonderkid && (
                                   <span className="ml-2 text-[11px] font-mono font-semibold text-emerald-400">
                                     · JOIA 5★
@@ -1122,16 +1133,25 @@ export const MarketView: React.FC<MarketViewProps> = ({
                               ${buyout.toLocaleString('pt-BR')}
                             </td>
                             <td className="py-2.5 px-4 text-right">
-                              <button
-                                type="button"
-                                onClick={(e) => {
-                                  e.stopPropagation();
-                                  setSelected(p);
-                                }}
-                                className="px-2.5 py-1 bg-[#1B2332] hover:bg-amber-500 hover:text-slate-950 border border-slate-700 text-slate-100 text-[11px] font-semibold rounded whitespace-nowrap cursor-pointer"
-                              >
-                                Sondar
-                              </button>
+                              {isShielded ? (
+                                <span
+                                  title="Jogador blindado (Leilão/Agente Livre) — não disponível para sondagem ou multa."
+                                  className="px-2.5 py-1 bg-cyan-950/40 border border-cyan-700/50 text-cyan-300 text-[11px] font-semibold rounded whitespace-nowrap inline-block"
+                                >
+                                  Blindado
+                                </span>
+                              ) : (
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    setSelected(p);
+                                  }}
+                                  className="px-2.5 py-1 bg-[#1B2332] hover:bg-amber-500 hover:text-slate-950 border border-slate-700 text-slate-100 text-[11px] font-semibold rounded whitespace-nowrap cursor-pointer"
+                                >
+                                  Sondar
+                                </button>
+                              )}
                             </td>
                           </tr>
                         );
@@ -1185,7 +1205,7 @@ export const MarketView: React.FC<MarketViewProps> = ({
                     <th className="py-3 px-3 text-right">Idade</th>
                     <th className="py-3 px-3 text-right">OVR</th>
                     <th className="py-3 px-3 text-right">Potencial</th>
-                    <th className="py-3 px-3 text-right">Salário/sem</th>
+                    <th className="py-3 px-3 text-right">Salário/camp</th>
                     <th className="py-3 px-4 text-right">{tab === 'loans' ? 'Taxa Empréstimo' : 'Passe'}</th>
                   </tr>
                 </thead>
@@ -1194,6 +1214,9 @@ export const MarketView: React.FC<MarketViewProps> = ({
                     const originTeam = p.teamId ? teamsMap[p.teamId] : null;
                     const loanFee = Math.max(8000, Math.round(p.marketValue * 0.12));
                     const price = tab === 'loans' ? loanFee : p.teamId ? p.askingPrice : p.marketValue;
+                    const isShielded = Boolean(
+                      p.teamId && p.protectedTeamId && p.protectedTeamId === p.teamId && !p.listedForTransfer
+                    );
                     return (
                       <tr
                         key={p.id}
@@ -1203,6 +1226,14 @@ export const MarketView: React.FC<MarketViewProps> = ({
                         <td className="py-2.5 px-4 font-sans">
                           <div className="font-semibold text-white">
                             {p.nickname}
+                            {isShielded && (
+                              <span
+                                title="Contratado via Leilão/Agente Livre — blindado contra compra/pré-contrato enquanto não listado."
+                                className="ml-2 text-[11px] font-mono font-semibold text-cyan-400"
+                              >
+                                · BLINDADO ({p.acquisitionSource === 'auction' ? 'LEILÃO' : 'FA'})
+                              </span>
+                            )}
                             {p.isWonderkid && (
                               <span className="ml-2 text-[11px] font-mono font-semibold text-emerald-400">
                                 · JOIA 5★
@@ -1253,6 +1284,13 @@ export const MarketView: React.FC<MarketViewProps> = ({
                               {p.preContractTeamId ? (
                                 <span className="text-[11px] text-amber-400 font-semibold">
                                   Acertado → [{p.preContractTeamTag ?? 'CLUBE'}]
+                                </span>
+                              ) : isShielded ? (
+                                <span
+                                  title="Blindado (Leilão/Agente Livre) — não pode assinar pré-contrato com rivais."
+                                  className="px-2.5 py-1 bg-cyan-950/40 border border-cyan-700/50 text-cyan-300 text-[11px] font-semibold rounded whitespace-nowrap"
+                                >
+                                  Blindado
                                 </span>
                               ) : (
                                 <>
@@ -1307,7 +1345,8 @@ export const MarketView: React.FC<MarketViewProps> = ({
             world.myTeamId &&
               selected.teamId &&
               selected.teamId !== world.myTeamId &&
-              !world.rosterLockActive
+              !world.rosterLockActive &&
+              !(selected.protectedTeamId && selected.protectedTeamId === selected.teamId && !selected.listedForTransfer)
           )}
           onBuy={handleBuy}
           onOfferSent={() => {

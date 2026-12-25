@@ -95,10 +95,18 @@ export const PlayerModal: React.FC<PlayerModalProps> = ({
   );
   const [offerBusy, setOfferBusy] = useState(false);
 
+  const isShielded = Boolean(
+    player.teamId &&
+      player.protectedTeamId &&
+      player.protectedTeamId === player.teamId &&
+      !player.listedForTransfer
+  );
+
   const showInquiryPanel =
-    canInquire !== undefined
+    !isShielded &&
+    (canInquire !== undefined
       ? canInquire && !isMyPlayer && Boolean(player.teamId) && !player.isStandIn && !player.loanedFromTeamId
-      : !isMyPlayer && Boolean(player.teamId) && !player.isStandIn && !player.loanedFromTeamId;
+      : !isMyPlayer && Boolean(player.teamId) && !player.isStandIn && !player.loanedFromTeamId);
 
   const avgRating =
     player.recentRatings.length > 0
@@ -443,9 +451,20 @@ export const PlayerModal: React.FC<PlayerModalProps> = ({
                 </div>
               )}
 
+              {isShielded && (
+                <div className="bg-cyan-950/30 border border-cyan-700/50 rounded-lg px-3.5 py-2.5 text-xs text-cyan-200">
+                  <strong className="text-cyan-300 font-mono">
+                    BLINDADO ({player.acquisitionSource === 'auction' ? 'LEILÃO' : 'AGENTE LIVRE'}):
+                  </strong>{' '}
+                  {isMyPlayer
+                    ? 'Protegido contra sondagens, multas e pré-contratos de outros clubes enquanto você não colocá-lo à venda.'
+                    : 'Este atleta foi contratado via Leilão/Agente Livre e não pode ser comprado, sondado ou assinar pré-contrato enquanto o clube não o listar à venda.'}
+                </div>
+              )}
+
               {/* Action buttons */}
               <div className="flex flex-wrap gap-2 pt-1">
-                {canBuy && onBuy && (
+                {canBuy && onBuy && !isShielded && (
                   <button
                     disabled={actionBusy}
                     onClick={() => runModalAction(() => onBuy(player.id))}
@@ -454,7 +473,7 @@ export const PlayerModal: React.FC<PlayerModalProps> = ({
                     Contratar (${(player.teamId ? player.askingPrice : player.marketValue).toLocaleString('pt-BR')})
                   </button>
                 )}
-                {!isMyPlayer && canBuyout && onBuyout && player.teamId && (
+                {!isMyPlayer && canBuyout && onBuyout && player.teamId && !isShielded && (
                   <button
                     disabled={actionBusy}
                     onClick={() =>

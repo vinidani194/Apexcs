@@ -348,6 +348,15 @@ export interface Player {
   preContractSignedAt?: number;
   preContractSalary?: number;
   preContractSigningBonus?: number;
+  // Blindagem de recém-contratado (Leilão / Agente Livre) & Direitos de Formação / Agente Co-pagador
+  acquisitionSource?: 'auction' | 'free_agent' | 'transfer' | 'academy' | 'pre_contract' | 'seed';
+  protectedTeamId?: string | null;
+  homegrownClubId?: string | null;
+  homegrownClubTag?: string | null;
+  agentSalarySharePct?: number; // % of salary co-paid by an agent partner (e.g., 40)
+  agentSalarySponsorName?: string | null;
+  agentSalaryTournamentsLeft?: number;
+  agentEquityPct?: number; // % of future transfer fee owed to agent in exchange for salary help
   careerStats: {
     mapsPlayed: number;
     kills: number;
@@ -722,6 +731,36 @@ export interface TeamTournamentRecord {
   finishedAt: number;
 }
 
+export interface TournamentFinancialRescue {
+  source: 'agent' | 'company' | 'president';
+  actorName: string;
+  amount: number;
+  detail: string;
+}
+
+export interface TournamentFinancialReport {
+  tournamentId: string;
+  tournamentName: string;
+  tier: TournamentTier;
+  placementLabel: string;
+  finishedAt: number;
+  prizeIncome: number;
+  arenaBoxOfficeIncome: number;
+  arenaPlayoffHostBonus: number;
+  fanStoreIncome: number;
+  sponsorIncome: number;
+  totalIncome: number;
+  grossPayroll: number;
+  agentSalaryRelief: number;
+  netPayrollPaid: number;
+  coachSalaryPaid: number;
+  upkeepPaid: number;
+  cityCrisisMultiplier: number;
+  totalExpenses: number;
+  netBalance: number;
+  rescues: TournamentFinancialRescue[];
+}
+
 export type JerseyPattern = 'classic' | 'stripes' | 'chevron' | 'diagonal' | 'split' | 'gradient';
 
 export interface TeamJersey {
@@ -853,6 +892,8 @@ export interface Team {
   coachSpecialty?: CoachSpecialty | null;
   fanStore?: ClubFanStoreState;
   arena?: ClubArenaState | null;
+  lastTournamentFinance?: TournamentFinancialReport | null;
+  recentTournamentFinances?: TournamentFinancialReport[];
 }
 
 export type ManagerStyleBonus =
