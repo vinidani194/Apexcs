@@ -645,7 +645,11 @@ export const MyTeamView: React.FC<MyTeamViewProps> = ({
                     const effectiveSalary =
                       agentPayShare > 0 ? Math.round(p.salary * (1 - agentPayShare / 100)) : p.salary;
                     const fmtShortUsd = (v: number) =>
-                      v >= 1_000_000 ? `$${(v / 1_000_000).toFixed(2)}M` : `$${Math.round(v / 1000)}k`;
+                      v >= 1_000_000_000
+                        ? `$${(v / 1_000_000_000).toFixed(2)}B`
+                        : v >= 1_000_000
+                        ? `$${(v / 1_000_000).toFixed(2)}M`
+                        : `$${Math.round(v / 1000)}k`;
                     return (
                       <tr
                         key={p.id}
@@ -2368,10 +2372,10 @@ export const MyTeamView: React.FC<MyTeamViewProps> = ({
           player={selectedPlayer}
           team={myTeam}
           isMyPlayer
-          onRenewContract={async (pid, tier) => {
+          onRenewContract={async (pid, tier, buyoutClause) => {
             await runAction(
               '/api/team/player/renew',
-              { playerId: pid, tier },
+              { playerId: pid, tier, buyoutClause },
               'Contrato renovado e multa rescisória atualizada!',
               true
             );

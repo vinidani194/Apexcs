@@ -335,7 +335,8 @@ export interface Player {
   personality?: PlayerPersonality;
   perks?: PlayerPerkId[];
   contractSeasonsLeft?: number; // 1..4 seasons remaining
-  buyoutClause?: number; // USD buyout fee to sign directly from current club
+  buyoutClause?: number; // USD buyout fee to sign directly from current club (up to $1B)
+  customBuyoutLocked?: boolean; // Preserves custom ADM/club buyout clause without overwriting on valuation refresh
   loanAvailable?: boolean; // Available on the Loan Market
   loanedFromTeamId?: string | null; // Parent club if currently loaned out
   loanFeePaid?: number; // Flat fee paid for the season loan

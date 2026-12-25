@@ -35,7 +35,11 @@ interface PlayerModalProps {
   canInquire?: boolean;
   onBuy?: (playerId: string) => void;
   onBuyout?: (playerId: string) => Promise<void> | void;
-  onRenewContract?: (playerId: string, tier: 'standard' | 'protected' | 'armored') => Promise<void> | void;
+  onRenewContract?: (
+    playerId: string,
+    tier: 'standard' | 'protected' | 'armored',
+    buyoutClause?: number
+  ) => Promise<void> | void;
   onToggleStarter?: (playerId: string) => void;
   onSell?: (playerId: string) => void;
   onBuyGear?: (playerId: string, specId: string) => Promise<void> | void;
@@ -94,6 +98,17 @@ export const PlayerModal: React.FC<PlayerModalProps> = ({
     Math.round((player.buyoutClause ?? Math.round(player.marketValue * 2.2)) * 0.8 / 1000) * 1000
   );
   const [offerBusy, setOfferBusy] = useState(false);
+  const [customBuyout, setCustomBuyout] = useState<number>(0);
+
+  const fmtBuyoutShort = (v: number) => {
+    if (v <= 0) return 'Padrão do plano';
+    if (v >= 1_000_000_000) return `$${(v / 1_000_000_000).toFixed(2)}B`;
+    if (v >= 1_000_000) {
+      const m = v / 1_000_000;
+      return `$${Number.isInteger(m) ? m.toFixed(0) : m.toFixed(1)}M`;
+    }
+    return `$${Math.round(v / 1_000)}k`;
+  };
 
   const isShielded = Boolean(
     player.teamId &&
@@ -521,6 +536,79 @@ export const PlayerModal: React.FC<PlayerModalProps> = ({
                   Atual: {player.contractSeasonsLeft ?? 2} temp. · Multa ${(player.buyoutClause ?? Math.round(player.marketValue * 2.2)).toLocaleString('pt-BR')}
                 </span>
               </div>
+              <div className="bg-[#121722] border border-slate-800 rounded p-3 space-y-2 text-xs">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-slate-300 font-semibold">
+                    Escolher Multa Rescisória na Renovação (até $1B)
+                  </span>
+                  <span className="font-mono font-bold text-amber-300 tabular-nums">
+                    {customBuyout > 0
+                      ? `${fmtBuyoutShort(customBuyout)} ($${customBuyout.toLocaleString('pt-BR')})`
+                      : 'Padrão do plano escolhido'}
+                  </span>
+                </div>
+                <input
+                  type="range"
+                  min={0}
+                  max={1_000_000_000}
+                  step={5_000_000}
+                  value={customBuyout}
+                  onChange={(e) => setCustomBuyout(Number(e.target.value) || 0)}
+                  className="w-full accent-amber-400 cursor-pointer"
+                />
+                <div className="flex justify-between text-[10px] font-mono text-slate-500">
+                  <span>Plano</span>
+                  <span>$250M</span>
+                  <span>$500M</span>
+                  <span>$750M</span>
+                  <span>$1B</span>
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <input
+                    type="number"
+                    min={0}
+                    max={1_000_000_000}
+                    step={1_000_000}
+                    value={customBuyout || ''}
+                    onChange={(e) => {
+                      const raw = e.target.value;
+                      if (!raw) {
+                        setCustomBuyout(0);
+                        return;
+                      }
+                      setCustomBuyout(
+                        Math.max(0, Math.min(1_000_000_000, Math.round(Number(raw) || 0)))
+                      );
+                    }}
+                    placeholder="0 = usar padrão do plano (até 1.000.000.000)"
+                    className="flex-1 min-w-[160px] bg-[#0B0E14] border border-slate-700 rounded px-2.5 py-1 text-white font-mono tabular-nums"
+                  />
+                  <div className="flex flex-wrap gap-1">
+                    {[
+                      { label: 'Plano', amount: 0 },
+                      { label: '$500M', amount: 500_000_000 },
+                      { label: '$750M', amount: 750_000_000 },
+                      { label: '$1B', amount: 1_000_000_000 },
+                    ].map((preset) => (
+                      <button
+                        key={preset.label}
+                        type="button"
+                        onClick={() => setCustomBuyout(preset.amount)}
+                        className={`px-2 py-1 rounded border text-[11px] font-mono font-semibold cursor-pointer ${
+                          customBuyout === preset.amount
+                            ? 'bg-amber-500/20 border-amber-500/60 text-amber-300'
+                            : 'bg-[#0B0E14] border-slate-700 text-slate-300 hover:text-white'
+                        }`}
+                      >
+                        {preset.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+                <p className="text-[11px] text-slate-400">
+                  A multa personalizada protege o atleta sem alterar o preço de mercado nem o salário.
+                </p>
+              </div>
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                 {(
                   [
@@ -562,7 +650,12 @@ export const PlayerModal: React.FC<PlayerModalProps> = ({
                         disabled={actionBusy}
                         onClick={() =>
                           runModalAction(
-                            () => onRenewContract(player.id, opt.tier),
+                            () =>
+                              onRenewContract(
+                                player.id,
+                                opt.tier,
+                                customBuyout > 0 ? customBuyout : undefined
+                              ),
                             `Contrato de ${player.nickname} renovado (${opt.label})!`
                           )
                         }

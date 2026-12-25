@@ -1,4 +1,4 @@
-import React, { useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   COACH_SPECIALTY_META,
   COMPANY_PRESIDENT_STYLE_META,
@@ -64,6 +64,109 @@ const GLOBAL_EVENTS: { id: GlobalCircuitEventId; label: string }[] = [
   { id: 'event_hardware_expo', label: 'Expo Hardware (-15% Gear)' },
 ];
 
+const MAX_BUYOUT_USD = 1_000_000_000;
+
+function formatBuyoutShort(val: number): string {
+  if (!Number.isFinite(val) || val <= 0) return 'Automática';
+  if (val >= 1_000_000_000) return `$${(val / 1_000_000_000).toFixed(2)}B`;
+  if (val >= 1_000_000) {
+    const m = val / 1_000_000;
+    return `$${Number.isInteger(m) ? m.toFixed(0) : m.toFixed(1)}M`;
+  }
+  if (val >= 1_000) return `$${Math.round(val / 1_000)}k`;
+  return `$${Math.round(val)}`;
+}
+
+const BuyoutSliderControl: React.FC<{
+  label: string;
+  value: string;
+  onChange: (next: string) => void;
+  hint?: string;
+}> = ({ label, value, onChange, hint }) => {
+  const numeric = Math.max(0, Math.min(MAX_BUYOUT_USD, Math.round(Number(value) || 0)));
+  const presets: { label: string; amount: number }[] = [
+    { label: 'Auto', amount: 0 },
+    { label: '$500M', amount: 500_000_000 },
+    { label: '$650M', amount: 650_000_000 },
+    { label: '$800M', amount: 800_000_000 },
+    { label: '$1B', amount: 1_000_000_000 },
+  ];
+
+  return (
+    <div className="bg-[#0B0E14] border border-slate-800 rounded-md p-3 space-y-2 text-xs">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <span className="text-slate-300 font-semibold">{label}</span>
+        <span className="font-mono font-bold text-amber-300 tabular-nums">
+          {numeric > 0
+            ? `${formatBuyoutShort(numeric)} ($${numeric.toLocaleString('pt-BR')})`
+            : 'Automática (padrão do OVR)'}
+        </span>
+      </div>
+      <div className="space-y-1">
+        <input
+          type="range"
+          min={0}
+          max={MAX_BUYOUT_USD}
+          step={5_000_000}
+          value={numeric}
+          onChange={(e) => onChange(e.target.value)}
+          className="w-full accent-amber-400 cursor-pointer"
+        />
+        <div className="flex justify-between text-[10px] font-mono text-slate-500">
+          <span>Auto</span>
+          <span>$250M</span>
+          <span>$500M</span>
+          <span>$750M</span>
+          <span>$1B</span>
+        </div>
+      </div>
+      <div className="flex flex-wrap items-center gap-2">
+        <input
+          type="number"
+          min={0}
+          max={MAX_BUYOUT_USD}
+          step={1_000_000}
+          value={value}
+          onChange={(e) => {
+            const raw = e.target.value;
+            if (raw === '') {
+              onChange('');
+              return;
+            }
+            const parsed = Math.max(0, Math.min(MAX_BUYOUT_USD, Math.round(Number(raw) || 0)));
+            onChange(String(parsed));
+          }}
+          placeholder="0 = Automática (até 1.000.000.000)"
+          className="flex-1 min-w-[170px] bg-[#121722] border border-slate-700 rounded px-2.5 py-1 text-white font-mono tabular-nums"
+        />
+        <div className="flex flex-wrap gap-1">
+          {presets.map((p) => {
+            const active = numeric === p.amount;
+            return (
+              <button
+                key={p.label}
+                type="button"
+                onClick={() => onChange(String(p.amount))}
+                className={`px-2 py-1 rounded border text-[11px] font-mono font-semibold cursor-pointer ${
+                  active
+                    ? 'bg-amber-500/20 border-amber-500/60 text-amber-300'
+                    : 'bg-[#121722] border-slate-700 text-slate-300 hover:border-slate-500 hover:text-white'
+                }`}
+              >
+                {p.label}
+              </button>
+            );
+          })}
+        </div>
+      </div>
+      <p className="text-[11px] text-slate-400">
+        {hint ??
+          'Define apenas a multa rescisória (até $1B) — não altera preço de mercado, lance inicial nem salário.'}
+      </p>
+    </div>
+  );
+};
+
 interface CommonProps {
   world: WorldSnapshot;
   sortedTeams: Team[];
@@ -77,6 +180,8 @@ interface CommonProps {
 export const AdminCustomPlayerPanel: React.FC<
   CommonProps & { selectedTeamPlayers: Player[] }
 > = ({ sortedTeams, selectedTeam, selectedTeamPlayers, busy, runAdmin, setFeedback }) => {
+  const [pack90Buyout, setPack90Buyout] = useState('550000000');
+
   const [nickname, setNickname] = useState('');
   const [realName, setRealName] = useState('');
   const [nationality, setNationality] = useState('BR');
@@ -94,6 +199,7 @@ export const AdminCustomPlayerPanel: React.FC<
   const [destTeamId, setDestTeamId] = useState(selectedTeam?.id ?? sortedTeams[0]?.id ?? '');
   const [startBid, setStartBid] = useState('150000');
   const [durationMin, setDurationMin] = useState('15');
+  const [customBuyout, setCustomBuyout] = useState('550000000');
   const [rolling, setRolling] = useState(false);
 
   // Existing player perks/contract quick editor
@@ -101,8 +207,26 @@ export const AdminCustomPlayerPanel: React.FC<
   const [editPerks, setEditPerks] = useState<PlayerPerkId[]>([]);
   const [editPersonality, setEditPersonality] = useState<PlayerPersonality>('Profissional');
   const [editContract, setEditContract] = useState('2');
-  const [editBuyout, setEditBuyout] = useState('');
+  const [editBuyout, setEditBuyout] = useState('0');
   const [editPreTeamId, setEditPreTeamId] = useState('');
+  const lastSyncedPlayerIdRef = useRef<string>('');
+
+  useEffect(() => {
+    if (selectedTeamPlayers.length === 0) return;
+    const target =
+      selectedTeamPlayers.find((p) => p.id === editPlayerId) ?? selectedTeamPlayers[0];
+    if (!target) return;
+    if (target.id !== editPlayerId) {
+      setEditPlayerId(target.id);
+    }
+    if (lastSyncedPlayerIdRef.current !== target.id) {
+      lastSyncedPlayerIdRef.current = target.id;
+      setEditPerks(target.perks ?? []);
+      setEditPersonality(target.personality ?? 'Profissional');
+      setEditContract(String(target.contractSeasonsLeft ?? 2));
+      setEditBuyout(String(target.buyoutClause ?? 0));
+    }
+  }, [selectedTeam?.id, editPlayerId, selectedTeamPlayers]);
 
   const handleRollIdentity = async () => {
     setRolling(true);
@@ -131,33 +255,49 @@ export const AdminCustomPlayerPanel: React.FC<
     }
   };
 
+  const pack90BuyoutNum = Math.max(0, Math.min(MAX_BUYOUT_USD, Math.round(Number(pack90Buyout) || 0)));
+  const customBuyoutNum = Math.max(0, Math.min(MAX_BUYOUT_USD, Math.round(Number(customBuyout) || 0)));
+
   return (
     <div className="space-y-4">
       {/* 1-Click Pack 90+ Banner */}
-      <div className="bg-[#121722] border border-amber-500/30 rounded-lg p-4 flex flex-wrap items-center justify-between gap-3">
-        <div>
-          <div className="text-sm font-bold text-white flex items-center gap-2">
-            <Sparkles className="w-4 h-4 text-amber-400" />
-            Pacote Instantâneo: Soltar Leilão 90+ (5 Posições)
+      <div className="bg-[#121722] border border-amber-500/30 rounded-lg p-4 space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <div className="text-sm font-bold text-white flex items-center gap-2">
+              <Sparkles className="w-4 h-4 text-amber-400" />
+              Pacote Instantâneo: Soltar Leilão 90+ (5 Posições)
+            </div>
+            <p className="text-xs text-slate-400 mt-0.5">
+              Gera automaticamente 5 superestrelas aleatórias 90–94 OVR (1 IGL, 1 AWPer, 1 Entry, 1 Rifler e 1 Lurker) e lança direto no Leilão do Mercado.
+            </p>
           </div>
-          <p className="text-xs text-slate-400 mt-0.5">
-            Gera automaticamente 5 superestrelas aleatórias 90–94 OVR (1 IGL, 1 AWPer, 1 Entry, 1 Rifler e 1 Lurker) e lança direto no Leilão do Mercado.
-          </p>
+          <button
+            type="button"
+            disabled={busy}
+            onClick={() =>
+              runAdmin(
+                '/api/admin/auction/spawn-pack90',
+                {
+                  buyoutClause: pack90BuyoutNum > 0 ? pack90BuyoutNum : undefined,
+                },
+                pack90BuyoutNum > 0
+                  ? `5 superestrelas 90+ OVR lançadas no leilão com multa de ${formatBuyoutShort(pack90BuyoutNum)}!`
+                  : '5 superestrelas 90+ OVR (1 de cada posição) lançadas no leilão!'
+              )
+            }
+            className="px-4 py-2 rounded bg-amber-500 hover:bg-amber-400 disabled:opacity-40 text-slate-950 text-xs font-bold whitespace-nowrap shrink-0 cursor-pointer"
+          >
+            Soltar Leilão 90+ (5 Posições)
+          </button>
         </div>
-        <button
-          type="button"
-          disabled={busy}
-          onClick={() =>
-            runAdmin(
-              '/api/admin/auction/spawn-pack90',
-              {},
-              '5 superestrelas 90+ OVR (1 de cada posição) lançadas no leilão!'
-            )
-          }
-          className="px-4 py-2 rounded bg-amber-500 hover:bg-amber-400 disabled:opacity-40 text-slate-950 text-xs font-bold whitespace-nowrap shrink-0 cursor-pointer"
-        >
-          Soltar Leilão 90+ (5 Posições)
-        </button>
+
+        <BuyoutSliderControl
+          label="Multa Rescisória do Pacote 90+ (aplicada aos 5 atletas)"
+          value={pack90Buyout}
+          onChange={setPack90Buyout}
+          hint="Escolhe a multa rescisória (até $1B) dos 5 jogadores enviados para o leilão sem alterar preço de mercado nem lance inicial."
+        />
       </div>
 
       {/* Custom Player Creator from Scratch */}
@@ -343,6 +483,12 @@ export const AdminCustomPlayerPanel: React.FC<
           </div>
         </div>
 
+        <BuyoutSliderControl
+          label="Multa Rescisória do Jogador (até $1B)"
+          value={customBuyout}
+          onChange={setCustomBuyout}
+        />
+
         <button
           type="button"
           disabled={busy}
@@ -369,6 +515,7 @@ export const AdminCustomPlayerPanel: React.FC<
                 teamId: destination === 'team' ? destTeamId : undefined,
                 auctionStartBid: Number(startBid),
                 auctionDurationMinutes: Number(durationMin),
+                buyoutClause: customBuyoutNum > 0 ? customBuyoutNum : undefined,
               },
               'Jogador customizado criado com sucesso!'
             )
@@ -383,9 +530,9 @@ export const AdminCustomPlayerPanel: React.FC<
       {selectedTeam && selectedTeamPlayers.length > 0 && (
         <div className="bg-[#121722] border border-slate-800 rounded-lg p-5 space-y-3 text-xs">
           <h3 className="text-sm font-bold text-white">
-            Editor Avançado de Perks, Contrato &amp; Pré-Contrato — [{selectedTeam.tag}]
+            Editor Avançado de Perks, Contrato &amp; Multa Rescisória — [{selectedTeam.tag}]
           </h3>
-          <div className="grid grid-cols-1 md:grid-cols-4 gap-3">
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
             <div>
               <label className="block text-slate-400 mb-1">Atleta do Clube</label>
               <select
@@ -398,7 +545,7 @@ export const AdminCustomPlayerPanel: React.FC<
                     setEditPerks(found.perks ?? []);
                     setEditPersonality(found.personality ?? 'Profissional');
                     setEditContract(String(found.contractSeasonsLeft ?? 2));
-                    setEditBuyout(String(found.buyoutClause ?? ''));
+                    setEditBuyout(String(found.buyoutClause ?? 0));
                   }
                 }}
                 className="w-full bg-[#0B0E14] border border-slate-700 rounded px-2.5 py-1.5 text-white"
@@ -433,17 +580,14 @@ export const AdminCustomPlayerPanel: React.FC<
                 className="w-full bg-[#0B0E14] border border-slate-700 rounded px-2.5 py-1.5 text-white font-mono"
               />
             </div>
-            <div>
-              <label className="block text-slate-400 mb-1">Multa Rescisória ($)</label>
-              <input
-                type="number"
-                value={editBuyout}
-                onChange={(e) => setEditBuyout(e.target.value)}
-                placeholder="Opcional"
-                className="w-full bg-[#0B0E14] border border-slate-700 rounded px-2.5 py-1.5 text-white font-mono"
-              />
-            </div>
           </div>
+
+          <BuyoutSliderControl
+            label="Multa Rescisória do Atleta Existente (até $1B)"
+            value={editBuyout}
+            onChange={setEditBuyout}
+            hint="Use 0 (Auto) para voltar ao cálculo automático ou escolha até $1B. O preço de mercado do jogador permanece inalterado."
+          />
 
           <div className="flex flex-wrap gap-1.5">
             {PERKS_LIST.map((pk) => {
@@ -477,9 +621,9 @@ export const AdminCustomPlayerPanel: React.FC<
                     perks: editPerks,
                     personality: editPersonality,
                     contractSeasonsLeft: Number(editContract),
-                    buyoutClause: editBuyout ? Number(editBuyout) : undefined,
+                    buyoutClause: editBuyout !== '' ? Number(editBuyout) : undefined,
                   },
-                  'Perks e contrato do jogador atualizados!'
+                  'Perks, contrato e multa rescisória do jogador atualizados!'
                 )
               }
               className="px-3 py-1.5 rounded bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold cursor-pointer"

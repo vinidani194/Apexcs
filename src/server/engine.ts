@@ -581,7 +581,9 @@ function refreshPlayerValuation(pl: Player) {
     isWonderkid: pl.isWonderkid,
   });
   pl.salary = calculatePlayerSalary(pl.marketValue, pl.overall, pl.isAcademy);
-  pl.buyoutClause = computeBuyoutClause(pl);
+  if (!pl.customBuyoutLocked || !pl.buyoutClause || pl.buyoutClause <= 0) {
+    pl.buyoutClause = computeBuyoutClause(pl);
+  }
   if (!pl.listedForTransfer) {
     pl.askingPrice = Math.round((pl.marketValue * 1.15) / 1000) * 1000;
   } else if (pl.askingPrice < Math.round(pl.marketValue * 0.7)) {
@@ -5402,14 +5404,20 @@ export class CSWorldEngine {
     }
   }
 
-  private spawnPostTournamentSuperstarAuctions(tour: Tournament, now: number) {
+  private spawnPostTournamentSuperstarAuctions(
+    tour: Tournament,
+    now: number,
+    opts?: { customBuyoutClause?: number; bypassCooldown?: boolean }
+  ) {
     if (!this.world.auctions) this.world.auctions = [];
 
-    // Avoid duplicate 5-role burst if another tournament finished within the last 90 seconds
-    const recent90Burst = this.world.auctions.filter(
-      (a) => a.status === 'active' && a.player.overall >= 90 && now - a.startedAt < 90_000
-    );
-    if (recent90Burst.length >= 5) return;
+    // Avoid duplicate 5-role burst if another tournament finished within the last 90 seconds (unless ADM forced)
+    if (!opts?.bypassCooldown) {
+      const recent90Burst = this.world.auctions.filter(
+        (a) => a.status === 'active' && a.player.overall >= 90 && now - a.startedAt < 90_000
+      );
+      if (recent90Burst.length >= 5) return;
+    }
 
     // Keep all active auctions with user/AI bids intact; retire old unbid active auctions if we'd exceed 10 active slots
     const activeWithBids = this.world.auctions.filter(
@@ -5423,6 +5431,13 @@ export class CSWorldEngine {
       .filter((a) => a.status !== 'active' || a.endsAt <= now)
       .sort((a, b) => b.endsAt - a.endsAt)
       .slice(0, 6);
+
+    const customBuyout =
+      opts?.customBuyoutClause !== undefined &&
+      Number.isFinite(Number(opts.customBuyoutClause)) &&
+      Number(opts.customBuyoutClause) >= 10_000
+        ? clamp(Math.round(Number(opts.customBuyoutClause)), 10_000, 1_000_000_000)
+        : null;
 
     const spawnedNames: string[] = [];
     const newAuctions: PlayerAuction[] = [];
@@ -5448,6 +5463,10 @@ export class CSWorldEngine {
         star.overall = computeOverall(star.attributes);
       }
       refreshPlayerValuation(star);
+      if (customBuyout !== null) {
+        star.buyoutClause = customBuyout;
+        star.customBuyoutLocked = true;
+      }
       star.gear = createDefaultGear(92);
 
       const startBid = Math.max(
@@ -5474,7 +5493,7 @@ export class CSWorldEngine {
     this.pushNews(
       'MERCADO',
       `LEILÃO 90+ PÓS-${tour.name.toUpperCase()}: 5 craques (1 por posição) entraram no martelo!`,
-      `Novos astros disponíveis no leilão: ${spawnedNames.join(' · ')}.`,
+      `Novos astros disponíveis no leilão: ${spawnedNames.join(' · ')}.${customBuyout !== null ? ` Multa rescisória estipulada: $${customBuyout.toLocaleString('pt-BR')}.` : ''}`,
       [],
       now
     );
@@ -10105,7 +10124,9 @@ export class CSWorldEngine {
             // Auto-extend by 1 season with 15% salary bump so human managers never lose a starter overnight, and notify them
             pl.contractSeasonsLeft = 1;
             pl.salary = Math.round(pl.salary * 1.15);
-            pl.buyoutClause = computeBuyoutClause(pl);
+            if (!pl.customBuyoutLocked) {
+              pl.buyoutClause = computeBuyoutClause(pl);
+            }
             this.pushTeamNotification(
               t.id,
               {
@@ -10118,7 +10139,9 @@ export class CSWorldEngine {
             );
           } else if (pl.isStarter || roster.length <= 5) {
             pl.contractSeasonsLeft = randInt(2, 3);
-            pl.buyoutClause = computeBuyoutClause(pl);
+            if (!pl.customBuyoutLocked) {
+              pl.buyoutClause = computeBuyoutClause(pl);
+            }
           } else {
             // AI releases expiring bench player to Free Agents
             pl.teamId = null;
@@ -10126,11 +10149,15 @@ export class CSWorldEngine {
             pl.listedForTransfer = false;
             pl.protectedTeamId = null;
             pl.contractSeasonsLeft = 2;
-            pl.buyoutClause = computeBuyoutClause(pl);
+            if (!pl.customBuyoutLocked) {
+              pl.buyoutClause = computeBuyoutClause(pl);
+            }
           }
         } else {
           pl.contractSeasonsLeft = left;
-          pl.buyoutClause = computeBuyoutClause(pl);
+          if (!pl.customBuyoutLocked) {
+            pl.buyoutClause = computeBuyoutClause(pl);
+          }
           if (t.isHuman && left === 1) {
             this.pushTeamNotification(
               t.id,
@@ -11983,8 +12010,16 @@ export class CSWorldEngine {
     refreshPlayerValuation(pl);
 
     if (params.buyoutClause !== undefined && Number.isFinite(Number(params.buyoutClause))) {
-      pl.buyoutClause = clamp(Math.round(Number(params.buyoutClause)), 10_000, 50_000_000);
-      changes.push(`Multa=$${pl.buyoutClause.toLocaleString('pt-BR')}`);
+      const rawBuyout = Math.round(Number(params.buyoutClause));
+      if (rawBuyout <= 0) {
+        pl.customBuyoutLocked = false;
+        pl.buyoutClause = computeBuyoutClause(pl);
+        changes.push(`Multa=Auto ($${pl.buyoutClause.toLocaleString('pt-BR')})`);
+      } else {
+        pl.buyoutClause = clamp(rawBuyout, 10_000, 1_000_000_000);
+        pl.customBuyoutLocked = true;
+        changes.push(`Multa=$${pl.buyoutClause.toLocaleString('pt-BR')}`);
+      }
     }
 
     if (params.clearPreContract) {
@@ -13030,7 +13065,8 @@ export class CSWorldEngine {
   public renewPlayerContract(
     ownerUid: string,
     playerId: string,
-    tier: 'standard' | 'protected' | 'armored'
+    tier: 'standard' | 'protected' | 'armored',
+    customBuyoutClause?: number
   ) {
     const team = this.getHumanTeam(ownerUid);
     const player = this.world.players[playerId];
@@ -13059,7 +13095,21 @@ export class CSWorldEngine {
     team.cash -= signingBonus;
     player.contractSeasonsLeft = clamp((player.contractSeasonsLeft ?? 1) + cfg.seasonsAdd, 2, 5);
     player.salary = Math.round(player.salary * cfg.salaryMult);
-    player.buyoutClause = Math.round((computeBuyoutClause(player) * cfg.buyoutMult) / 5000) * 5000;
+    if (
+      customBuyoutClause !== undefined &&
+      Number.isFinite(Number(customBuyoutClause)) &&
+      Number(customBuyoutClause) >= 10_000
+    ) {
+      player.buyoutClause = clamp(Math.round(Number(customBuyoutClause)), 10_000, 1_000_000_000);
+      player.customBuyoutLocked = true;
+    } else {
+      const autoTierBuyout = Math.round((computeBuyoutClause(player) * cfg.buyoutMult) / 5000) * 5000;
+      player.buyoutClause = clamp(
+        player.customBuyoutLocked ? Math.max(player.buyoutClause ?? 0, autoTierBuyout) : autoTierBuyout,
+        10_000,
+        1_000_000_000
+      );
+    }
     player.morale = clamp(player.morale + 8, 25, 100);
 
     this.recordDailyMissionProgress(team.id, 'club_action', 1);
@@ -15915,6 +15965,7 @@ export class CSWorldEngine {
       teamId?: string;
       auctionStartBid?: number;
       auctionDurationMinutes?: number;
+      buyoutClause?: number;
     }
   ) {
     const now = Date.now();
@@ -15959,6 +16010,14 @@ export class CSWorldEngine {
       monitorId: 'mon_t3',
     };
     refreshPlayerValuation(pl);
+    if (
+      params.buyoutClause !== undefined &&
+      Number.isFinite(Number(params.buyoutClause)) &&
+      Number(params.buyoutClause) >= 10_000
+    ) {
+      pl.buyoutClause = clamp(Math.round(Number(params.buyoutClause)), 10_000, 1_000_000_000);
+      pl.customBuyoutLocked = true;
+    }
 
     if (params.destination === 'team') {
       const target = params.teamId ? this.world.teams[params.teamId] : null;
@@ -15970,7 +16029,7 @@ export class CSWorldEngine {
       pl.teamId = target.id;
       pl.isStarter = roster.filter((p) => p.isStarter).length < 5;
       this.world.players[pl.id] = pl;
-      this.recordAdminLog(adminEmail, 'Criar Jogador Custom', `${pl.nickname} (${pl.overall} OVR ${pl.role}) → [${target.tag}]`);
+      this.recordAdminLog(adminEmail, 'Criar Jogador Custom', `${pl.nickname} (${pl.overall} OVR ${pl.role} · Multa $${(pl.buyoutClause ?? 0).toLocaleString('pt-BR')}) → [${target.tag}]`);
       this.saveNow();
       return { player: pl };
     }
@@ -15995,24 +16054,30 @@ export class CSWorldEngine {
       this.pushNews(
         'MERCADO',
         `LEILÃO EXCLUSIVO: ${pl.nickname} (${pl.overall} OVR · ${pl.role}) vai a leilão!`,
-        `Lance inicial $${startBid.toLocaleString('pt-BR')} · Perks: ${(pl.perks ?? []).join(', ') || 'Elite'}.`,
+        `Lance inicial $${startBid.toLocaleString('pt-BR')} · Multa $${(pl.buyoutClause ?? 0).toLocaleString('pt-BR')} · Perks: ${(pl.perks ?? []).join(', ') || 'Elite'}.`,
         [],
         now
       );
-      this.recordAdminLog(adminEmail, 'Criar Jogador Custom (Leilão)', `${pl.nickname} (${pl.overall} OVR ${pl.role})`);
+      this.recordAdminLog(adminEmail, 'Criar Jogador Custom (Leilão)', `${pl.nickname} (${pl.overall} OVR ${pl.role} · Multa $${(pl.buyoutClause ?? 0).toLocaleString('pt-BR')})`);
       this.saveNow();
       return { player: pl, auction: auc };
     }
 
     // free_agent
     this.world.players[pl.id] = pl;
-    this.recordAdminLog(adminEmail, 'Criar Jogador Custom (FA)', `${pl.nickname} (${pl.overall} OVR ${pl.role}) Free Agent`);
+    this.recordAdminLog(adminEmail, 'Criar Jogador Custom (FA)', `${pl.nickname} (${pl.overall} OVR ${pl.role} · Multa $${(pl.buyoutClause ?? 0).toLocaleString('pt-BR')}) Free Agent`);
     this.saveNow();
     return { player: pl };
   }
 
-  public adminSpawnPack90Auctions(adminEmail: string) {
+  public adminSpawnPack90Auctions(adminEmail: string, customBuyoutClause?: number) {
     const now = Date.now();
+    const validBuyout =
+      customBuyoutClause !== undefined &&
+      Number.isFinite(Number(customBuyoutClause)) &&
+      Number(customBuyoutClause) >= 10_000
+        ? clamp(Math.round(Number(customBuyoutClause)), 10_000, 1_000_000_000)
+        : undefined;
     const fakeTour: Tournament = {
       id: uid('pack90'),
       name: 'Pacote Lendas ADM 90+',
@@ -16032,8 +16097,15 @@ export class CSWorldEngine {
       winnerId: null,
       description: 'Leilão especial de 5 estrelas 90+ OVR (1 de cada posição) liberado pelo ADM.',
     };
-    this.spawnPostTournamentSuperstarAuctions(fakeTour, now);
-    this.recordAdminLog(adminEmail, 'Soltar Leilão 90+ (5 Posições)', '5 superestrelas 90+ OVR (1 por posição) lançadas em leilão');
+    this.spawnPostTournamentSuperstarAuctions(fakeTour, now, {
+      customBuyoutClause: validBuyout,
+      bypassCooldown: true,
+    });
+    this.recordAdminLog(
+      adminEmail,
+      'Soltar Leilão 90+ (5 Posições)',
+      `5 superestrelas 90+ OVR (1 por posição) lançadas em leilão${validBuyout ? ` · Multa $${validBuyout.toLocaleString('pt-BR')}` : ''}`
+    );
     this.saveNow();
     return { ok: true, activeAuctions: (this.world.auctions ?? []).filter((a) => a.status === 'active').slice(0, 8) };
   }

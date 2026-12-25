@@ -745,7 +745,7 @@ async function startServer() {
 
   app.post('/api/team/player/renew', requireAuth, (req: AuthRequest, res: Response) => {
     try {
-      const { playerId, tier } = req.body ?? {};
+      const { playerId, tier, buyoutClause } = req.body ?? {};
       if (
         typeof playerId !== 'string' ||
         !playerId.trim() ||
@@ -754,7 +754,12 @@ async function startServer() {
         res.status(400).json({ error: 'Atleta ou plano de renovação inválido.' });
         return;
       }
-      const result = worldEngine.renewPlayerContract(req.user!.uid, playerId.trim(), tier);
+      const result = worldEngine.renewPlayerContract(
+        req.user!.uid,
+        playerId.trim(),
+        tier,
+        buyoutClause !== undefined && buyoutClause !== '' ? Number(buyoutClause) : undefined
+      );
       res.json(result);
     } catch (err: unknown) {
       res.status(400).json({ error: err instanceof Error ? err.message : 'Erro ao renovar contrato.' });
@@ -1727,6 +1732,7 @@ async function startServer() {
         teamId,
         auctionStartBid,
         auctionDurationMinutes,
+        buyoutClause,
       } = req.body ?? {};
       if (destination !== 'free_agent' && destination !== 'team' && destination !== 'auction') {
         res.status(400).json({ error: 'Destino inválido (free_agent, team ou auction).' });
@@ -1747,6 +1753,7 @@ async function startServer() {
         teamId: typeof teamId === 'string' && teamId.trim() ? teamId.trim() : undefined,
         auctionStartBid: auctionStartBid !== undefined ? Number(auctionStartBid) : undefined,
         auctionDurationMinutes: auctionDurationMinutes !== undefined ? Number(auctionDurationMinutes) : undefined,
+        buyoutClause: buyoutClause !== undefined && buyoutClause !== '' ? Number(buyoutClause) : undefined,
       });
       res.json(result);
     } catch (err: unknown) {
@@ -1756,7 +1763,11 @@ async function startServer() {
 
   app.post('/api/admin/auction/spawn-pack90', requireAuth, requireAdmin, (req: AuthRequest, res: Response) => {
     try {
-      const result = worldEngine.adminSpawnPack90Auctions(req.user!.email || 'admin');
+      const { buyoutClause } = req.body ?? {};
+      const result = worldEngine.adminSpawnPack90Auctions(
+        req.user!.email || 'admin',
+        buyoutClause !== undefined && buyoutClause !== '' ? Number(buyoutClause) : undefined
+      );
       res.json(result);
     } catch (err: unknown) {
       res.status(400).json({ error: err instanceof Error ? err.message : 'Erro ao lançar leilão 90+.' });
