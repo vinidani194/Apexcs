@@ -3417,7 +3417,7 @@ export class CSWorldEngine {
             pl.morale = clamp(pl.morale - 4, 25, 100);
           }
           if (pl.benchMatchesStreak >= unrestThreshold) {
-            if (!plTeam.isHuman && !pl.listedForTransfer) {
+            if (!plTeam.isHuman && !pl.listedForTransfer && !this.isPlayerShieldedFromPoaching(pl)) {
               pl.listedForTransfer = true;
               pl.askingPrice = Math.round((pl.marketValue * 0.96) / 1000) * 1000;
               this.pushNews(
@@ -3693,8 +3693,8 @@ export class CSWorldEngine {
       player.agentSalarySponsorName = null;
     }
 
-    // Transferring to another club clears previous club's auction/free-agent shield
-    player.protectedTeamId = null;
+    // Buying a player from another club permanently shields them on the buying club (cannot be bought again by another team!)
+    player.protectedTeamId = buyer.id;
     player.acquisitionSource = 'transfer';
 
     const sellerNet = Math.max(0, Math.round(grossPrice * baseRatio) - sellOnPaid - agentEquityPaid + agencyBonus);
@@ -6929,8 +6929,7 @@ export class CSWorldEngine {
     return Boolean(
       player.teamId &&
       player.protectedTeamId &&
-      player.protectedTeamId === player.teamId &&
-      !player.listedForTransfer
+      player.protectedTeamId === player.teamId
     );
   }
 
@@ -7130,6 +7129,7 @@ export class CSWorldEngine {
         if (p.teamId === team.id) return false;
         if (p.teamId !== null) {
           if (!p.listedForTransfer) return false;
+          if (this.isPlayerShieldedFromPoaching(p)) return false;
           if (this.getRosterLockStatus(p.teamId, now).locked) return false;
           const sellerCount = Object.values(this.world.players).filter((x) => x.teamId === p.teamId).length;
           if (sellerCount <= 5) return false;
@@ -7148,13 +7148,8 @@ export class CSWorldEngine {
         this.settleTransferWithSellOnAndAgency(team, prevTeam, pickMarket, price, false, now);
       }
       pickMarket.teamId = team.id;
-      if (!prevTeam) {
-        pickMarket.acquisitionSource = 'free_agent';
-        pickMarket.protectedTeamId = team.id;
-      } else {
-        pickMarket.acquisitionSource = 'transfer';
-        pickMarket.protectedTeamId = null;
-      }
+      pickMarket.acquisitionSource = prevTeam ? 'transfer' : 'free_agent';
+      pickMarket.protectedTeamId = team.id;
       pickMarket.contractSeasonsLeft = 3;
       pickMarket.buyoutClause = computeBuyoutClause(pickMarket);
       this.integrateNewSigningIntoSquad(team.id, pickMarket, now);
@@ -8760,6 +8755,7 @@ export class CSWorldEngine {
           p.teamId !== buyer.id &&
           !p.loanedFromTeamId &&
           !p.isStandIn &&
+          !this.isPlayerShieldedFromPoaching(p) &&
           !this.getRosterLockStatus(p.teamId, now).locked
       );
       const marketPool = [...freeAgents, ...listedPlayers];
@@ -8816,13 +8812,8 @@ export class CSWorldEngine {
           }
         }
         target.teamId = buyer.id;
-        if (!prevTeam) {
-          target.acquisitionSource = 'free_agent';
-          target.protectedTeamId = buyer.id;
-        } else {
-          target.acquisitionSource = 'transfer';
-          target.protectedTeamId = null;
-        }
+        target.acquisitionSource = prevTeam ? 'transfer' : 'free_agent';
+        target.protectedTeamId = buyer.id;
         target.contractSeasonsLeft = randInt(2, 4);
         target.buyoutClause = computeBuyoutClause(target);
         const { releasedPlayer } = this.integrateNewSigningIntoSquad(buyer.id, target, now);
@@ -9116,7 +9107,7 @@ export class CSWorldEngine {
             upgrade.buyoutClause = computeBuyoutClause(upgrade);
             this.integrateNewSigningIntoSquad(crisisClub.id, upgrade, now);
             shakeupDetail = ` A diretoria também reformulou a lineup contratando ${upgrade.nickname} (${upgrade.overall} OVR) para assumir a titularidade.`;
-          } else {
+          } else if (!this.isPlayerShieldedFromPoaching(weakest)) {
             weakest.listedForTransfer = true;
             weakest.askingPrice = Math.round(weakest.marketValue * 0.92);
             shakeupDetail = ` ${weakest.nickname} foi colocado na lista de transferências após baixo rendimento.`;
@@ -9296,7 +9287,9 @@ export class CSWorldEngine {
 
       // Keep bench transfer list healthy without needlessly shrinking AI squads
       if (!buyer.isHuman) {
-        const bench = buyerPlayers.filter((p) => !p.isStarter && !p.listedForTransfer && !p.loanedFromTeamId);
+        const bench = buyerPlayers.filter(
+          (p) => !p.isStarter && !p.listedForTransfer && !p.loanedFromTeamId && !this.isPlayerShieldedFromPoaching(p)
+        );
         if (bench.length >= 3 && Math.random() < 0.3) {
           const p = pick(bench);
           p.listedForTransfer = true;
@@ -10059,7 +10052,7 @@ export class CSWorldEngine {
             pl.listedForTransfer = false;
             pl.loanAvailable = false;
             pl.loanedFromTeamId = null;
-            pl.protectedTeamId = null;
+            pl.protectedTeamId = destTeam.id;
             pl.acquisitionSource = 'transfer';
             pl.contractSeasonsLeft = 3;
             if (pl.preContractSalary && pl.preContractSalary > 0) {
@@ -10308,7 +10301,9 @@ export class CSWorldEngine {
 
     const allPlayers = Object.values(this.world.players);
     const freeAgents = allPlayers.filter((p) => p.teamId === null && !p.isAcademy).slice(0, 40);
-    const transferListed = allPlayers.filter((p) => p.teamId !== null && p.listedForTransfer).slice(0, 40);
+    const transferListed = allPlayers
+      .filter((p) => p.teamId !== null && p.listedForTransfer && !this.isPlayerShieldedFromPoaching(p))
+      .slice(0, 40);
     const loanMarket = allPlayers
       .filter((p) => p.loanAvailable && p.teamId !== null && !p.loanedFromTeamId && !p.isStandIn)
       .sort((a, b) => b.overall - a.overall)
@@ -11026,7 +11021,7 @@ export class CSWorldEngine {
     if (pl.teamId && this.isPlayerShieldedFromPoaching(pl)) {
       const ownerClub = this.world.teams[pl.teamId];
       throw new Error(
-        `${pl.nickname} está BLINDADO na [${ownerClub?.tag ?? 'equipe atual'}] (contratado via Leilão/Agente Livre) e não pode ser comprado enquanto não for colocado à venda.`
+        `${pl.nickname} está BLINDADO na [${ownerClub?.tag ?? 'equipe atual'}] (contratado via Leilão, Agente Livre ou Transferência) e não pode ser comprado novamente por nenhum outro time.`
       );
     }
 
@@ -11054,13 +11049,8 @@ export class CSWorldEngine {
 
     team.cash -= price;
     pl.teamId = team.id;
-    if (!previousTeam) {
-      pl.acquisitionSource = 'free_agent';
-      pl.protectedTeamId = team.id;
-    } else {
-      pl.acquisitionSource = 'transfer';
-      pl.protectedTeamId = null;
-    }
+    pl.acquisitionSource = previousTeam ? 'transfer' : 'free_agent';
+    pl.protectedTeamId = team.id;
     const { releasedPlayer } = this.integrateNewSigningIntoSquad(team.id, pl, now);
     pl.morale = clamp(pl.morale + 10, 0, 100);
     if (previousTeam && !previousTeam.isHuman) {
@@ -13103,7 +13093,7 @@ export class CSWorldEngine {
     }
     if (this.isPlayerShieldedFromPoaching(player)) {
       throw new Error(
-        `${player.nickname} está BLINDADO na [${seller.tag}] (contratado via Leilão/Agente Livre) e não pode ter multa paga enquanto o clube não o colocar à venda.`
+        `${player.nickname} está BLINDADO na [${seller.tag}] (contratado via Leilão, Agente Livre ou Transferência) e não pode ser comprado novamente por nenhum outro time.`
       );
     }
     if (this.getRosterLockStatus(seller.id, now).locked) {
@@ -13962,7 +13952,7 @@ export class CSWorldEngine {
     if (!seller) throw new Error('Clube atual do jogador não encontrado.');
     if (this.isPlayerShieldedFromPoaching(pl)) {
       throw new Error(
-        `${pl.nickname} está BLINDADO na [${seller.tag}] (contratado via Leilão/Agente Livre) e não pode ser sondado enquanto o clube não o colocar à venda.`
+        `${pl.nickname} está BLINDADO na [${seller.tag}] (contratado via Leilão, Agente Livre ou Transferência) e não pode ser comprado ou sondado por nenhum outro time.`
       );
     }
 
@@ -14003,7 +13993,7 @@ export class CSWorldEngine {
     if (!seller) throw new Error('Clube dono do passe não encontrado.');
     if (this.isPlayerShieldedFromPoaching(pl)) {
       throw new Error(
-        `${pl.nickname} está BLINDADO na [${seller.tag}] (contratado via Leilão/Agente Livre) e não pode receber propostas de outros clubes enquanto não for listado.`
+        `${pl.nickname} está BLINDADO na [${seller.tag}] (contratado via Leilão, Agente Livre ou Transferência) e não pode receber propostas de compra de outros clubes.`
       );
     }
     const sellerLock = this.getRosterLockStatus(seller.id, now);
@@ -14239,6 +14229,11 @@ export class CSWorldEngine {
       offer.status = 'expired';
       this.saveNow();
       throw new Error('O jogador não pertence mais a este clube.');
+    }
+    if (this.isPlayerShieldedFromPoaching(pl)) {
+      offer.status = 'expired';
+      this.saveNow();
+      throw new Error(`${pl.nickname} está BLINDADO e não pode ser comprado novamente por outro time.`);
     }
     const buyer = this.world.teams[offer.fromTeamId];
     const seller = this.world.teams[offer.toTeamId];
@@ -14927,7 +14922,7 @@ export class CSWorldEngine {
     if (this.isPlayerShieldedFromPoaching(player)) {
       const ownerClub = this.world.teams[player.teamId];
       throw new Error(
-        `${player.nickname} está BLINDADO na [${ownerClub?.tag ?? 'equipe atual'}] (contratado via Leilão/Agente Livre) e não pode assinar pré-contrato com outro clube.`
+        `${player.nickname} está BLINDADO na [${ownerClub?.tag ?? 'equipe atual'}] (contratado via Leilão, Agente Livre ou Transferência) e não pode ser contratado novamente por outro clube.`
       );
     }
     if ((player.contractSeasonsLeft ?? 2) > 1) {

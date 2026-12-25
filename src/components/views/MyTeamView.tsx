@@ -630,8 +630,14 @@ export const MyTeamView: React.FC<MyTeamViewProps> = ({
                       .filter(Boolean);
                     const buyoutVal = p.buyoutClause ?? Math.round(p.marketValue * 1.75);
                     const isShielded = Boolean(
-                      p.teamId && p.protectedTeamId && p.protectedTeamId === p.teamId && !p.listedForTransfer
+                      p.teamId && p.protectedTeamId && p.protectedTeamId === p.teamId
                     );
+                    const shieldLabel =
+                      p.acquisitionSource === 'auction'
+                        ? 'LEILÃO'
+                        : p.acquisitionSource === 'transfer'
+                        ? 'COMPRA'
+                        : 'FA';
                     const agentPayShare =
                       (p.agentSalarySharePct ?? 0) > 0 && (p.agentSalaryTournamentsLeft ?? 0) > 0
                         ? p.agentSalarySharePct ?? 0
@@ -654,10 +660,10 @@ export const MyTeamView: React.FC<MyTeamViewProps> = ({
                             </span>
                             {isShielded && (
                               <span
-                                title="Contratado via Leilão/Agente Livre — blindado contra sondagens, multas e pré-contratos enquanto você não colocá-lo à venda."
+                                title="Contratado via Leilão, Agente Livre ou Compra de outro clube — blindado contra compras, sondagens, multas e pré-contratos de outros times."
                                 className="text-[11px] font-mono text-cyan-400 font-semibold ml-1.5"
                               >
-                                · BLINDADO ({p.acquisitionSource === 'auction' ? 'LEILÃO' : 'FA'})
+                                · BLINDADO ({shieldLabel})
                               </span>
                             )}
                             {p.isWonderkid && (

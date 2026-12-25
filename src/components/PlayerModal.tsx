@@ -98,8 +98,7 @@ export const PlayerModal: React.FC<PlayerModalProps> = ({
   const isShielded = Boolean(
     player.teamId &&
       player.protectedTeamId &&
-      player.protectedTeamId === player.teamId &&
-      !player.listedForTransfer
+      player.protectedTeamId === player.teamId
   );
 
   const showInquiryPanel =
@@ -454,11 +453,11 @@ export const PlayerModal: React.FC<PlayerModalProps> = ({
               {isShielded && (
                 <div className="bg-cyan-950/30 border border-cyan-700/50 rounded-lg px-3.5 py-2.5 text-xs text-cyan-200">
                   <strong className="text-cyan-300 font-mono">
-                    BLINDADO ({player.acquisitionSource === 'auction' ? 'LEILÃO' : 'AGENTE LIVRE'}):
+                    BLINDADO ({player.acquisitionSource === 'auction' ? 'LEILÃO' : player.acquisitionSource === 'transfer' ? 'TRANSFERÊNCIA' : 'AGENTE LIVRE'}):
                   </strong>{' '}
                   {isMyPlayer
-                    ? 'Protegido contra sondagens, multas e pré-contratos de outros clubes enquanto você não colocá-lo à venda.'
-                    : 'Este atleta foi contratado via Leilão/Agente Livre e não pode ser comprado, sondado ou assinar pré-contrato enquanto o clube não o listar à venda.'}
+                    ? 'Protegido contra compras, sondagens, multas e pré-contratos — nenhum outro clube pode comprá-lo do seu elenco.'
+                    : 'Este atleta já foi contratado via Leilão, Agente Livre ou Transferência e não pode ser comprado novamente por nenhum outro time.'}
                 </div>
               )}
 

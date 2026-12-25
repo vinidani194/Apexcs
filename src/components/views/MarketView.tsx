@@ -1065,8 +1065,14 @@ export const MarketView: React.FC<MarketViewProps> = ({
                         const club = p.teamId ? teamsMap[p.teamId] : null;
                         const buyout = p.buyoutClause ?? Math.round(p.marketValue * 2.2);
                         const isShielded = Boolean(
-                          p.teamId && p.protectedTeamId && p.protectedTeamId === p.teamId && !p.listedForTransfer
+                          p.teamId && p.protectedTeamId && p.protectedTeamId === p.teamId
                         );
+                        const shieldLabel =
+                          p.acquisitionSource === 'auction'
+                            ? 'LEILÃO'
+                            : p.acquisitionSource === 'transfer'
+                            ? 'COMPRA'
+                            : 'FA';
                         return (
                           <tr
                             key={p.id}
@@ -1078,10 +1084,10 @@ export const MarketView: React.FC<MarketViewProps> = ({
                                 {p.nickname}
                                 {isShielded && (
                                   <span
-                                    title="Contratado via Leilão/Agente Livre — protegido contra compras e sondagens enquanto o clube não o listar à venda."
+                                    title="Contratado via Leilão, Agente Livre ou Compra de outro clube — não pode ser comprado novamente por outro time."
                                     className="ml-2 text-[11px] font-mono font-semibold text-cyan-400"
                                   >
-                                    · BLINDADO ({p.acquisitionSource === 'auction' ? 'LEILÃO' : 'FA'})
+                                    · BLINDADO ({shieldLabel})
                                   </span>
                                 )}
                                 {p.isWonderkid && (
@@ -1215,8 +1221,14 @@ export const MarketView: React.FC<MarketViewProps> = ({
                     const loanFee = Math.max(8000, Math.round(p.marketValue * 0.12));
                     const price = tab === 'loans' ? loanFee : p.teamId ? p.askingPrice : p.marketValue;
                     const isShielded = Boolean(
-                      p.teamId && p.protectedTeamId && p.protectedTeamId === p.teamId && !p.listedForTransfer
+                      p.teamId && p.protectedTeamId && p.protectedTeamId === p.teamId
                     );
+                    const shieldLabel =
+                      p.acquisitionSource === 'auction'
+                        ? 'LEILÃO'
+                        : p.acquisitionSource === 'transfer'
+                        ? 'COMPRA'
+                        : 'FA';
                     return (
                       <tr
                         key={p.id}
@@ -1228,10 +1240,10 @@ export const MarketView: React.FC<MarketViewProps> = ({
                             {p.nickname}
                             {isShielded && (
                               <span
-                                title="Contratado via Leilão/Agente Livre — blindado contra compra/pré-contrato enquanto não listado."
+                                title="Contratado via Leilão, Agente Livre ou Compra de outro clube — não pode ser comprado novamente por outro time."
                                 className="ml-2 text-[11px] font-mono font-semibold text-cyan-400"
                               >
-                                · BLINDADO ({p.acquisitionSource === 'auction' ? 'LEILÃO' : 'FA'})
+                                · BLINDADO ({shieldLabel})
                               </span>
                             )}
                             {p.isWonderkid && (
@@ -1346,7 +1358,7 @@ export const MarketView: React.FC<MarketViewProps> = ({
               selected.teamId &&
               selected.teamId !== world.myTeamId &&
               !world.rosterLockActive &&
-              !(selected.protectedTeamId && selected.protectedTeamId === selected.teamId && !selected.listedForTransfer)
+              !(selected.protectedTeamId && selected.protectedTeamId === selected.teamId)
           )}
           onBuy={handleBuy}
           onOfferSent={() => {
